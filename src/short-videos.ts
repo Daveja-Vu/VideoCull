@@ -1,4 +1,5 @@
 import type { Video } from './types';
+import { isPhotoPath } from './utils';
 
 export interface ShortVideoSelection {
   /** Videos that would be marked Delete. */
@@ -36,6 +37,7 @@ export function selectShortVideosForDelete(videos: readonly Video[], thresholdSe
   if (!Number.isFinite(thresholdSecs) || thresholdSecs <= 0) return selection;
 
   for (const video of videos) {
+    if (isPhotoPath(video.path)) continue;
     const duration = video.durationSecs;
     if (duration === null || !Number.isFinite(duration) || duration <= 0) {
       selection.unknownDuration += 1;

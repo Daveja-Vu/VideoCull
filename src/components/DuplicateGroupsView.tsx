@@ -13,11 +13,13 @@ import useStore, { KEEPER_RESOLUTION_MARGIN_SHARE } from '../store';
 import useActiveValue from '../hooks/useActiveValue';
 import type { DuplicateGroup, DuplicateViewMode, Video } from '../types';
 import {
+  formatCodecLabel,
   formatDuration,
   formatFps,
   formatPictureSizeNote,
   formatResolutionLabel,
   formatSize,
+  isPhotoPath,
   resolutionTier,
 } from '../utils';
 import {
@@ -302,6 +304,11 @@ const DuplicateRowItem = memo(function DuplicateRowItem({
 }: DuplicateRowItemProps) {
   const statusBadge = statusBadgeContent(video);
   const thumbnailSrc = thumbSrc(video);
+  const isPhoto = isPhotoPath(video.path);
+  const photoResLabel = video.width && video.height
+    ? `${video.width}×${video.height} (${formatResolutionLabel(video.width, video.height, true)})`
+    : 'resolution --';
+  const photoCodecLabel = formatCodecLabel(video.videoCodec, video.path);
   const chip = (key: string, label: string, title?: string) => {
     const state = flags[key] ?? 'equal';
     return (
@@ -338,11 +345,21 @@ const DuplicateRowItem = memo(function DuplicateRowItem({
           {parentPath(video.path)}
         </span>
         <span className="duplicate-meta-chips">
-          {chip('resolution', formatResolutionLabel(video.width, video.height), formatPictureSizeNote(video.width, video.height, pictureSize))}
-          {chip('fps', formatFps(video.fps))}
-          {chip('bitrate', bitrateLabel(video))}
-          {chip('duration', formatDuration(video.durationSecs))}
-          {chip('size', formatSize(video.sizeBytes))}
+          {isPhoto ? (
+            <>
+              {chip('resolution', photoResLabel)}
+              {photoCodecLabel && chip('codec', photoCodecLabel)}
+              {chip('size', formatSize(video.sizeBytes))}
+            </>
+          ) : (
+            <>
+              {chip('resolution', formatResolutionLabel(video.width, video.height), formatPictureSizeNote(video.width, video.height, pictureSize))}
+              {chip('fps', formatFps(video.fps))}
+              {chip('bitrate', bitrateLabel(video))}
+              {chip('duration', formatDuration(video.durationSecs))}
+              {chip('size', formatSize(video.sizeBytes))}
+            </>
+          )}
         </span>
         {keeperReason && <span className="duplicate-row-reason">Not suggested: {keeperReason}</span>}
       </div>

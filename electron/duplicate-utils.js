@@ -693,6 +693,12 @@ function resolutionDisplayTier(video) {
 // Black bars are measured on a 64 x 64 analysis frame (duplicate-frames.js).
 const BORDER_GRID = 64;
 
+const PHOTO_EXT_RE = /\.(?:jpg|jpeg|png|webp|heic|avif|gif|bmp|tiff)$/i;
+
+function isPhotoCandidate(video) {
+  return PHOTO_EXT_RE.test(String(video?.path ?? video?.filename ?? ''));
+}
+
 /**
  * The size of the picture inside a video's black bars, from its frame size and the bars stored with its
  * fingerprint ("left,top,right,bottom" on the analysis grid). Null without bars or frame size.
@@ -756,7 +762,10 @@ function keeperRuleScore(video, rule, codecOrder, health, pictureSizes = {}) {
   if (rule === 'health') return -(health.get(video.id)?.length ?? 0);
   // Unknown metadata ties with the best, so an unprobed video is never demoted for missing sound.
   if (rule === 'audio') return !hasProbedMetadata(video) || video.audioCodec ? 1 : 0;
-  if (rule === 'resolution') return resolutionDisplayTier(pictureSizes[video.id] ?? video);
+  if (rule === 'resolution') {
+    if (isPhotoCandidate(video)) return finiteNumber(video.width) * finiteNumber(video.height);
+    return resolutionDisplayTier(pictureSizes[video.id] ?? video);
+  }
   if (rule === 'videoBitrate') return finiteNumber(video.videoBitrate ?? video.totalBitrate);
   if (rule === 'duration') return finiteNumber(video.durationSecs);
   if (rule === 'fps') return finiteNumber(video.fps);
