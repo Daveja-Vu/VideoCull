@@ -2,7 +2,7 @@
 
 <h1 align="center"><sub><img src="src/assets/videocull-icon.png" alt="" width="36" height="36" /></sub> VideoCull</h1>
 
-<p align="center">See what is inside a video folder before deciding what stays.</p>
+<p align="center">See what is inside a media folder before deciding what stays.</p>
 
 <p align="center">
   <a href="https://videocull.app/">Website</a> ·
@@ -25,9 +25,9 @@
 
 </div>
 
-VideoCull is a free, open-source app for Windows, macOS and Linux for local video collections that are too large or messy to review file by file: downloaded videos, old archives and backups, external drives, screen recordings, and camera footage. It samples several frames from every video and lays them out in a grid, so you can identify clips without opening each one.
+VideoCull is a free, open-source app for Windows, macOS and Linux for local video and photo collections that are too large or messy to review file by file: downloaded videos, photo libraries, old archives and backups, external drives, screen recordings, and camera footage. It samples several frames from every video (and EXIF-oriented thumbnails for every photo) and lays them out in a grid, so you can identify items without opening each one.
 
-Make Keep, Delete, and Skip decisions from the grid or work through a focused keyboard queue. Play and scrub uncertain clips inside the app, add ratings or favorites, and find exact copies and visually similar videos as separate comparison groups.
+Make Keep, Delete, and Skip decisions from the grid or work through a focused keyboard queue. Play and scrub uncertain clips inside the app, view full-resolution photos, move files directly into mapped folders with `1`–`9`/`0` hotkeys, add ratings or favorites, and find exact copies and visually similar videos or photos as separate comparison groups.
 
 The workflow stays local. Marking Delete only changes the review state. Files move to the Recycle Bin (Trash on macOS and Linux) when possible after you inspect and confirm the complete batch.
 
@@ -74,21 +74,22 @@ The Windows direct-download edition checks GitHub Releases for updates. Both edi
 
 ### Grid View
 
-Every video gets a strip of thumbnails pulled from different points in the file. You know what you're looking at without opening anything.
+Every video gets a strip of thumbnails pulled from different points in the file, and every photo gets a single EXIF-oriented thumbnail with dimensions, megapixel count, and format badge. You know what you're looking at without opening anything.
 
+- **Media mode selector**: choose **Videos only**, **Photos only**, or **Both** on the start screen or in the sidebar (remembered per recent session), with separate photo and video counts (`XX Photos, YY Videos`)
 - Adjustable card size (`Ctrl++` / `Ctrl+-`)
 - Search by filename or path (`Ctrl+F` by default, customizable)
 - Group by subfolder with per-folder counts and sizes
 - Filter by exact status, minimum rating, favorites, compatibility, duplicates, file size, and duration
-- Sort by name, size, duration, date, rating, resolution, or FPS
-- Codec, resolution, FPS, favorite, rating, and compatibility badges
-- `Shift`-click batch selection with range selection, Keep, Delete, Skip, Reset, Clear, and Regenerate Thumbnails and Metadata actions
-- Mark all the short videos in the current view for deletion at once, from the Actions menu or the small button beside the Duration filter, with a preview and one Undo
+- Sort videos by name, size, duration, date, rating, resolution, or FPS, and sort photos by name, size, resolution (pixel area), date, or rating
+- Codec/format, resolution/megapixel, FPS, favorite, rating, and compatibility badges
+- `Shift`-click batch selection with range selection, Keep, Delete, Skip, Reset, Clear, Regenerate Thumbnails and Metadata, and `1`–`9`/`0` folder hotkey moves
+- Mark all the short videos in the current view for deletion at once, from the Actions menu or the small button beside the Duration filter, with a preview and one Undo (photos are skipped automatically)
 - Right-click quick actions for videos and folders, including reveal/copy-path, status changes, and thumbnail regeneration
 - Per-folder Review button to scope review mode to one folder
 - Drag and drop folder opening, multi-directory sessions, and removing one folder without a rescan
-- Recent sessions with timestamps: every loaded folder plus the **Include subfolders** choice, and a session whose drive is unplugged stays listed as unavailable
-- Optionally reopen the last session at startup
+- Recent sessions with timestamps: every loaded folder plus the **Include subfolders** and **Media mode** choices, and a session whose drive is unplugged stays listed as unavailable
+- Optionally reopen the last session at startup and remember window size and position
 - Optionally follow symbolic links (and junctions on Windows) while scanning (experimental)
 - Privacy screen toggle (`Shift+Esc`)
 
@@ -96,15 +97,17 @@ Every video gets a strip of thumbnails pulled from different points in the file.
 
 Fullscreen, one at a time, keyboard first.
 
-- Thumbnail strip with dynamic aspect ratio
+- Thumbnail strip with dynamic aspect ratio for videos, and full-resolution image viewing for photos (with automatic thumbnail fallback for HEIC/TIFF)
+- **Click-to-seek on thumbnail frames**: click any individual frame in a video's thumbnail grid to start playing from that frame's timestamp
+- **Folder hotkeys (`1`–`9`, `0`)**: map number keys in Settings to destination folders with custom tags; press a key (or click its bottom pill) to move the current file immediately and advance to the next item, with full Undo support
 - In-app player with scrubbing by a configurable skip length, pause and resume in place, playback speed, bookmarks, and global mute
-- Ratings and favorites directly on the current video, with keys for both
+- Ratings and favorites directly on the current item, with keys for both
 - Review summary with pending counts and delete totals
-- Next-undecided navigation for skipping videos you've already handled
-- Direct card opening that starts on the chosen video while preserving the filtered navigation scope
+- Next-undecided navigation for skipping items you've already handled
+- Direct card opening that starts on the chosen item while preserving the filtered navigation scope
 - External player handoff for files the built-in player should not play
 - Preview and playback layouts adapt to normal, maximized, and high-resolution displays
-- Undo any decision before you commit the final delete
+- Undo any decision or folder move before you commit the final delete
 
 ### Duplicate Review
 
@@ -179,6 +182,7 @@ On macOS, use `Cmd` where these tables say `Ctrl`.
 | `K` | Keep |
 | `D` | Mark for deletion |
 | `S` | Skip |
+| `1`–`9`, `0` | Move immediately to a mapped folder (when configured under Folder Hotkeys; also works on selected items in Grid mode) |
 | `Z` | Undo |
 | `V` | Toggle favorite |
 | `=` / `-` | Raise / lower the rating by one star |
@@ -207,6 +211,7 @@ Review shortcuts are customizable in Settings.
 | Keep Review playback controls visible | On / Off | Off |
 | Skip length in Review | 2 / 5 / 10 / 15 / 30 seconds | 5s |
 | Reopen the last session at startup | On / Off | Off |
+| Remember window size and position | On / Off | On |
 | Follow symbolic links (experimental) | On / Off | Off |
 | Parallel FFmpeg processes | Auto (RAM + CPU aware) / 1 / 2 / 3 / 4 / 6 / 8 / 12 / 16 / 24 / 32 | Auto |
 | Limit each FFmpeg process to 1 CPU thread | On / Off | On |
@@ -218,6 +223,7 @@ Review shortcuts are customizable in Settings.
 | Auto updates | On / Off | On |
 | Feature toggles | Ratings, favorites | On |
 | Keyboard shortcuts | Any key or combination | K / D / S / Z / Space |
+| Folder hotkeys (`1`–`9`, `0`) | Destination folder + optional tag label per number key | Unassigned |
 
 Duplicate detection also has its own settings tab with options for comparison method, similarity threshold, sample count, scope, keeper priority, ignored matches, sampling windows, and retry behavior.
 
@@ -225,9 +231,10 @@ Duplicate detection also has its own settings tab with options for comparison me
 
 ## Supported Formats
 
-VideoCull generates thumbnails and metadata with FFmpeg, so it can inspect many common video formats.
+VideoCull generates thumbnails and metadata with FFmpeg, so it can inspect many common video and photo formats.
 
-The built-in player is intended for compatible web-playable media such as `.mp4`, `.webm`, `.mov`, `.mkv`, `.m4v`, and `.ogv` when the underlying codecs are supported. Legacy or unsupported formats such as `.avi`, `.wmv`, `.asf`, `.flv`, `.ts`, `.mts`, and `.mpeg` open in your default system player instead.
+- **Videos (built-in player):** `.mp4`, `.webm`, `.mov`, `.mkv`, `.m4v`, and `.ogv` when the underlying codecs are supported. Legacy or unsupported formats such as `.avi`, `.wmv`, `.asf`, `.flv`, `.ts`, `.mts`, and `.mpeg` open in your default system player instead.
+- **Photos:** `.jpg`, `.jpeg`, `.png`, `.webp`, `.heic`, `.avif`, `.gif`, `.bmp`, and `.tiff` — scanned with single-frame EXIF-oriented thumbnails, megapixel and format badges, duplicate detection, and full-resolution Review viewing (with automatic thumbnail fallback for formats like `.heic` and `.tiff`).
 
 ---
 

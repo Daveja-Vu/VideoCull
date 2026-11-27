@@ -4,6 +4,21 @@ All notable changes to VideoCull will be documented here.
 
 ## [Unreleased]
 
+### Added
+- **Photo culling support & Media mode selector**: Scan, thumbnail, review, sort, and find duplicates across photos (`.jpg`, `.jpeg`, `.png`, `.webp`, `.heic`, `.avif`, `.gif`, `.bmp`, `.tiff`) alongside videos. Switch between **Videos only**, **Photos only**, and **Both** on the start screen or in the sidebar; the chosen mode is saved with recent sessions, and single-media scans preserve cached entries of the other media type.
+- **Photo metadata, counts, and dedicated Photos sort**: Photo cards and Review mode display dimensions (`width × height`), megapixel resolution badges (e.g., `12 MP`), and accurate extension-based format badges (`JPEG`, `PNG`, `WEBP`, `HEIC`, `AVIF`, `GIF`, `BMP`, `TIFF`). The Grid toolbar and Sidebar show separate counts (`XX Photos, YY Videos`), and the Sidebar adds dedicated **Photos** sort controls (`Name`, `Size`, `Resolution`, `Date`, `Rating`).
+- **Full-resolution photo viewing in Review mode**: Photos open full-frame in Review mode (with automatic thumbnail fallback for non-browser-native formats like HEIC and TIFF). Photo duplicate detection compares photos as single frames and ranks keeper candidates by pixel area (`width × height`).
+- **Folder hotkeys (`1`–`9`, `0`)**: Map number keys to destination folders with optional tag labels under **Settings > Keyboard shortcuts > Folder Hotkeys (1–9, 0)**. Press a mapped key (or click its bottom pill) in Review mode to immediately move the current file across volumes and advance to the next item, or press it in Grid mode to batch-move selected items. Integrated with Undo (`Z` / `Ctrl+Z`) to move files back to their original folder and restore their review position, and listed in the `?` Keyboard Shortcuts overlay when configured.
+- **Click-to-seek on Review mode thumbnail frames**: Clicking any individual frame in a video's thumbnail grid starts built-in playback directly from that frame's timestamp (with hover tooltips showing `"Play from M:SS"`, or external player handoff for unsupported video formats).
+- **Remember window size and position**: New setting under **Settings > General > Startup** (enabled by default) that persists and restores the window's size, position, and maximized state across launches while ensuring the window remains visible on connected displays.
+
+### Changed
+- Updated the start screen copy, initial scan label (`"Scanning for media..."`), and in-app documentation to reflect both photo and video culling, folder hotkeys, thumbnail click-to-seek, and window size persistence.
+- **Mark Short Videos for Deletion** skips photos so they are never marked for deletion or counted as videos with unknown duration.
+
+### Fixed
+- macOS dev mode now displays `VideoCull` instead of `Electron` in the menu bar and Dock.
+
 ## [2.6.0] - 2026-11-25
 
 A big update for finding duplicates, with faster ways to review.
