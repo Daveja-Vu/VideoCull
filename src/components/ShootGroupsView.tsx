@@ -62,6 +62,8 @@ export default function ShootGroupsView({
   const [subfolderDraft, setSubfolderDraft] = useState('');
   const [busyMoveGroupId, setBusyMoveGroupId] = useState<string | null>(null);
   const [showUngrouped, setShowUngrouped] = useState(true);
+  const [expandedGroupIds, setExpandedGroupIds] = useState<Record<string, boolean>>({});
+  const INITIAL_VISIBLE_PHOTOS = 12;
 
   const videosById = useMemo(() => new Map(videos.map((v) => [v.id, v])), [videos]);
 
@@ -337,7 +339,7 @@ export default function ShootGroupsView({
               )}
 
               <div className="shoot-photo-strip">
-                {group.photos.map((photo) => {
+                {(expandedGroupIds[group.id] ? group.photos : group.photos.slice(0, INITIAL_VISIBLE_PHOTOS)).map((photo) => {
                   const thumbSrc = getPhotoThumbSrc(photo);
                   return (
                     <div key={photo.id} className={`shoot-photo-tile status-${photo.status}`}>
@@ -386,6 +388,19 @@ export default function ShootGroupsView({
                   );
                 })}
               </div>
+              {group.photos.length > INITIAL_VISIBLE_PHOTOS && (
+                <div className="shoot-group-more-row">
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setExpandedGroupIds((prev) => ({ ...prev, [group.id]: !prev[group.id] }))}
+                  >
+                    {expandedGroupIds[group.id]
+                      ? 'Show fewer'
+                      : `Show all ${group.photos.length} photos (+${group.photos.length - INITIAL_VISIBLE_PHOTOS} more)`}
+                  </button>
+                </div>
+              )}
             </section>
           );
         })}
