@@ -34,7 +34,13 @@ const log = require('./logger');
 const { getCacheLocationInfo } = require('./cache-location-info');
 const { openLegalFile, sourceCodeUrlForVersion } = require('./legal-files');
 const { checkMediaTools, ffmpegPath } = require('./media-tools');
-const { getAllModelStatuses: getAllShootModelStatuses, getModelSpec: getShootModelSpec, downloadModel: downloadShootModel } = require('./shoot-model');
+const {
+  getAllModelStatuses: getAllShootModelStatuses,
+  getModelSpec: getShootModelSpec,
+  isHybridModelId: isHybridShootModelId,
+  downloadModel: downloadShootModel,
+  deleteModel: deleteShootModel,
+} = require('./shoot-model');
 const { createShootGroupingController, ShootGroupingCancelledError } = require('./shoot-grouping');
 const product = require('../product.json');
 const { getDistributionChannel, shouldEnableUpdates } = require('./distribution');
@@ -2824,25 +2830,28 @@ ipcMain.handle('download-shoot-model', (_event, modelId) => powerManager.trackWo
   }
   const abortController = new AbortController();
   activeShootModelDownloadAbort = abortController;
-  const spec = getShootModelSpec(modelId);
+  const isHybrid = isHybridShootModelId(modelId);
+  const spec = isHybrid ? null : getShootModelSpec(modelId);
+  const targetId = isHybrid ? modelId : spec.id;
+  const displayLabel = isHybrid ? 'Hybrid (SigLIP 2 + DINOv2 Base)' : spec.shortLabel;
   try {
     sendToRenderer('shoot-grouping-progress', {
       phase: 'downloading',
       current: 0,
       total: 100,
       percent: 0,
-      message: `Downloading ${spec.shortLabel} (~${spec.expectedSizeMb} MB)...`,
+      message: `Downloading ${displayLabel}...`,
     });
     const status = await downloadShootModel(app.getPath('userData'), {
-      modelId: spec.id,
+      modelId: targetId,
       signal: abortController.signal,
-      onProgress: ({ downloadedBytes, totalBytes, percent }) => {
+      onProgress: ({ downloadedBytes, totalBytes, percent, componentLabel }) => {
         sendToRenderer('shoot-grouping-progress', {
           phase: 'downloading',
           current: downloadedBytes,
           total: totalBytes,
           percent,
-          message: `Downloading ${spec.shortLabel} (${percent}%)...`,
+          message: `Downloading ${componentLabel || displayLabel} (${percent}%)...`,
         });
       },
     });
@@ -2857,6 +2866,17 @@ ipcMain.handle('download-shoot-model', (_event, modelId) => powerManager.trackWo
     return { status: 'error', error: err?.message || String(err) };
   }
 }));
+
+ipcMain.handle('delete-shoot-model', async (_event, modelId) => {
+  try {
+    const deleted = await deleteShootModel(app.getPath('userData'), modelId);
+    const models = await getAllShootModelStatuses(app.getPath('userData'));
+    return { status: 'ok', deleted, models };
+  } catch (err) {
+    log.warn('[delete-shoot-model] Failed:', err);
+    return { status: 'error', deleted: false, error: err?.message || String(err) };
+  }
+});
 
 ipcMain.handle('group-photo-shoots', (_event, photos, options = {}) => powerManager.trackWork(async () => {
   if (!Array.isArray(photos) || currentScanDirs.size === 0) {

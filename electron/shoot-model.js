@@ -4,7 +4,8 @@ const path = require('path');
 const https = require('https');
 const http = require('http');
 
-const DEFAULT_MODEL_ID = 'dinov2-small-q8';
+const DEFAULT_MODEL_ID = 'siglip2-base-384-q8';
+const HYBRID_MODEL_ID = 'hybrid-siglip2-dinov2';
 const MAX_REDIRECTS = 8;
 
 const SHOOT_MODELS = {
@@ -25,7 +26,7 @@ const SHOOT_MODELS = {
     id: 'dinov2-base-q8',
     label: 'DINOv2 Base (Accurate)',
     shortLabel: 'DINOv2 Base',
-    description: '4× larger vision model for sharper shoot separation (224px, 768-dim)',
+    description: '4× larger vision model for sharper lighting & backdrop separation (224px, 768-dim)',
     filename: 'dinov2-base-q8.onnx',
     url: 'https://huggingface.co/Xenova/dinov2-base/resolve/main/onnx/model_quantized.onnx',
     expectedSizeMb: 87,
@@ -36,7 +37,7 @@ const SHOOT_MODELS = {
   },
   'siglip-base-384-q8': {
     id: 'siglip-base-384-q8',
-    label: 'SigLIP Base 384 (High Detail)',
+    label: 'SigLIP Base 384',
     shortLabel: 'SigLIP 384',
     description: 'High-resolution semantic scene & outfit matching (384px, 768-dim)',
     filename: 'siglip-base-384-q8.onnx',
@@ -47,9 +48,48 @@ const SHOOT_MODELS = {
     std: [0.5, 0.5, 0.5],
     pooling: 'pooler',
   },
+  'siglip2-base-384-q8': {
+    id: 'siglip2-base-384-q8',
+    label: 'SigLIP 2 Base 384 (Recommended)',
+    shortLabel: 'SigLIP 2 Base',
+    description: 'Combines semantic scene matching with DINO-style local features (384px, 768-dim)',
+    filename: 'siglip2-base-384-q8.onnx',
+    url: 'https://huggingface.co/onnx-community/siglip2-base-patch16-384-ONNX/resolve/main/onnx/vision_model_quantized.onnx',
+    expectedSizeMb: 91,
+    inputSize: 384,
+    mean: [0.5, 0.5, 0.5],
+    std: [0.5, 0.5, 0.5],
+    pooling: 'pooler',
+  },
+  'siglip2-so400m-384-q8': {
+    id: 'siglip2-so400m-384-q8',
+    label: 'SigLIP 2 SO400M 384 (Max Accuracy)',
+    shortLabel: 'SigLIP 2 SO400M',
+    description: 'Flagship 400M-parameter vision encoder for highest accuracy (384px, 1152-dim, slower)',
+    filename: 'siglip2-so400m-384-q8.onnx',
+    url: 'https://huggingface.co/onnx-community/siglip2-so400m-patch14-384-ONNX/resolve/main/onnx/vision_model_quantized.onnx',
+    expectedSizeMb: 414,
+    inputSize: 384,
+    mean: [0.5, 0.5, 0.5],
+    std: [0.5, 0.5, 0.5],
+    pooling: 'pooler',
+  },
 };
 
-const MODEL_PRIORITY = ['siglip-base-384-q8', 'dinov2-base-q8', 'dinov2-small-q8'];
+const HYBRID_COMPONENTS = ['siglip2-base-384-q8', 'dinov2-base-q8'];
+const HYBRID_WEIGHTS = [0.55, 0.45];
+
+const MODEL_PRIORITY = [
+  'siglip2-so400m-384-q8',
+  'siglip2-base-384-q8',
+  'siglip-base-384-q8',
+  'dinov2-base-q8',
+  'dinov2-small-q8',
+];
+
+function isHybridModelId(modelId) {
+  return modelId === HYBRID_MODEL_ID;
+}
 
 function getModelSpec(modelId) {
   return SHOOT_MODELS[modelId] || SHOOT_MODELS[DEFAULT_MODEL_ID];
@@ -65,6 +105,24 @@ function getModelPath(userDataDir, modelId = DEFAULT_MODEL_ID) {
 }
 
 async function getModelStatus(userDataDir, modelId = DEFAULT_MODEL_ID) {
+  if (isHybridModelId(modelId)) {
+    const parts = await Promise.all(HYBRID_COMPONENTS.map((id) => getModelStatus(userDataDir, id)));
+    const available = parts.every((p) => p.available);
+    const totalBytes = parts.reduce((sum, p) => sum + p.sizeBytes, 0);
+    const missingMb = parts.reduce((sum, p) => sum + (p.available ? 0 : p.expectedSizeMb), 0);
+    return {
+      available,
+      modelId: HYBRID_MODEL_ID,
+      label: 'Hybrid: SigLIP 2 + DINOv2 Base',
+      shortLabel: 'Hybrid (SigLIP 2 + DINOv2)',
+      description: 'Blends SigLIP 2 semantic context (55%) with DINOv2 Base lighting/backdrop detail (45%)',
+      sizeBytes: totalBytes,
+      expectedSizeMb: missingMb || parts.reduce((sum, p) => sum + p.expectedSizeMb, 0),
+      isHybrid: true,
+      componentModelIds: [...HYBRID_COMPONENTS],
+    };
+  }
+
   const spec = getModelSpec(modelId);
   const modelPath = getModelPath(userDataDir, spec.id);
   try {
@@ -97,12 +155,13 @@ async function getModelStatus(userDataDir, modelId = DEFAULT_MODEL_ID) {
 }
 
 async function getAllModelStatuses(userDataDir) {
-  const ids = Object.keys(SHOOT_MODELS);
-  return Promise.all(ids.map((id) => getModelStatus(userDataDir, id)));
+  const singleStatuses = await Promise.all(Object.keys(SHOOT_MODELS).map((id) => getModelStatus(userDataDir, id)));
+  const hybridStatus = await getModelStatus(userDataDir, HYBRID_MODEL_ID);
+  return [...singleStatuses, hybridStatus];
 }
 
 async function resolveBestAvailableModel(userDataDir, preferredModelId = null) {
-  if (preferredModelId && SHOOT_MODELS[preferredModelId]) {
+  if (preferredModelId && (isHybridModelId(preferredModelId) || SHOOT_MODELS[preferredModelId])) {
     const status = await getModelStatus(userDataDir, preferredModelId);
     if (status.available) return status;
   }
@@ -163,7 +222,7 @@ function fetchWithRedirects(urlString, signal, redirectsLeft = MAX_REDIRECTS) {
   });
 }
 
-async function downloadModel(userDataDir, { modelId = DEFAULT_MODEL_ID, onProgress, signal, url } = {}) {
+async function downloadSingleModel(userDataDir, { modelId = DEFAULT_MODEL_ID, onProgress, signal, url } = {}) {
   const spec = getModelSpec(modelId);
   const modelsDir = getModelsDir(userDataDir);
   await fs.mkdir(modelsDir, { recursive: true });
@@ -231,10 +290,54 @@ async function downloadModel(userDataDir, { modelId = DEFAULT_MODEL_ID, onProgre
   }
 }
 
+async function downloadModel(userDataDir, { modelId = DEFAULT_MODEL_ID, onProgress, signal, url } = {}) {
+  if (!isHybridModelId(modelId)) {
+    return downloadSingleModel(userDataDir, { modelId, onProgress, signal, url });
+  }
+
+  const statuses = await Promise.all(HYBRID_COMPONENTS.map((id) => getModelStatus(userDataDir, id)));
+  const missing = statuses.filter((s) => !s.available);
+  for (let i = 0; i < missing.length; i++) {
+    const comp = missing[i];
+    await downloadSingleModel(userDataDir, {
+      modelId: comp.modelId,
+      signal,
+      onProgress: ({ downloadedBytes, totalBytes, percent }) => {
+        const overallPercent = Math.round(((i + percent / 100) / missing.length) * 100);
+        onProgress?.({
+          downloadedBytes,
+          totalBytes,
+          percent: overallPercent,
+          componentLabel: comp.shortLabel,
+        });
+      },
+    });
+  }
+  return getModelStatus(userDataDir, HYBRID_MODEL_ID);
+}
+
+async function deleteModel(userDataDir, modelId) {
+  if (!modelId || isHybridModelId(modelId) || !SHOOT_MODELS[modelId]) {
+    return false;
+  }
+  const modelPath = getModelPath(userDataDir, modelId);
+  try {
+    await fs.unlink(modelPath);
+    return true;
+  } catch (err) {
+    if (err?.code === 'ENOENT') return false;
+    throw err;
+  }
+}
+
 module.exports = {
   MODEL_ID: DEFAULT_MODEL_ID,
   DEFAULT_MODEL_ID,
+  HYBRID_MODEL_ID,
+  HYBRID_COMPONENTS,
+  HYBRID_WEIGHTS,
   SHOOT_MODELS,
+  isHybridModelId,
   getModelSpec,
   getModelsDir,
   getModelPath,
@@ -242,4 +345,5 @@ module.exports = {
   getAllModelStatuses,
   resolveBestAvailableModel,
   downloadModel,
+  deleteModel,
 };

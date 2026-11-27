@@ -85,7 +85,7 @@ describe('ShootGroupsView', () => {
     );
 
     expect(screen.getByText(/2 sets · 4 grouped · 1 ungrouped/i)).toBeTruthy();
-    expect(screen.getByRole('button', { name: /Download SigLIP 384/i })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Download SigLIP 2 Base/i })).toBeTruthy();
 
     fireEvent.change(screen.getByLabelText('Shoot grouping tightness'), { target: { value: '70' } });
     expect(onRecluster).toHaveBeenCalledWith(0.7);

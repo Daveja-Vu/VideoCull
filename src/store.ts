@@ -9,7 +9,7 @@ import type {
   StatusFilter, MediaTypeFilter, MediaMode, SortField, PhotoSortField, SortOrder, FolderSortField, FolderFilter, RatingFilter, FolderHotkeySlot,
   ToastInput, ToastKind, SavedSession,
 } from './types';
-import { DEFAULT_DUPLICATE_SETTINGS, DEFAULT_FEATURES, DEFAULT_KEYBINDS, migrateSettings, normalizeFeatureSettings } from './keybind-defaults';
+import { DEFAULT_DUPLICATE_SETTINGS, DEFAULT_FEATURES, DEFAULT_KEYBINDS, DEFAULT_SHOOT_GROUPING_SETTINGS, migrateSettings, normalizeFeatureSettings } from './keybind-defaults';
 import { checkSessionFolders, folderKey, pruneRecentSessions, rememberSession, sameSessionFolders, sessionKey } from './sessions';
 import { recordDevPerf } from './perf-dev';
 import { changeAffectsCurrentView, patchFilteredVideosPreservingOrder, type InvalidationField } from './store-invalidation';
@@ -1327,9 +1327,9 @@ const useStore = create<VideoStore>((set, get) => ({
   shootGroupsMode: false,
   shootGroups: [],
   shootUngroupedIds: [],
-  shootGroupingTightness: 0.5,
+  shootGroupingTightness: DEFAULT_SHOOT_GROUPING_SETTINGS.defaultTightness,
   shootGroupingUsedAiModel: false,
-  shootActiveModelId: 'dinov2-small-q8',
+  shootActiveModelId: DEFAULT_SHOOT_GROUPING_SETTINGS.defaultModelId,
   shootModelAvailable: false,
   shootModels: [],
   isGroupingShoots: false,
@@ -1375,6 +1375,7 @@ const useStore = create<VideoStore>((set, get) => ({
     globalMute: false,
     features: { ...DEFAULT_FEATURES },
     duplicates: { ...DEFAULT_DUPLICATE_SETTINGS },
+    shootGrouping: { ...DEFAULT_SHOOT_GROUPING_SETTINGS },
     folderHotkeys: {},
     ...DEFAULT_KEYBINDS,
   },
@@ -2953,6 +2954,8 @@ const useStore = create<VideoStore>((set, get) => ({
           sortBy: fullSettings.defaultSortBy,
           sortOrder: fullSettings.defaultSortOrder,
           groupByFolder: fullSettings.defaultGroupByFolder,
+          shootActiveModelId: fullSettings.shootGrouping?.defaultModelId ?? DEFAULT_SHOOT_GROUPING_SETTINGS.defaultModelId,
+          shootGroupingTightness: fullSettings.shootGrouping?.defaultTightness ?? DEFAULT_SHOOT_GROUPING_SETTINGS.defaultTightness,
         });
 
         // Save pruned settings back to disk

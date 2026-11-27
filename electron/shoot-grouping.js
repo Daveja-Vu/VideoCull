@@ -1,6 +1,15 @@
 const path = require('path');
-const { getAllModelStatuses, getModelsDir, resolveBestAvailableModel } = require('./shoot-model');
-const { extractPhotoFeatures } = require('./shoot-embeddings');
+const {
+  HYBRID_MODEL_ID,
+  HYBRID_COMPONENTS,
+  HYBRID_WEIGHTS,
+  isHybridModelId,
+  getAllModelStatuses,
+  getModelStatus,
+  getModelsDir,
+  resolveBestAvailableModel,
+} = require('./shoot-model');
+const { extractPhotoFeatures, l2Normalize } = require('./shoot-embeddings');
 const { clusterPhotosIntoShoots } = require('./shoot-clustering');
 const { createShootEmbeddingStore } = require('./shoot-embedding-store');
 
@@ -11,6 +20,22 @@ class ShootGroupingCancelledError extends Error {
     super('Shoot grouping cancelled');
     this.name = 'ShootGroupingCancelledError';
   }
+}
+
+/**
+ * Fuse two L2-normalized embeddings into a single weighted concatenated unit vector
+ * whose dot product equals wA * dot(a, a') + wB * dot(b, b').
+ */
+function fuseEmbeddings(vecA, vecB, weightA = HYBRID_WEIGHTS[0], weightB = HYBRID_WEIGHTS[1]) {
+  if (!vecA && !vecB) return null;
+  if (vecA && !vecB) return vecA;
+  if (!vecA && vecB) return vecB;
+  const scaleA = Math.sqrt(weightA);
+  const scaleB = Math.sqrt(weightB);
+  const fused = new Float32Array(vecA.length + vecB.length);
+  for (let i = 0; i < vecA.length; i++) fused[i] = vecA[i] * scaleA;
+  for (let i = 0; i < vecB.length; i++) fused[vecA.length + i] = vecB[i] * scaleB;
+  return l2Normalize(fused);
 }
 
 function createShootGroupingController({ userDataDir, getNativeImage, getFfmpegPath }) {
@@ -36,6 +61,84 @@ function createShootGroupingController({ userDataDir, getNativeImage, getFfmpegP
     return false;
   }
 
+  async function ensureModelFeaturesForList(list, modelId, modelPath, label, {
+    store,
+    nativeImage,
+    ffmpegPath,
+    isCancelled,
+    onProgress,
+    progressOffset = 0,
+    progressTotal = list.length,
+  }) {
+    const cachedMap = store ? store.loadMany(modelId, list) : new Map();
+    const embeddingsById = new Map();
+    const colorById = new Map();
+    const newlyComputed = [];
+    let cachedCount = 0;
+    let computedCount = 0;
+    const message = modelPath
+      ? `Analyzing photos with ${label}...`
+      : 'Analyzing photo colors & metadata...';
+
+    onProgress?.({
+      phase: 'embedding',
+      current: progressOffset,
+      total: progressTotal,
+      message,
+    });
+
+    for (let i = 0; i < list.length; i++) {
+      if (isCancelled()) throw new ShootGroupingCancelledError();
+      const photo = list[i];
+      const cached = cachedMap.get(photo.id);
+      let embedding = null;
+      let colorHist = null;
+
+      if (cached && (!modelPath || cached.embedding)) {
+        embedding = cached.embedding;
+        colorHist = cached.colorHist;
+        cachedCount += 1;
+      } else {
+        const extracted = await extractPhotoFeatures(photo, {
+          modelPath,
+          modelId,
+          nativeImage,
+          ffmpegPath,
+        });
+        embedding = extracted.embedding;
+        colorHist = extracted.colorHist;
+        if (colorHist) {
+          computedCount += 1;
+          newlyComputed.push({
+            id: photo.id,
+            sizeBytes: photo.sizeBytes,
+            date: photo.date,
+            embedding,
+            colorHist,
+          });
+        }
+      }
+
+      if (embedding) embeddingsById.set(photo.id, embedding);
+      if (colorHist) colorById.set(photo.id, colorHist);
+
+      if ((i + 1) % 5 === 0 || i + 1 === list.length) {
+        onProgress?.({
+          phase: 'embedding',
+          current: progressOffset + i + 1,
+          total: progressTotal,
+          message,
+        });
+      }
+    }
+
+    if (store && newlyComputed.length > 0) {
+      store.saveMany(modelId, newlyComputed);
+    }
+
+    return { embeddingsById, colorById, cachedCount, computedCount };
+  }
+
   async function groupPhotoShoots(photos, options = {}, { onProgress } = {}) {
     cancelActive();
     let cancelled = false;
@@ -43,6 +146,7 @@ function createShootGroupingController({ userDataDir, getNativeImage, getFfmpegP
 
     const list = Array.isArray(photos) ? photos : [];
     const tightness = typeof options.tightness === 'number' ? options.tightness : 0.5;
+    const useExifDates = options.useExifDates !== false;
     const allModels = userDataDir ? await getAllModelStatuses(userDataDir) : [];
     const chosenModel = userDataDir
       ? await resolveBestAvailableModel(userDataDir, options.modelId || null)
@@ -50,7 +154,6 @@ function createShootGroupingController({ userDataDir, getNativeImage, getFfmpegP
 
     const useAiModel = options.useAiModel !== false && chosenModel.available;
     const activeModelId = useAiModel ? chosenModel.modelId : COLOR_ONLY_MODEL_ID;
-    const modelPath = useAiModel ? chosenModel.path : null;
 
     if (list.length < 2) {
       lastSessionItems = [];
@@ -72,87 +175,75 @@ function createShootGroupingController({ userDataDir, getNativeImage, getFfmpegP
 
     const startTime = Date.now();
     const store = getStore();
-    const cachedMap = store ? store.loadMany(activeModelId, list) : new Map();
-
     const nativeImage = getNativeImage?.() ?? null;
     const ffmpegPath = getFfmpegPath?.() ?? null;
 
-    const prepared = [];
-    const newlyComputed = [];
     let cachedCount = 0;
     let computedCount = 0;
     let anyAiEmbedding = false;
-    const phaseMsg = useAiModel
-      ? `Analyzing photos with ${chosenModel.shortLabel}...`
-      : 'Analyzing photo colors & metadata...';
+    const prepared = [];
 
-    onProgress?.({
-      phase: 'embedding',
-      current: 0,
-      total: list.length,
-      message: phaseMsg,
-    });
-
-    for (let i = 0; i < list.length; i++) {
-      if (cancelled) {
-        activeCancel = null;
-        throw new ShootGroupingCancelledError();
-      }
-      const photo = list[i];
-      const cached = cachedMap.get(photo.id);
-      let embedding = null;
-      let colorHist = null;
-
-      if (cached && (!useAiModel || cached.embedding)) {
-        embedding = cached.embedding;
-        colorHist = cached.colorHist;
-        cachedCount += 1;
-      } else {
-        const extracted = await extractPhotoFeatures(photo, {
-          modelPath,
-          modelId: activeModelId,
+    if (useAiModel && isHybridModelId(activeModelId)) {
+      const compStatuses = await Promise.all(HYBRID_COMPONENTS.map((id) => getModelStatus(userDataDir, id)));
+      const totalSteps = list.length * compStatuses.length;
+      const compResults = [];
+      for (let c = 0; c < compStatuses.length; c++) {
+        const comp = compStatuses[c];
+        const res = await ensureModelFeaturesForList(list, comp.modelId, comp.path, comp.shortLabel, {
+          store,
           nativeImage,
           ffmpegPath,
+          isCancelled: () => cancelled,
+          onProgress,
+          progressOffset: c * list.length,
+          progressTotal: totalSteps,
         });
-        embedding = extracted.embedding;
-        colorHist = extracted.colorHist;
-        if (colorHist) {
-          computedCount += 1;
-          newlyComputed.push({
-            id: photo.id,
-            sizeBytes: photo.sizeBytes,
-            date: photo.date,
-            embedding,
-            colorHist,
-          });
-        }
+        cachedCount += res.cachedCount;
+        computedCount += res.computedCount;
+        compResults.push(res);
       }
 
-      if (embedding) anyAiEmbedding = true;
-
-      prepared.push({
-        id: photo.id,
-        filename: photo.filename,
-        path: photo.path,
-        metadataDate: photo.metadataDate ?? null,
-        width: photo.width ?? null,
-        height: photo.height ?? null,
-        embedding,
-        colorHist,
+      for (const photo of list) {
+        const embA = compResults[0].embeddingsById.get(photo.id) ?? null;
+        const embB = compResults[1].embeddingsById.get(photo.id) ?? null;
+        const fused = fuseEmbeddings(embA, embB);
+        if (fused) anyAiEmbedding = true;
+        prepared.push({
+          id: photo.id,
+          filename: photo.filename,
+          path: photo.path,
+          metadataDate: useExifDates ? (photo.metadataDate ?? null) : null,
+          width: photo.width ?? null,
+          height: photo.height ?? null,
+          embedding: fused,
+          colorHist: compResults[0].colorById.get(photo.id) ?? compResults[1].colorById.get(photo.id) ?? null,
+        });
+      }
+    } else {
+      const modelPath = useAiModel ? chosenModel.path : null;
+      const res = await ensureModelFeaturesForList(list, activeModelId, modelPath, chosenModel.shortLabel, {
+        store,
+        nativeImage,
+        ffmpegPath,
+        isCancelled: () => cancelled,
+        onProgress,
       });
-
-      if ((i + 1) % 5 === 0 || i + 1 === list.length) {
-        onProgress?.({
-          phase: 'embedding',
-          current: i + 1,
-          total: list.length,
-          message: phaseMsg,
+      cachedCount = res.cachedCount;
+      computedCount = res.computedCount;
+      for (const photo of list) {
+        const emb = res.embeddingsById.get(photo.id) ?? null;
+        if (emb) anyAiEmbedding = true;
+        prepared.push({
+          id: photo.id,
+          filename: photo.filename,
+          path: photo.path,
+          metadataDate: useExifDates ? (photo.metadataDate ?? null) : null,
+          width: photo.width ?? null,
+          height: photo.height ?? null,
+          embedding: emb,
+          colorHist: res.colorById.get(photo.id) ?? null,
         });
       }
-    }
-
-    if (store && newlyComputed.length > 0) {
-      store.saveMany(activeModelId, newlyComputed);
     }
 
     if (cancelled) {
@@ -238,6 +329,8 @@ function createShootGroupingController({ userDataDir, getNativeImage, getFfmpegP
 }
 
 module.exports = {
+  HYBRID_MODEL_ID,
   ShootGroupingCancelledError,
+  fuseEmbeddings,
   createShootGroupingController,
 };

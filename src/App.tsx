@@ -1403,14 +1403,17 @@ export default function App() {
     }
 
     const requestedModelId = options?.modelId ?? (state.shootActiveModelId !== 'color-exif-v1' ? state.shootActiveModelId : undefined);
+    const useAiModel = options?.useAiModel ?? (state.shootActiveModelId !== 'color-exif-v1');
+    const useExifDates = state.settings.shootGrouping?.useExifDates ?? true;
     state.setShootGroupsMode(true);
     state.setIsGroupingShoots(true);
     state.setShootGroupingProgress({ phase: 'embedding', current: 0, total: candidates.length, message: 'Starting shoot analysis...' });
     try {
       const result = await api.groupPhotoShoots(candidates, {
         tightness: state.shootGroupingTightness,
-        useAiModel: options?.useAiModel,
+        useAiModel,
         modelId: requestedModelId,
+        useExifDates,
       });
       if (result.status === 'ok') {
         useStore.getState().applyShootGroupingResult(result, { openView: true });

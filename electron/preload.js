@@ -65,6 +65,7 @@ const electronAPI = {
   // Photo shoot grouping
   getShootModelStatus: () => ipcRenderer.invoke('get-shoot-model-status'),
   downloadShootModel: (modelId) => ipcRenderer.invoke('download-shoot-model', modelId),
+  deleteShootModel: (modelId) => ipcRenderer.invoke('delete-shoot-model', modelId),
   groupPhotoShoots: (photos, options) => ipcRenderer.invoke('group-photo-shoots', photos, options),
   reclusterPhotoShoots: (tightness) => ipcRenderer.invoke('recluster-photo-shoots', tightness),
   cancelShootGrouping: () => ipcRenderer.invoke('cancel-shoot-grouping'),

@@ -524,6 +524,12 @@ import type { Keybind } from './keybinds';
 
 export type ColorTheme = 'dark' | 'light';
 
+export interface ShootGroupingSettings {
+  defaultModelId: string;
+  defaultTightness: number;
+  useExifDates: boolean;
+}
+
 export interface AppSettings {
   theme: ColorTheme;
   cacheLocation: CacheLocationMode;
@@ -557,6 +563,7 @@ export interface AppSettings {
   globalMute: boolean;
   features: FeatureSettings;
   duplicates: DuplicateSettings;
+  shootGrouping: ShootGroupingSettings;
   folderHotkeys: Partial<Record<FolderHotkeySlot, FolderHotkeyConfig>>;
   // Review mode — context-independent
   keyKeep: Keybind;
@@ -991,6 +998,8 @@ export interface ShootModelStatus {
   sizeBytes: number;
   expectedSizeMb: number;
   path?: string;
+  isHybrid?: boolean;
+  componentModelIds?: string[];
   models?: ShootModelStatus[];
 }
 
@@ -1071,7 +1080,8 @@ export interface ElectronAPI {
   onDuplicateProgress: (callback: (data: DuplicateProgress) => void) => () => void;
   getShootModelStatus: () => Promise<ShootModelStatus>;
   downloadShootModel: (modelId?: string) => Promise<{ status: 'ok' | 'cancelled' | 'error'; model?: ShootModelStatus; error?: string }>;
-  groupPhotoShoots: (photos: Video[], options?: { tightness?: number; useAiModel?: boolean; modelId?: string }) => Promise<ShootGroupingResult>;
+  deleteShootModel: (modelId: string) => Promise<{ status: 'ok' | 'error'; deleted: boolean; models?: ShootModelStatus[]; error?: string }>;
+  groupPhotoShoots: (photos: Video[], options?: { tightness?: number; useAiModel?: boolean; modelId?: string; useExifDates?: boolean }) => Promise<ShootGroupingResult>;
   reclusterPhotoShoots: (tightness: number) => Promise<ReclusterShootResult>;
   cancelShootGrouping: () => Promise<boolean>;
   onShootGroupingProgress: (callback: (data: ShootGroupingProgress) => void) => () => void;

@@ -98,4 +98,20 @@ describe('shoot-clustering & embeddings', () => {
   it('sanitizes suggested folder names safely', () => {
     expect(sanitizeFolderName('2026-08-14 / Beach: Sunset?')).toBe('2026-08-14 _ Beach_ Sunset_');
   });
+
+  it('fuses two unit embeddings proportionally for Hybrid mode', async () => {
+    const { fuseEmbeddings } = await import('../../electron/shoot-grouping.js');
+    const a1 = makeUnitVec(8, 0, 4, 1);
+    const b1 = makeUnitVec(8, 0, 4, 2);
+    const a2 = makeUnitVec(8, 0, 4, 1);
+    const b2 = makeUnitVec(8, 4, 8, 3); // orthogonal on B
+
+    const f1 = fuseEmbeddings(a1, b1, 0.55, 0.45);
+    const f2 = fuseEmbeddings(a2, b2, 0.55, 0.45);
+    expect(f1.length).toBe(16);
+    // Dot product of identical A (weight 0.55) + orthogonal B (weight 0.45) should be ~0.55
+    let dot = 0;
+    for (let i = 0; i < f1.length; i++) dot += f1[i] * f2[i];
+    expect(dot).toBeCloseTo(0.55, 2);
+  });
 });

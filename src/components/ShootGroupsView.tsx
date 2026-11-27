@@ -207,10 +207,10 @@ export default function ShootGroupsView({
           <button
             type="button"
             className="btn btn-primary btn-sm"
-            onClick={() => onDownloadAndRunAi('siglip-base-384-q8')}
+            onClick={() => onDownloadAndRunAi('siglip2-base-384-q8')}
           >
             <Download size={13} />
-            Download SigLIP 384 (~95 MB)
+            Download SigLIP 2 Base (~91 MB)
           </button>
           <button
             type="button"

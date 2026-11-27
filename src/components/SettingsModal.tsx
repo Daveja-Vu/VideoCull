@@ -1,9 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import useStore from '../store';
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, X, RotateCcw, RefreshCw, FileDown, Database, Code2, ExternalLink, HeartHandshake, FolderOpen, Copy, Trash2, FileText } from 'lucide-react';
-import { FOLDER_HOTKEY_SLOTS, type AppSettings, type CacheLocationInfo, type DistributionInfo, type FolderHotkeySlot, type LegacyInstallStatus, type LegalFileName, type ToastInput, type UpdateInfo } from '../types';
+import { FOLDER_HOTKEY_SLOTS, type AppSettings, type CacheLocationInfo, type DistributionInfo, type FolderHotkeySlot, type LegacyInstallStatus, type LegalFileName, type ShootGroupingSettings, type ToastInput, type UpdateInfo } from '../types';
 import { ALL_SHORTCUTS, describeShortcut, findConflict, type KeybindSettingKey, type ShortcutGroup } from '../keybinds';
-import { DEFAULT_DUPLICATE_SETTINGS, DEFAULT_KEYBINDS, KEEPER_RULE_LABELS, OPTIONAL_FEATURE_KEYS, SEEK_STEP_PRESETS } from '../keybind-defaults';
+import { DEFAULT_DUPLICATE_SETTINGS, DEFAULT_KEYBINDS, DEFAULT_SHOOT_GROUPING_SETTINGS, KEEPER_RULE_LABELS, OPTIONAL_FEATURE_KEYS, SEEK_STEP_PRESETS } from '../keybind-defaults';
 import type { Keybind } from '../keybinds';
 import { isWindows as isWindowsPlatform, modKeyName } from '../utils';
 import videoCullIcon from '../assets/videocull-icon.png';
@@ -108,6 +108,11 @@ export default function SettingsModal({ initialTab = 'general', tabRequestId = 0
   const [distributionInfo, setDistributionInfo] = useState<DistributionInfo | null>(null);
   const [cacheLocationInfo, setCacheLocationInfo] = useState<CacheLocationInfo | null>(null);
   const [legacyInstall, setLegacyInstall] = useState<LegacyInstallStatus | null>(null);
+  const shootModels = useStore((s) => s.shootModels);
+  const setShootModels = useStore((s) => s.setShootModels);
+  const setShootActiveModelId = useStore((s) => s.setShootActiveModelId);
+  const setShootGroupingTightness = useStore((s) => s.setShootGroupingTightness);
+  const [deletingShootModelId, setDeletingShootModelId] = useState<string | null>(null);
   const appVersionLabel = __APP_VERSION__ || appVersion || '...';
 
   const openExternal = (url: string) => {
@@ -284,6 +289,41 @@ export default function SettingsModal({ initialTab = 'general', tabRequestId = 0
 
   const handleKeybind = (id: KeybindSettingKey, bind: Keybind) => {
     setLocalSettings((prev) => ({ ...prev, [id]: bind }));
+  };
+
+  const shootGrouping = localSettings.shootGrouping ?? DEFAULT_SHOOT_GROUPING_SETTINGS;
+
+  const handleShootGroupingChange = <K extends keyof ShootGroupingSettings>(key: K, value: ShootGroupingSettings[K]) => {
+    setLocalSettings((prev) => ({
+      ...prev,
+      shootGrouping: {
+        ...(prev.shootGrouping ?? DEFAULT_SHOOT_GROUPING_SETTINGS),
+        [key]: value,
+      },
+    }));
+    if (key === 'defaultModelId') {
+      setShootActiveModelId(value as string);
+    } else if (key === 'defaultTightness') {
+      setShootGroupingTightness(value as number);
+    }
+  };
+
+  const handleDeleteShootModel = async (modelId: string, label: string) => {
+    if (!window.electronAPI?.deleteShootModel) return;
+    setDeletingShootModelId(modelId);
+    try {
+      const res = await window.electronAPI.deleteShootModel(modelId);
+      if (res.status === 'ok' && Array.isArray(res.models)) {
+        setShootModels(res.models);
+        pushToast({
+          title: `Removed ${label}`,
+          detail: 'You can re-download it anytime from Photo Shoot Sets.',
+          kind: 'info',
+        });
+      }
+    } finally {
+      setDeletingShootModelId(null);
+    }
   };
 
   const resetKeybinds = () => {
@@ -1137,6 +1177,98 @@ export default function SettingsModal({ initialTab = 'general', tabRequestId = 0
                     </section>
                   </>
                 )}
+
+                <DuplicateSection
+                  title="Photo shoot grouping"
+                  note="Defaults used when grouping photos from the same shoot into sets."
+                >
+                  <div className="settings-card">
+                    <SettingRow
+                      label="Default vision model"
+                      help="Choose which offline AI model is selected by default when grouping photos into shoots. Models download on demand on first use."
+                    >
+                      {(id) => (
+                        <select
+                          id={id}
+                          value={shootGrouping.defaultModelId}
+                          onChange={(e) => handleShootGroupingChange('defaultModelId', e.target.value)}
+                        >
+                          <option value="siglip2-base-384-q8">SigLIP 2 Base 384 (Recommended, ~91 MB)</option>
+                          <option value="hybrid-siglip2-dinov2">Hybrid: SigLIP 2 + DINOv2 Base (~178 MB)</option>
+                          <option value="siglip2-so400m-384-q8">SigLIP 2 SO400M 384 (Max Accuracy, ~414 MB)</option>
+                          <option value="siglip-base-384-q8">SigLIP Base 384 (~95 MB)</option>
+                          <option value="dinov2-base-q8">DINOv2 Base (Accurate, ~87 MB)</option>
+                          <option value="dinov2-small-q8">DINOv2 Small (Fast, ~22 MB)</option>
+                          <option value="color-exif-v1">Color &amp; EXIF only (No AI)</option>
+                        </select>
+                      )}
+                    </SettingRow>
+                    <SettingRow
+                      label="Default grouping tightness"
+                      help="Higher values require stronger visual similarity and split shoots more strictly. You can also adjust this live in Photo Shoot Sets."
+                    >
+                      {(id) => (
+                        <div className="range-input-row" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                          <input
+                            id={id}
+                            type="range"
+                            min={0}
+                            max={100}
+                            step={5}
+                            value={Math.round(shootGrouping.defaultTightness * 100)}
+                            onChange={(e) => handleShootGroupingChange('defaultTightness', Number(e.target.value) / 100)}
+                          />
+                          <span style={{ minWidth: 36, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+                            {Math.round(shootGrouping.defaultTightness * 100)}%
+                          </span>
+                        </div>
+                      )}
+                    </SettingRow>
+                    <SwitchRow
+                      label="Use EXIF capture timestamps when available"
+                      help="Photos taken within the same time window get a similarity boost. Turn off if your files have unreliable or modified camera dates."
+                      checked={shootGrouping.useExifDates}
+                      onChange={(checked) => handleShootGroupingChange('useExifDates', checked)}
+                    />
+                    {shootModels.some((m) => !m.isHybrid && m.available) && (
+                      <div className="form-group" style={{ marginTop: 8 }}>
+                        <label>Downloaded AI vision models</label>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}>
+                          {shootModels
+                            .filter((m) => !m.isHybrid && m.available)
+                            .map((model) => (
+                              <div
+                                key={model.modelId}
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'space-between',
+                                  gap: 8,
+                                  padding: '6px 10px',
+                                  borderRadius: 6,
+                                  background: 'var(--bg-card)',
+                                  border: '1px solid var(--border)',
+                                }}
+                              >
+                                <span style={{ fontSize: 12.5 }}>
+                                  <strong>{model.label || model.modelId}</strong>{' '}
+                                  <span className="help-text">({Math.round(model.sizeBytes / (1024 * 1024))} MB)</span>
+                                </span>
+                                <button
+                                  type="button"
+                                  className="duplicates-clear-btn"
+                                  disabled={deletingShootModelId === model.modelId}
+                                  onClick={() => void handleDeleteShootModel(model.modelId, model.shortLabel || model.modelId)}
+                                >
+                                  <Trash2 size={12} /> {deletingShootModelId === model.modelId ? 'Removing...' : 'Delete'}
+                                </button>
+                              </div>
+                            ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </DuplicateSection>
               </div>
             )}
 
