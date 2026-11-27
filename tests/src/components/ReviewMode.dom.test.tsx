@@ -645,4 +645,42 @@ describe('ReviewMode behavior', () => {
       vi.stubGlobal('Image', OriginalImage);
     }
   });
+
+  test('supports click-to-zoom focus check, Esc reset, and zoom reset on photo navigation', async () => {
+    const p1 = makeVideo('p1', { path: '/Photos/p1.jpg', filename: 'p1.jpg', durationSecs: 0, width: 4000, height: 3000 });
+    const p2 = makeVideo('p2', { path: '/Photos/p2.jpg', filename: 'p2.jpg', durationSecs: 0, width: 4000, height: 3000 });
+    useStore.setState({
+      videos: [p1, p2],
+      filteredVideos: [p1, p2],
+      reviewMode: true,
+      reviewIndex: 0,
+      reviewScopeIds: ['p1', 'p2'],
+    });
+
+    const { container } = render(<ReviewMode />);
+    const frame = container.querySelector<HTMLElement>('.review-photo-frame')!;
+    const img = container.querySelector<HTMLImageElement>('.review-photo-full')!;
+    expect(frame.classList.contains('is-zoomed')).toBe(false);
+    expect(screen.getByRole('button', { name: 'Fit' })).toBeTruthy();
+
+    // Click photo frame to toggle 100% focus-check zoom
+    fireEvent.click(frame, { clientX: 200, clientY: 150 });
+    expect(frame.classList.contains('is-zoomed')).toBe(true);
+    expect(img.style.transform).toContain('scale(');
+
+    // Pressing Esc resets zoom to Fit without closing Review mode
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(frame.classList.contains('is-zoomed')).toBe(false);
+    expect(useStore.getState().reviewMode).toBe(true);
+    expect(screen.getByRole('button', { name: 'Fit' })).toBeTruthy();
+
+    // Zoom in with the zoom button, then advance to p2 — zoom resets to Fit
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }));
+    expect(frame.classList.contains('is-zoomed')).toBe(true);
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    await waitFor(() => {
+      expect(screen.getByText('p2.jpg')).toBeTruthy();
+      expect(frame.classList.contains('is-zoomed')).toBe(false);
+    });
+  });
 });

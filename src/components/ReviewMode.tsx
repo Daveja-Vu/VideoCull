@@ -8,6 +8,7 @@ import {
   ChevronLeft, ChevronRight, HardDrive, Clock, Calendar, Bookmark, RotateCcw, Heart, Star,
   LayoutGrid,
   Pause,
+  ZoomIn, ZoomOut,
 } from 'lucide-react';
 import '@videojs/react/video/neutral-skin.css';
 import { NeutralVideoSkin, Video, VideoPlayer as VideoJsPlayer } from '@videojs/react/video';
@@ -187,6 +188,26 @@ function getReviewPhotoSrc(item: { path: string; thumbnails?: string[] } | null 
 }
 
 const PHOTO_PRELOAD_OFFSETS = [1, 2, 3, -1] as const;
+const PHOTO_MIN_ZOOM = 1;
+const PHOTO_MAX_ZOOM = 8;
+const PHOTO_DEFAULT_FOCUS_ZOOM = 2.5;
+const PHOTO_DRAG_THRESHOLD_PX = 5;
+
+function clampPhotoPan(
+  x: number,
+  y: number,
+  zoom: number,
+  frameWidth: number,
+  frameHeight: number,
+): { x: number; y: number } {
+  if (zoom <= 1 || frameWidth <= 0 || frameHeight <= 0) return { x: 0, y: 0 };
+  const maxX = Math.max(0, (frameWidth * (zoom - 1)) / 2);
+  const maxY = Math.max(0, (frameHeight * (zoom - 1)) / 2);
+  return {
+    x: Math.max(-maxX, Math.min(maxX, x)),
+    y: Math.max(-maxY, Math.min(maxY, y)),
+  };
+}
 
 function getFolderHotkeySlot(e: KeyboardEvent): FolderHotkeySlot | null {
   if ((FOLDER_HOTKEY_SLOTS as readonly string[]).includes(e.key)) {
@@ -262,6 +283,20 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
   const [currentTime, setCurrentTime] = useState(0);
   const [audioDecodeError, setAudioDecodeError] = useState(false);
   const [viewportSize, setViewportSize] = useState(getViewportSize);
+  const [photoZoom, setPhotoZoom] = useState(PHOTO_MIN_ZOOM);
+  const [photoPan, setPhotoPan] = useState({ x: 0, y: 0 });
+  const [isPanningPhoto, setIsPanningPhoto] = useState(false);
+  const photoFrameRef = useRef<HTMLDivElement>(null);
+  const photoImgRef = useRef<HTMLImageElement>(null);
+  const photoDragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    originPanX: number;
+    originPanY: number;
+    moved: boolean;
+  } | null>(null);
+  const suppressPhotoClickRef = useRef(false);
   const videoRef = useRef<HTMLVideoElement>(null);
 
   const dynamicAspectRatio = useMemo(() => {
@@ -404,7 +439,125 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
     }
     setCurrentTime(0);
     setAudioDecodeError(false);
+    setPhotoZoom(PHOTO_MIN_ZOOM);
+    setPhotoPan({ x: 0, y: 0 });
+    setIsPanningPhoto(false);
+    photoDragRef.current = null;
   }, [video?.id]);
+
+  const resetPhotoZoom = useCallback(() => {
+    setPhotoZoom(PHOTO_MIN_ZOOM);
+    setPhotoPan({ x: 0, y: 0 });
+    setIsPanningPhoto(false);
+    photoDragRef.current = null;
+  }, []);
+
+  const getFocusCheckZoom = useCallback((): number => {
+    const img = photoImgRef.current;
+    const naturalW = img?.naturalWidth || video?.width || 0;
+    const naturalH = img?.naturalHeight || video?.height || 0;
+    const renderedW = img?.clientWidth || photoFrameRef.current?.clientWidth || 0;
+    const renderedH = img?.clientHeight || photoFrameRef.current?.clientHeight || 0;
+    if (naturalW > 0 && renderedW > 0 && naturalH > 0 && renderedH > 0) {
+      const ratio = Math.max(naturalW / renderedW, naturalH / renderedH);
+      if (Number.isFinite(ratio) && ratio > 1.2) {
+        return Math.max(2, Math.min(PHOTO_MAX_ZOOM, Math.round(ratio * 100) / 100));
+      }
+    }
+    return PHOTO_DEFAULT_FOCUS_ZOOM;
+  }, [video?.height, video?.width]);
+
+  const applyPhotoZoom = useCallback((nextZoomRaw: number, anchor?: { clientX: number; clientY: number }) => {
+    const nextZoom = nextZoomRaw <= 1.02
+      ? PHOTO_MIN_ZOOM
+      : Math.max(PHOTO_MIN_ZOOM, Math.min(PHOTO_MAX_ZOOM, Math.round(nextZoomRaw * 100) / 100));
+    if (nextZoom === PHOTO_MIN_ZOOM) {
+      resetPhotoZoom();
+      return;
+    }
+    const frame = photoFrameRef.current;
+    if (!frame || !anchor) {
+      setPhotoZoom(nextZoom);
+      setPhotoPan((prev) => clampPhotoPan(
+        (prev.x / photoZoom) * nextZoom,
+        (prev.y / photoZoom) * nextZoom,
+        nextZoom,
+        frame?.clientWidth ?? 0,
+        frame?.clientHeight ?? 0,
+      ));
+      return;
+    }
+    const rect = frame.getBoundingClientRect();
+    const mx = anchor.clientX - (rect.left + rect.width / 2);
+    const my = anchor.clientY - (rect.top + rect.height / 2);
+    const nextX = mx - ((mx - photoPan.x) / photoZoom) * nextZoom;
+    const nextY = my - ((my - photoPan.y) / photoZoom) * nextZoom;
+    setPhotoZoom(nextZoom);
+    setPhotoPan(clampPhotoPan(nextX, nextY, nextZoom, rect.width, rect.height));
+  }, [photoPan.x, photoPan.y, photoZoom, resetPhotoZoom]);
+
+  const handlePhotoClick = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    if (!isPhoto) return;
+    if (suppressPhotoClickRef.current) {
+      suppressPhotoClickRef.current = false;
+      return;
+    }
+    if (photoZoom > PHOTO_MIN_ZOOM) {
+      resetPhotoZoom();
+    } else {
+      applyPhotoZoom(getFocusCheckZoom(), { clientX: e.clientX, clientY: e.clientY });
+    }
+  }, [applyPhotoZoom, getFocusCheckZoom, isPhoto, photoZoom, resetPhotoZoom]);
+
+  const handlePhotoWheel = useCallback((e: React.WheelEvent<HTMLDivElement>) => {
+    if (!isPhoto) return;
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.25 : 1 / 1.25;
+    applyPhotoZoom(photoZoom * factor, { clientX: e.clientX, clientY: e.clientY });
+  }, [applyPhotoZoom, isPhoto, photoZoom]);
+
+  const handlePhotoPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isPhoto || photoZoom <= PHOTO_MIN_ZOOM || e.button !== 0) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    photoDragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      originPanX: photoPan.x,
+      originPanY: photoPan.y,
+      moved: false,
+    };
+    setIsPanningPhoto(true);
+  }, [isPhoto, photoPan.x, photoPan.y, photoZoom]);
+
+  const handlePhotoPointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = photoDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const dx = e.clientX - drag.startX;
+    const dy = e.clientY - drag.startY;
+    if (!drag.moved && Math.hypot(dx, dy) >= PHOTO_DRAG_THRESHOLD_PX) {
+      drag.moved = true;
+    }
+    if (!drag.moved) return;
+    const frame = photoFrameRef.current;
+    setPhotoPan(clampPhotoPan(
+      drag.originPanX + dx,
+      drag.originPanY + dy,
+      photoZoom,
+      frame?.clientWidth ?? 0,
+      frame?.clientHeight ?? 0,
+    ));
+  }, [photoZoom]);
+
+  const handlePhotoPointerUp = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = photoDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    if (drag.moved) suppressPhotoClickRef.current = true;
+    photoDragRef.current = null;
+    setIsPanningPhoto(false);
+    e.currentTarget.releasePointerCapture?.(e.pointerId);
+  }, []);
 
   // When playback starts: apply persisted speed, seek if started from a thumbnail frame, and sync events
   useEffect(() => {
@@ -646,6 +799,7 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
       if (e.key === 'Escape' && !e.shiftKey) {
         e.preventDefault();
         if (isPlaying) setIsPlaying(false);
+        else if (isPhoto && photoZoom > PHOTO_MIN_ZOOM) resetPhotoZoom();
         else close();
         return;
       }
@@ -752,7 +906,7 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
     // cannot be consumed by the player's own keyboard bindings first.
     window.addEventListener('keydown', handler, true);
     return () => window.removeEventListener('keydown', handler, true);
-  }, [markKeep, markDelete, skip, resetStatus, handleUndo, close, goBack, advance, handlePlay, isPlaying, video, addBookmarkNow, jumpToNextUndecided, shortcutsBlocked, toggleFavorite, setVideoRating, moveVideosToHotkeyFolder]);
+  }, [markKeep, markDelete, skip, resetStatus, handleUndo, close, goBack, advance, handlePlay, isPlaying, isPhoto, photoZoom, resetPhotoZoom, video, addBookmarkNow, jumpToNextUndecided, shortcutsBlocked, toggleFavorite, setVideoRating, moveVideosToHotkeyFolder]);
 
   if (!video) {
     return (
@@ -846,24 +1000,73 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
 
         <div className="review-center" onContextMenu={handleReviewContextMenu}>
           <div
-            className={`review-thumbs ${isPlaying ? 'playing' : ''} ${isPhoto ? 'review-photo-frame' : ''}`}
+            ref={isPhoto ? photoFrameRef : undefined}
+            className={`review-thumbs ${isPlaying ? 'playing' : ''} ${isPhoto ? 'review-photo-frame' : ''} ${isPhoto && photoZoom > PHOTO_MIN_ZOOM ? 'is-zoomed' : ''} ${isPanningPhoto ? 'is-panning' : ''}`}
             style={!isPlaying && !isPhoto ? { aspectRatio: `${dynamicAspectRatio}` } : undefined}
+            onClick={isPhoto ? handlePhotoClick : undefined}
+            onWheel={isPhoto ? handlePhotoWheel : undefined}
+            onPointerDown={isPhoto ? handlePhotoPointerDown : undefined}
+            onPointerMove={isPhoto ? handlePhotoPointerMove : undefined}
+            onPointerUp={isPhoto ? handlePhotoPointerUp : undefined}
+            onPointerCancel={isPhoto ? handlePhotoPointerUp : undefined}
           >
             {isPhoto ? (
-              <img
-                className="review-photo-full"
-                src={activePhotoSrc ?? videoUrl}
-                onError={(e) => {
-                  const thumbFallback = video.thumbnails?.[0]
-                    ? `thumb://local/${encodeURIComponent(video.thumbnails[0])}`
-                    : null;
-                  if (thumbFallback && e.currentTarget.src !== thumbFallback) {
-                    e.currentTarget.src = thumbFallback;
-                  }
-                }}
-                alt={video.filename}
-                draggable={false}
-              />
+              <>
+                <img
+                  ref={photoImgRef}
+                  className="review-photo-full"
+                  src={activePhotoSrc ?? videoUrl}
+                  style={photoZoom > PHOTO_MIN_ZOOM ? {
+                    transform: `translate3d(${photoPan.x}px, ${photoPan.y}px, 0) scale(${photoZoom})`,
+                  } : undefined}
+                  onError={(e) => {
+                    const thumbFallback = video.thumbnails?.[0]
+                      ? `thumb://local/${encodeURIComponent(video.thumbnails[0])}`
+                      : null;
+                    if (thumbFallback && e.currentTarget.src !== thumbFallback) {
+                      e.currentTarget.src = thumbFallback;
+                    }
+                  }}
+                  alt={video.filename}
+                  draggable={false}
+                />
+                <div
+                  className="review-photo-zoom-controls"
+                  role="group"
+                  aria-label="Photo zoom controls"
+                  onClick={(e) => e.stopPropagation()}
+                  onPointerDown={(e) => e.stopPropagation()}
+                >
+                  <button
+                    type="button"
+                    className="review-photo-zoom-btn"
+                    onClick={() => applyPhotoZoom(photoZoom / 1.5)}
+                    disabled={photoZoom <= PHOTO_MIN_ZOOM}
+                    title="Zoom out"
+                    aria-label="Zoom out"
+                  >
+                    <ZoomOut size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className="review-photo-zoom-label"
+                    onClick={() => (photoZoom > PHOTO_MIN_ZOOM ? resetPhotoZoom() : applyPhotoZoom(getFocusCheckZoom()))}
+                    title={photoZoom > PHOTO_MIN_ZOOM ? 'Reset zoom to fit (Esc)' : 'Zoom to 100% focus check'}
+                  >
+                    {photoZoom <= PHOTO_MIN_ZOOM ? 'Fit' : `${Math.round(photoZoom * 100)}%`}
+                  </button>
+                  <button
+                    type="button"
+                    className="review-photo-zoom-btn"
+                    onClick={() => applyPhotoZoom(photoZoom <= PHOTO_MIN_ZOOM ? getFocusCheckZoom() : photoZoom * 1.5)}
+                    disabled={photoZoom >= PHOTO_MAX_ZOOM}
+                    title="Zoom in"
+                    aria-label="Zoom in"
+                  >
+                    <ZoomIn size={13} />
+                  </button>
+                </div>
+              </>
             ) : isPlaying ? (
               <>
                 <ReviewShortcutsBlocked.Provider value={shortcutsBlocked}>

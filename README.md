@@ -97,7 +97,7 @@ Every video gets a strip of thumbnails pulled from different points in the file,
 
 Fullscreen, one at a time, keyboard first.
 
-- Thumbnail strip with dynamic aspect ratio for videos, and full-resolution image viewing for photos (with automatic thumbnail fallback for HEIC/TIFF)
+- Thumbnail strip with dynamic aspect ratio for videos, and full-resolution image viewing for photos (with click-to-zoom **100% focus check**, scroll-wheel zoom up to 8×, drag-to-pan, and automatic thumbnail fallback for HEIC/TIFF)
 - **Click-to-seek on thumbnail frames**: click any individual frame in a video's thumbnail grid to start playing from that frame's timestamp
 - **Folder hotkeys (`1`–`9`, `0`)**: map number keys in Settings to destination folders with custom tags; press a key (or click its bottom pill) to move the current file immediately and advance to the next item, with full Undo support
 - In-app player with scrubbing by a configurable skip length, pause and resume in place, playback speed, bookmarks, and global mute
