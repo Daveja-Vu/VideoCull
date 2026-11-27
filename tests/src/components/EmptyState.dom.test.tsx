@@ -117,8 +117,8 @@ describe('EmptyState recent folder behavior', () => {
   test('explains the next step in the initial empty state', () => {
     render(<EmptyState onNotify={vi.fn()} onOpenDocumentation={vi.fn()} onToggleTheme={vi.fn()} />);
 
-    expect(screen.getByText(/Select a folder to start reviewing your video collection\./i)).toBeTruthy();
-    expect(screen.getByText(/Quickly sort, keep, or delete videos using thumbnails\./i)).toBeTruthy();
+    expect(screen.getByText(/Select a folder to start reviewing your media collection\./i)).toBeTruthy();
+    expect(screen.getByText(/Quickly sort, keep, or delete videos and photos using thumbnails\./i)).toBeTruthy();
   });
 
   test('opens documentation from the empty-state corner button', async () => {

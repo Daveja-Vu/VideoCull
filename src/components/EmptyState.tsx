@@ -57,8 +57,8 @@ export default function EmptyState({ onNotify, onOpenDocumentation, onToggleThem
       </div>
       <h2 className="empty-title">{PRODUCT.displayName}</h2>
       <p className="empty-desc">
-        Select a folder to start reviewing your video collection.<br />
-        Quickly sort, keep, or delete videos using thumbnails.
+        Select a folder to start reviewing your media collection.<br />
+        Quickly sort, keep, or delete videos and photos using thumbnails.
       </p>
       <button className="empty-btn" onClick={handleSelect}>
         <FolderOpen size={20} strokeWidth={2.5} />
