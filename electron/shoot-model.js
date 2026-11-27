@@ -6,6 +6,8 @@ const http = require('http');
 
 const DEFAULT_MODEL_ID = 'siglip2-base-384-q8';
 const HYBRID_MODEL_ID = 'hybrid-siglip2-dinov2';
+const DEFAULT_HYBRID_COMPONENTS = ['siglip2-base-384-q8', 'dinov2-base-q8'];
+const HYBRID_WEIGHTS = [0.55, 0.45];
 const MAX_REDIRECTS = 8;
 
 const SHOOT_MODELS = {
@@ -30,6 +32,19 @@ const SHOOT_MODELS = {
     filename: 'dinov2-base-q8.onnx',
     url: 'https://huggingface.co/Xenova/dinov2-base/resolve/main/onnx/model_quantized.onnx',
     expectedSizeMb: 87,
+    inputSize: 224,
+    mean: [0.485, 0.456, 0.406],
+    std: [0.229, 0.224, 0.225],
+    pooling: 'cls+mean',
+  },
+  'dinov2-large-q8': {
+    id: 'dinov2-large-q8',
+    label: 'DINOv2 Large (High Visual Detail)',
+    shortLabel: 'DINOv2 Large',
+    description: '304M-parameter visual & lighting encoder for subtle texture and backdrop separation (224px, 1024-dim)',
+    filename: 'dinov2-large-q8.onnx',
+    url: 'https://huggingface.co/Xenova/dinov2-large/resolve/main/onnx/model_quantized.onnx',
+    expectedSizeMb: 297,
     inputSize: 224,
     mean: [0.485, 0.456, 0.406],
     std: [0.229, 0.224, 0.225],
@@ -76,12 +91,10 @@ const SHOOT_MODELS = {
   },
 };
 
-const HYBRID_COMPONENTS = ['siglip2-base-384-q8', 'dinov2-base-q8'];
-const HYBRID_WEIGHTS = [0.55, 0.45];
-
 const MODEL_PRIORITY = [
   'siglip2-so400m-384-q8',
   'siglip2-base-384-q8',
+  'dinov2-large-q8',
   'siglip-base-384-q8',
   'dinov2-base-q8',
   'dinov2-small-q8',
@@ -89,6 +102,17 @@ const MODEL_PRIORITY = [
 
 function isHybridModelId(modelId) {
   return modelId === HYBRID_MODEL_ID;
+}
+
+function resolveHybridComponents(hybridModels) {
+  if (Array.isArray(hybridModels) && hybridModels.length >= 2) {
+    const a = SHOOT_MODELS[hybridModels[0]] ? hybridModels[0] : DEFAULT_HYBRID_COMPONENTS[0];
+    const bCandidate = SHOOT_MODELS[hybridModels[1]] ? hybridModels[1] : DEFAULT_HYBRID_COMPONENTS[1];
+    if (bCandidate !== a) return [a, bCandidate];
+    const fallback = Object.keys(SHOOT_MODELS).find((id) => id !== a) || DEFAULT_HYBRID_COMPONENTS[1];
+    return [a, fallback];
+  }
+  return [...DEFAULT_HYBRID_COMPONENTS];
 }
 
 function getModelSpec(modelId) {
@@ -104,22 +128,25 @@ function getModelPath(userDataDir, modelId = DEFAULT_MODEL_ID) {
   return path.join(getModelsDir(userDataDir), spec.filename);
 }
 
-async function getModelStatus(userDataDir, modelId = DEFAULT_MODEL_ID) {
+async function getModelStatus(userDataDir, modelId = DEFAULT_MODEL_ID, { hybridModels } = {}) {
   if (isHybridModelId(modelId)) {
-    const parts = await Promise.all(HYBRID_COMPONENTS.map((id) => getModelStatus(userDataDir, id)));
+    const components = resolveHybridComponents(hybridModels);
+    const parts = await Promise.all(components.map((id) => getModelStatus(userDataDir, id)));
     const available = parts.every((p) => p.available);
     const totalBytes = parts.reduce((sum, p) => sum + p.sizeBytes, 0);
     const missingMb = parts.reduce((sum, p) => sum + (p.available ? 0 : p.expectedSizeMb), 0);
+    const labelA = parts[0]?.shortLabel || components[0];
+    const labelB = parts[1]?.shortLabel || components[1];
     return {
       available,
       modelId: HYBRID_MODEL_ID,
-      label: 'Hybrid: SigLIP 2 + DINOv2 Base',
-      shortLabel: 'Hybrid (SigLIP 2 + DINOv2)',
-      description: 'Blends SigLIP 2 semantic context (55%) with DINOv2 Base lighting/backdrop detail (45%)',
+      label: `Hybrid: ${labelA} + ${labelB}`,
+      shortLabel: `Hybrid (${labelA} + ${labelB})`,
+      description: `Blends ${labelA} (55%) with ${labelB} (45%) into a combined embedding`,
       sizeBytes: totalBytes,
       expectedSizeMb: missingMb || parts.reduce((sum, p) => sum + p.expectedSizeMb, 0),
       isHybrid: true,
-      componentModelIds: [...HYBRID_COMPONENTS],
+      componentModelIds: components,
     };
   }
 
@@ -154,22 +181,22 @@ async function getModelStatus(userDataDir, modelId = DEFAULT_MODEL_ID) {
   };
 }
 
-async function getAllModelStatuses(userDataDir) {
+async function getAllModelStatuses(userDataDir, { hybridModels } = {}) {
   const singleStatuses = await Promise.all(Object.keys(SHOOT_MODELS).map((id) => getModelStatus(userDataDir, id)));
-  const hybridStatus = await getModelStatus(userDataDir, HYBRID_MODEL_ID);
+  const hybridStatus = await getModelStatus(userDataDir, HYBRID_MODEL_ID, { hybridModels });
   return [...singleStatuses, hybridStatus];
 }
 
-async function resolveBestAvailableModel(userDataDir, preferredModelId = null) {
+async function resolveBestAvailableModel(userDataDir, preferredModelId = null, { hybridModels } = {}) {
   if (preferredModelId && (isHybridModelId(preferredModelId) || SHOOT_MODELS[preferredModelId])) {
-    const status = await getModelStatus(userDataDir, preferredModelId);
+    const status = await getModelStatus(userDataDir, preferredModelId, { hybridModels });
     if (status.available) return status;
   }
   for (const id of MODEL_PRIORITY) {
     const status = await getModelStatus(userDataDir, id);
     if (status.available) return status;
   }
-  return getModelStatus(userDataDir, preferredModelId || DEFAULT_MODEL_ID);
+  return getModelStatus(userDataDir, preferredModelId || DEFAULT_MODEL_ID, { hybridModels });
 }
 
 function fetchWithRedirects(urlString, signal, redirectsLeft = MAX_REDIRECTS) {
@@ -290,12 +317,13 @@ async function downloadSingleModel(userDataDir, { modelId = DEFAULT_MODEL_ID, on
   }
 }
 
-async function downloadModel(userDataDir, { modelId = DEFAULT_MODEL_ID, onProgress, signal, url } = {}) {
+async function downloadModel(userDataDir, { modelId = DEFAULT_MODEL_ID, hybridModels, onProgress, signal, url } = {}) {
   if (!isHybridModelId(modelId)) {
     return downloadSingleModel(userDataDir, { modelId, onProgress, signal, url });
   }
 
-  const statuses = await Promise.all(HYBRID_COMPONENTS.map((id) => getModelStatus(userDataDir, id)));
+  const components = resolveHybridComponents(hybridModels);
+  const statuses = await Promise.all(components.map((id) => getModelStatus(userDataDir, id)));
   const missing = statuses.filter((s) => !s.available);
   for (let i = 0; i < missing.length; i++) {
     const comp = missing[i];
@@ -313,7 +341,7 @@ async function downloadModel(userDataDir, { modelId = DEFAULT_MODEL_ID, onProgre
       },
     });
   }
-  return getModelStatus(userDataDir, HYBRID_MODEL_ID);
+  return getModelStatus(userDataDir, HYBRID_MODEL_ID, { hybridModels: components });
 }
 
 async function deleteModel(userDataDir, modelId) {
@@ -334,10 +362,12 @@ module.exports = {
   MODEL_ID: DEFAULT_MODEL_ID,
   DEFAULT_MODEL_ID,
   HYBRID_MODEL_ID,
-  HYBRID_COMPONENTS,
+  HYBRID_COMPONENTS: DEFAULT_HYBRID_COMPONENTS,
+  DEFAULT_HYBRID_COMPONENTS,
   HYBRID_WEIGHTS,
   SHOOT_MODELS,
   isHybridModelId,
+  resolveHybridComponents,
   getModelSpec,
   getModelsDir,
   getModelPath,

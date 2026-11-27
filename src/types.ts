@@ -526,6 +526,7 @@ export type ColorTheme = 'dark' | 'light';
 
 export interface ShootGroupingSettings {
   defaultModelId: string;
+  hybridModels: [string, string];
   defaultTightness: number;
   useExifDates: boolean;
 }
@@ -1078,10 +1079,10 @@ export interface ElectronAPI {
   findPartialClips: (videos: Video[], options?: { settings?: Partial<DuplicateSettings>; skipPairKeys?: string[]; skipPairsSettingsKey?: string }) => Promise<PartialClipResult>;
   cancelDuplicateDetection: () => Promise<boolean>;
   onDuplicateProgress: (callback: (data: DuplicateProgress) => void) => () => void;
-  getShootModelStatus: () => Promise<ShootModelStatus>;
-  downloadShootModel: (modelId?: string) => Promise<{ status: 'ok' | 'cancelled' | 'error'; model?: ShootModelStatus; error?: string }>;
-  deleteShootModel: (modelId: string) => Promise<{ status: 'ok' | 'error'; deleted: boolean; models?: ShootModelStatus[]; error?: string }>;
-  groupPhotoShoots: (photos: Video[], options?: { tightness?: number; useAiModel?: boolean; modelId?: string; useExifDates?: boolean }) => Promise<ShootGroupingResult>;
+  getShootModelStatus: (hybridModels?: [string, string]) => Promise<ShootModelStatus>;
+  downloadShootModel: (modelId?: string, hybridModels?: [string, string]) => Promise<{ status: 'ok' | 'cancelled' | 'error'; model?: ShootModelStatus; error?: string }>;
+  deleteShootModel: (modelId: string, hybridModels?: [string, string]) => Promise<{ status: 'ok' | 'error'; deleted: boolean; models?: ShootModelStatus[]; error?: string }>;
+  groupPhotoShoots: (photos: Video[], options?: { tightness?: number; useAiModel?: boolean; modelId?: string; hybridModels?: [string, string]; useExifDates?: boolean }) => Promise<ShootGroupingResult>;
   reclusterPhotoShoots: (tightness: number) => Promise<ReclusterShootResult>;
   cancelShootGrouping: () => Promise<boolean>;
   onShootGroupingProgress: (callback: (data: ShootGroupingProgress) => void) => () => void;

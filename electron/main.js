@@ -2813,8 +2813,8 @@ function getShootGroupingController() {
   return shootGroupingController;
 }
 
-ipcMain.handle('get-shoot-model-status', async () => {
-  const models = await getAllShootModelStatuses(app.getPath('userData'));
+ipcMain.handle('get-shoot-model-status', async (_event, hybridModels) => {
+  const models = await getAllShootModelStatuses(app.getPath('userData'), { hybridModels });
   const primary = models.find((m) => m.available) || models[0];
   return {
     ...primary,
@@ -2823,7 +2823,7 @@ ipcMain.handle('get-shoot-model-status', async () => {
   };
 });
 
-ipcMain.handle('download-shoot-model', (_event, modelId) => powerManager.trackWork(async () => {
+ipcMain.handle('download-shoot-model', (_event, modelId, hybridModels) => powerManager.trackWork(async () => {
   if (activeShootModelDownloadAbort) {
     activeShootModelDownloadAbort.abort();
     activeShootModelDownloadAbort = null;
@@ -2833,7 +2833,7 @@ ipcMain.handle('download-shoot-model', (_event, modelId) => powerManager.trackWo
   const isHybrid = isHybridShootModelId(modelId);
   const spec = isHybrid ? null : getShootModelSpec(modelId);
   const targetId = isHybrid ? modelId : spec.id;
-  const displayLabel = isHybrid ? 'Hybrid (SigLIP 2 + DINOv2 Base)' : spec.shortLabel;
+  const displayLabel = isHybrid ? 'Hybrid vision models' : spec.shortLabel;
   try {
     sendToRenderer('shoot-grouping-progress', {
       phase: 'downloading',
@@ -2844,6 +2844,7 @@ ipcMain.handle('download-shoot-model', (_event, modelId) => powerManager.trackWo
     });
     const status = await downloadShootModel(app.getPath('userData'), {
       modelId: targetId,
+      hybridModels,
       signal: abortController.signal,
       onProgress: ({ downloadedBytes, totalBytes, percent, componentLabel }) => {
         sendToRenderer('shoot-grouping-progress', {
@@ -2856,7 +2857,7 @@ ipcMain.handle('download-shoot-model', (_event, modelId) => powerManager.trackWo
       },
     });
     if (activeShootModelDownloadAbort === abortController) activeShootModelDownloadAbort = null;
-    const models = await getAllShootModelStatuses(app.getPath('userData'));
+    const models = await getAllShootModelStatuses(app.getPath('userData'), { hybridModels });
     return { status: 'ok', model: { ...status, models } };
   } catch (err) {
     if (activeShootModelDownloadAbort === abortController) activeShootModelDownloadAbort = null;
@@ -2867,10 +2868,10 @@ ipcMain.handle('download-shoot-model', (_event, modelId) => powerManager.trackWo
   }
 }));
 
-ipcMain.handle('delete-shoot-model', async (_event, modelId) => {
+ipcMain.handle('delete-shoot-model', async (_event, modelId, hybridModels) => {
   try {
     const deleted = await deleteShootModel(app.getPath('userData'), modelId);
-    const models = await getAllShootModelStatuses(app.getPath('userData'));
+    const models = await getAllShootModelStatuses(app.getPath('userData'), { hybridModels });
     return { status: 'ok', deleted, models };
   } catch (err) {
     log.warn('[delete-shoot-model] Failed:', err);

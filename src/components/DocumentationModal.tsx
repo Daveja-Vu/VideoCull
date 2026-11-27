@@ -26,6 +26,7 @@ const SETTINGS_ACTIONS: Partial<Record<DocumentationActionId, SettingsTab>> = {
   'open-settings-view': 'view',
   'open-settings-library': 'library',
   'open-settings-duplicates': 'duplicates',
+  'open-settings-shoots': 'shoots',
   'open-settings-processing': 'processing',
   'open-settings-shortcuts': 'shortcuts',
   'open-settings-about': 'about',

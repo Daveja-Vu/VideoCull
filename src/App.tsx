@@ -1376,7 +1376,8 @@ export default function App() {
     const unsub = api.onShootGroupingProgress((progress) => {
       useStore.getState().setShootGroupingProgress(progress);
     });
-    void api.getShootModelStatus?.().then((status) => {
+    const hybridModels = useStore.getState().settings.shootGrouping?.hybridModels;
+    void api.getShootModelStatus?.(hybridModels).then((status) => {
       if (!status) return;
       if (Array.isArray(status.models)) {
         useStore.getState().setShootModels(status.models);
@@ -1405,6 +1406,7 @@ export default function App() {
     const requestedModelId = options?.modelId ?? (state.shootActiveModelId !== 'color-exif-v1' ? state.shootActiveModelId : undefined);
     const useAiModel = options?.useAiModel ?? (state.shootActiveModelId !== 'color-exif-v1');
     const useExifDates = state.settings.shootGrouping?.useExifDates ?? true;
+    const hybridModels = state.settings.shootGrouping?.hybridModels;
     state.setShootGroupsMode(true);
     state.setIsGroupingShoots(true);
     state.setShootGroupingProgress({ phase: 'embedding', current: 0, total: candidates.length, message: 'Starting shoot analysis...' });
@@ -1413,6 +1415,7 @@ export default function App() {
         tightness: state.shootGroupingTightness,
         useAiModel,
         modelId: requestedModelId,
+        hybridModels,
         useExifDates,
       });
       if (result.status === 'ok') {
@@ -1450,8 +1453,9 @@ export default function App() {
       percent: 0,
       message: `Downloading ${label}...`,
     });
+    const hybridModels = state.settings.shootGrouping?.hybridModels;
     try {
-      const res = await api.downloadShootModel(modelId);
+      const res = await api.downloadShootModel(modelId, hybridModels);
       if (res.status === 'ok' && res.model?.available) {
         if (Array.isArray(res.model.models)) {
           useStore.getState().setShootModels(res.model.models);

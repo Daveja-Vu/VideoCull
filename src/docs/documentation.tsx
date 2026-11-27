@@ -1,4 +1,5 @@
 import duplicateReviewSource from '../../docs/features/duplicate-review.mdx?raw';
+import photoShootGroupingSource from '../../docs/features/photo-shoot-grouping.mdx?raw';
 import deleteSafetySource from '../../docs/features/delete-and-safety.mdx?raw';
 import gridViewSource from '../../docs/features/grid-view.mdx?raw';
 import sessionsFoldersSource from '../../docs/features/sessions-and-folders.mdx?raw';
@@ -25,6 +26,7 @@ export type DocumentationActionId =
   | 'open-settings-view'
   | 'open-settings-library'
   | 'open-settings-duplicates'
+  | 'open-settings-shoots'
   | 'open-settings-processing'
   | 'open-settings-shortcuts'
   | 'open-settings-about';
@@ -95,6 +97,7 @@ const DOCUMENTATION_SOURCES: DocumentationSource[] = [
   { id: 'grid-view', group: 'Workflows', href: '/features/grid-view', raw: gridViewSource },
   { id: 'review-mode', group: 'Workflows', href: '/features/review-mode', raw: reviewModeSource },
   { id: 'duplicate-review', group: 'Workflows', href: '/features/duplicate-review', raw: duplicateReviewSource },
+  { id: 'photo-shoot-grouping', group: 'Workflows', href: '/features/photo-shoot-grouping', raw: photoShootGroupingSource },
   { id: 'delete-safety', group: 'Workflows', href: '/features/delete-and-safety', raw: deleteSafetySource },
   { id: 'settings', group: 'Reference', href: '/reference/settings', raw: settingsSource },
   { id: 'cache-processing', group: 'Reference', href: '/reference/cache-and-processing', raw: cacheProcessingSource },
@@ -124,6 +127,10 @@ export const DOCUMENTATION_ACTIONS: Record<DocumentationActionId, { label: strin
   'open-settings-duplicates': {
     label: 'Open duplicate settings',
     description: 'Tune similarity, sample count, keeper rules, and ignored matches.',
+  },
+  'open-settings-shoots': {
+    label: 'Open photo shoot grouping settings',
+    description: 'Choose the default vision model, custom hybrid ensemble pair, tightness, and manage downloaded ONNX models.',
   },
   'open-settings-shortcuts': {
     label: 'Open keyboard shortcut settings',

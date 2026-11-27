@@ -15,15 +15,25 @@ import './SettingsModal.css';
 
 const KEYBIND_GROUPS: ShortcutGroup[] = ['Review mode', 'Global'];
 
-export type SettingsTab = 'general' | 'view' | 'library' | 'duplicates' | 'processing' | 'shortcuts' | 'updates' | 'about';
+export type SettingsTab = 'general' | 'view' | 'library' | 'duplicates' | 'shoots' | 'processing' | 'shortcuts' | 'updates' | 'about';
 
 const SETTINGS_TABS: ReadonlyArray<{ id: Exclude<SettingsTab, 'updates' | 'about'>; label: string }> = [
   { id: 'general', label: 'General' },
   { id: 'view', label: 'Grid & review' },
   { id: 'library', label: 'Library & cache' },
   { id: 'duplicates', label: 'Duplicates' },
+  { id: 'shoots', label: 'Photo Shoot Grouping' },
   { id: 'processing', label: 'Processing' },
   { id: 'shortcuts', label: 'Keyboard shortcuts' },
+];
+
+const SINGLE_SHOOT_MODELS: ReadonlyArray<{ id: string; label: string }> = [
+  { id: 'siglip2-base-384-q8', label: 'SigLIP 2 Base 384 (Recommended, ~91 MB)' },
+  { id: 'siglip2-so400m-384-q8', label: 'SigLIP 2 SO400M 384 (Max Accuracy, ~414 MB)' },
+  { id: 'siglip-base-384-q8', label: 'SigLIP Base 384 (~95 MB)' },
+  { id: 'dinov2-large-q8', label: 'DINOv2 Large (High Visual Detail, ~297 MB)' },
+  { id: 'dinov2-base-q8', label: 'DINOv2 Base (Accurate, ~87 MB)' },
+  { id: 'dinov2-small-q8', label: 'DINOv2 Small (Fast, ~22 MB)' },
 ];
 
 const ABOUT_LINKS = {
@@ -294,25 +304,42 @@ export default function SettingsModal({ initialTab = 'general', tabRequestId = 0
   const shootGrouping = localSettings.shootGrouping ?? DEFAULT_SHOOT_GROUPING_SETTINGS;
 
   const handleShootGroupingChange = <K extends keyof ShootGroupingSettings>(key: K, value: ShootGroupingSettings[K]) => {
+    const nextShootGrouping: ShootGroupingSettings = {
+      ...(localSettings.shootGrouping ?? DEFAULT_SHOOT_GROUPING_SETTINGS),
+      [key]: value,
+    };
     setLocalSettings((prev) => ({
       ...prev,
-      shootGrouping: {
-        ...(prev.shootGrouping ?? DEFAULT_SHOOT_GROUPING_SETTINGS),
-        [key]: value,
-      },
+      shootGrouping: nextShootGrouping,
     }));
     if (key === 'defaultModelId') {
       setShootActiveModelId(value as string);
     } else if (key === 'defaultTightness') {
       setShootGroupingTightness(value as number);
+    } else if (key === 'hybridModels' && window.electronAPI?.getShootModelStatus) {
+      void window.electronAPI.getShootModelStatus(value as [string, string]).then((status) => {
+        if (Array.isArray(status?.models)) setShootModels(status.models);
+      }).catch(() => {});
     }
+  };
+
+  const handleHybridModelSlotChange = (slot: 0 | 1, modelId: string) => {
+    const current = shootGrouping.hybridModels ?? DEFAULT_SHOOT_GROUPING_SETTINGS.hybridModels;
+    const otherSlot: 0 | 1 = slot === 0 ? 1 : 0;
+    const next: [string, string] = [current[0], current[1]];
+    next[slot] = modelId;
+    if (next[otherSlot] === modelId) {
+      const swap = SINGLE_SHOOT_MODELS.find((m) => m.id !== modelId)?.id ?? current[slot];
+      next[otherSlot] = swap;
+    }
+    handleShootGroupingChange('hybridModels', next);
   };
 
   const handleDeleteShootModel = async (modelId: string, label: string) => {
     if (!window.electronAPI?.deleteShootModel) return;
     setDeletingShootModelId(modelId);
     try {
-      const res = await window.electronAPI.deleteShootModel(modelId);
+      const res = await window.electronAPI.deleteShootModel(modelId, shootGrouping.hybridModels);
       if (res.status === 'ok' && Array.isArray(res.models)) {
         setShootModels(res.models);
         pushToast({
@@ -1177,15 +1204,19 @@ export default function SettingsModal({ initialTab = 'general', tabRequestId = 0
                     </section>
                   </>
                 )}
+              </div>
+            )}
 
+            {activeTab === 'shoots' && (
+              <div className="settings-form duplicates-settings">
                 <DuplicateSection
-                  title="Photo shoot grouping"
-                  note="Defaults used when grouping photos from the same shoot into sets."
+                  title="Vision model & clustering"
+                  note="Controls how Group into Shoots clusters photos from the same session into sets."
                 >
                   <div className="settings-card">
                     <SettingRow
                       label="Default vision model"
-                      help="Choose which offline AI model is selected by default when grouping photos into shoots. Models download on demand on first use."
+                      help="Choose which offline ONNX vision model is selected by default when grouping photos. Models download on demand on first use."
                     >
                       {(id) => (
                         <select
@@ -1193,12 +1224,10 @@ export default function SettingsModal({ initialTab = 'general', tabRequestId = 0
                           value={shootGrouping.defaultModelId}
                           onChange={(e) => handleShootGroupingChange('defaultModelId', e.target.value)}
                         >
-                          <option value="siglip2-base-384-q8">SigLIP 2 Base 384 (Recommended, ~91 MB)</option>
-                          <option value="hybrid-siglip2-dinov2">Hybrid: SigLIP 2 + DINOv2 Base (~178 MB)</option>
-                          <option value="siglip2-so400m-384-q8">SigLIP 2 SO400M 384 (Max Accuracy, ~414 MB)</option>
-                          <option value="siglip-base-384-q8">SigLIP Base 384 (~95 MB)</option>
-                          <option value="dinov2-base-q8">DINOv2 Base (Accurate, ~87 MB)</option>
-                          <option value="dinov2-small-q8">DINOv2 Small (Fast, ~22 MB)</option>
+                          {SINGLE_SHOOT_MODELS.map((m) => (
+                            <option key={m.id} value={m.id}>{m.label}</option>
+                          ))}
+                          <option value="hybrid-siglip2-dinov2">Hybrid Ensemble (Combine any two models)</option>
                           <option value="color-exif-v1">Color &amp; EXIF only (No AI)</option>
                         </select>
                       )}
@@ -1230,42 +1259,89 @@ export default function SettingsModal({ initialTab = 'general', tabRequestId = 0
                       checked={shootGrouping.useExifDates}
                       onChange={(checked) => handleShootGroupingChange('useExifDates', checked)}
                     />
-                    {shootModels.some((m) => !m.isHybrid && m.available) && (
-                      <div className="form-group" style={{ marginTop: 8 }}>
-                        <label>Downloaded AI vision models</label>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}>
-                          {shootModels
-                            .filter((m) => !m.isHybrid && m.available)
-                            .map((model) => (
-                              <div
-                                key={model.modelId}
-                                style={{
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  justifyContent: 'space-between',
-                                  gap: 8,
-                                  padding: '6px 10px',
-                                  borderRadius: 6,
-                                  background: 'var(--bg-card)',
-                                  border: '1px solid var(--border)',
-                                }}
+                  </div>
+                </DuplicateSection>
+
+                <DuplicateSection
+                  title="Hybrid ensemble pair"
+                  note="Choose any two models to blend (55% primary + 45% secondary) when Hybrid mode is selected. Each model caches its own embeddings separately."
+                >
+                  <div className="settings-card">
+                    <SettingRow
+                      label="Primary model (55% weight)"
+                      help="Tip: Pair a semantic model (SigLIP 2 Base or SO400M) with a visual/lighting model (DINOv2 Base or Large) for the best balance."
+                    >
+                      {(id) => (
+                        <select
+                          id={id}
+                          value={(shootGrouping.hybridModels ?? DEFAULT_SHOOT_GROUPING_SETTINGS.hybridModels)[0]}
+                          onChange={(e) => handleHybridModelSlotChange(0, e.target.value)}
+                        >
+                          {SINGLE_SHOOT_MODELS.map((m) => (
+                            <option key={m.id} value={m.id}>{m.label}</option>
+                          ))}
+                        </select>
+                      )}
+                    </SettingRow>
+                    <SettingRow
+                      label="Secondary model (45% weight)"
+                      help="Blended with the primary model's embedding before mean-centered clustering."
+                    >
+                      {(id) => (
+                        <select
+                          id={id}
+                          value={(shootGrouping.hybridModels ?? DEFAULT_SHOOT_GROUPING_SETTINGS.hybridModels)[1]}
+                          onChange={(e) => handleHybridModelSlotChange(1, e.target.value)}
+                        >
+                          {SINGLE_SHOOT_MODELS.map((m) => (
+                            <option key={m.id} value={m.id}>{m.label}</option>
+                          ))}
+                        </select>
+                      )}
+                    </SettingRow>
+                  </div>
+                </DuplicateSection>
+
+                <DuplicateSection
+                  title="Downloaded AI vision models"
+                  note="Models are stored locally in your VideoCull data folder and run completely offline via ONNX Runtime."
+                >
+                  <div className="settings-card">
+                    {shootModels.some((m) => !m.isHybrid && m.available) ? (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        {shootModels
+                          .filter((m) => !m.isHybrid && m.available)
+                          .map((model) => (
+                            <div
+                              key={model.modelId}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: 8,
+                                padding: '6px 10px',
+                                borderRadius: 6,
+                                background: 'var(--bg-card)',
+                                border: '1px solid var(--border)',
+                              }}
+                            >
+                              <span style={{ fontSize: 12.5 }}>
+                                <strong>{model.label || model.modelId}</strong>{' '}
+                                <span className="help-text">({Math.round(model.sizeBytes / (1024 * 1024))} MB)</span>
+                              </span>
+                              <button
+                                type="button"
+                                className="duplicates-clear-btn"
+                                disabled={deletingShootModelId === model.modelId}
+                                onClick={() => void handleDeleteShootModel(model.modelId, model.shortLabel || model.modelId)}
                               >
-                                <span style={{ fontSize: 12.5 }}>
-                                  <strong>{model.label || model.modelId}</strong>{' '}
-                                  <span className="help-text">({Math.round(model.sizeBytes / (1024 * 1024))} MB)</span>
-                                </span>
-                                <button
-                                  type="button"
-                                  className="duplicates-clear-btn"
-                                  disabled={deletingShootModelId === model.modelId}
-                                  onClick={() => void handleDeleteShootModel(model.modelId, model.shortLabel || model.modelId)}
-                                >
-                                  <Trash2 size={12} /> {deletingShootModelId === model.modelId ? 'Removing...' : 'Delete'}
-                                </button>
-                              </div>
-                            ))}
-                        </div>
+                                <Trash2 size={12} /> {deletingShootModelId === model.modelId ? 'Removing...' : 'Delete'}
+                              </button>
+                            </div>
+                          ))}
                       </div>
+                    ) : (
+                      <span className="help-text">No AI vision models downloaded yet. Open Photo Shoot Sets to download a model on demand.</span>
                     )}
                   </div>
                 </DuplicateSection>

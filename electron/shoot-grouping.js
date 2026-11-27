@@ -1,9 +1,9 @@
 const path = require('path');
 const {
   HYBRID_MODEL_ID,
-  HYBRID_COMPONENTS,
   HYBRID_WEIGHTS,
   isHybridModelId,
+  resolveHybridComponents,
   getAllModelStatuses,
   getModelStatus,
   getModelsDir,
@@ -147,9 +147,10 @@ function createShootGroupingController({ userDataDir, getNativeImage, getFfmpegP
     const list = Array.isArray(photos) ? photos : [];
     const tightness = typeof options.tightness === 'number' ? options.tightness : 0.5;
     const useExifDates = options.useExifDates !== false;
-    const allModels = userDataDir ? await getAllModelStatuses(userDataDir) : [];
+    const hybridComponents = resolveHybridComponents(options.hybridModels);
+    const allModels = userDataDir ? await getAllModelStatuses(userDataDir, { hybridModels: hybridComponents }) : [];
     const chosenModel = userDataDir
-      ? await resolveBestAvailableModel(userDataDir, options.modelId || null)
+      ? await resolveBestAvailableModel(userDataDir, options.modelId || null, { hybridModels: hybridComponents })
       : { available: false, modelId: COLOR_ONLY_MODEL_ID, shortLabel: 'Color & EXIF', path: null };
 
     const useAiModel = options.useAiModel !== false && chosenModel.available;
@@ -184,7 +185,7 @@ function createShootGroupingController({ userDataDir, getNativeImage, getFfmpegP
     const prepared = [];
 
     if (useAiModel && isHybridModelId(activeModelId)) {
-      const compStatuses = await Promise.all(HYBRID_COMPONENTS.map((id) => getModelStatus(userDataDir, id)));
+      const compStatuses = await Promise.all(hybridComponents.map((id) => getModelStatus(userDataDir, id)));
       const totalSteps = list.length * compStatuses.length;
       const compResults = [];
       for (let c = 0; c < compStatuses.length; c++) {

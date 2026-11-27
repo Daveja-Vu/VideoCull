@@ -128,6 +128,23 @@ Find likely duplicates across all loaded videos or just the current filtered vie
 
 Frames are compared at matching points in each file, so duplicate groups do not include clips cut from a longer video. Find Partial Clips lists those separately; it is off by default (Settings > Duplicates) and suggests no keeper, since an excerpt is not interchangeable with its source.
 
+### Photo Shoot Grouping (Offline ONNX Vision)
+
+Cluster mixed photo folders into coherent shoot sets—even when filenames are randomized or EXIF metadata is missing—then review each shoot normally and move verified sets into subdirectories.
+
+- **Local ONNX Runtime inference**: Runs quantized vision transformers locally via `onnxruntime-node` on cached thumbnails (nothing is uploaded). Extracted embeddings are cached per model in SQLite (`<userData>/models/photo-embeddings.db`) so re-opening folders or switching models is instant.
+- **Smart clustering**: Applies folder mean-centering (removing shared baseline similarity), mutual k-NN graph construction with cubic-weighted label propagation, and centroid cohesion refinement to prevent bridge-photo chaining, plus an optional EXIF capture-time affinity boost.
+- **Selectable on-demand vision models** (configured under **Settings > Photo Shoot Grouping** or live in the Shoot Sets header):
+  - **SigLIP 2 Base 384** *(Recommended, ~91 MB)* — [onnx-community/siglip2-base-patch16-384-ONNX](https://huggingface.co/onnx-community/siglip2-base-patch16-384-ONNX)
+  - **SigLIP 2 SO400M 384** *(Max Accuracy, ~414 MB)* — [onnx-community/siglip2-so400m-patch14-384-ONNX](https://huggingface.co/onnx-community/siglip2-so400m-patch14-384-ONNX)
+  - **SigLIP Base 384** *(~95 MB)* — [Xenova/siglip-base-patch16-384](https://huggingface.co/Xenova/siglip-base-patch16-384)
+  - **DINOv2 Large** *(High Visual Detail, ~297 MB)* — [Xenova/dinov2-large](https://huggingface.co/Xenova/dinov2-large)
+  - **DINOv2 Base** *(Accurate, ~87 MB)* — [Xenova/dinov2-base](https://huggingface.co/Xenova/dinov2-base)
+  - **DINOv2 Small** *(Fast, ~22 MB)* — [Xenova/dinov2-small](https://huggingface.co/Xenova/dinov2-small)
+  - **Custom Hybrid Ensemble**: Blend any two models (55% primary + 45% secondary), e.g., combining a semantic model (SigLIP 2) with a visual/lighting model (DINOv2).
+  - **Color & EXIF only**: Instant zero-download fallback using a 48-dim perceptual color/lighting descriptor.
+- **Live refinement & Move to Subfolder**: Adjust the **Loose ↔ Strict** tightness slider in real time, rename or merge sets, reassign individual photos, open **Review Mode** scoped to a single shoot, and move verified sets into `<parentFolder>/<SubfolderName>` with full **Undo** support.
+
 ### Thumbnail Generation
 
 - **Configurable frame count**: 1, 2, 4, 6, or 9 thumbnails per video (default: 6)
