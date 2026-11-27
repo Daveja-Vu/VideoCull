@@ -190,8 +190,41 @@ function getReviewPhotoSrc(item: { path: string; thumbnails?: string[] } | null 
 const PHOTO_PRELOAD_OFFSETS = [1, 2, 3, -1] as const;
 const PHOTO_MIN_ZOOM = 1;
 const PHOTO_MAX_ZOOM = 8;
-const PHOTO_DEFAULT_FOCUS_ZOOM = 2.5;
+const PHOTO_DEFAULT_FOCUS_ZOOM = 2;
 const PHOTO_DRAG_THRESHOLD_PX = 5;
+
+interface PhotoZoomMetrics {
+  fitScale: number;
+  maxZoom: number;
+  paintedWidth: number;
+  paintedHeight: number;
+}
+
+function computePhotoZoomMetrics(
+  naturalWidth: number,
+  naturalHeight: number,
+  frameWidth: number,
+  frameHeight: number,
+): PhotoZoomMetrics {
+  if (naturalWidth > 0 && naturalHeight > 0 && frameWidth > 0 && frameHeight > 0) {
+    const containScale = Math.min(frameWidth / naturalWidth, frameHeight / naturalHeight);
+    if (Number.isFinite(containScale) && containScale > 0) {
+      const fitScale = 1 / containScale;
+      return {
+        fitScale,
+        maxZoom: Math.max(PHOTO_MAX_ZOOM, Math.ceil(fitScale * 4)),
+        paintedWidth: naturalWidth * containScale,
+        paintedHeight: naturalHeight * containScale,
+      };
+    }
+  }
+  return {
+    fitScale: 1,
+    maxZoom: PHOTO_MAX_ZOOM,
+    paintedWidth: frameWidth,
+    paintedHeight: frameHeight,
+  };
+}
 
 function clampPhotoPan(
   x: number,
@@ -199,10 +232,14 @@ function clampPhotoPan(
   zoom: number,
   frameWidth: number,
   frameHeight: number,
+  paintedWidth = frameWidth,
+  paintedHeight = frameHeight,
 ): { x: number; y: number } {
   if (zoom <= 1 || frameWidth <= 0 || frameHeight <= 0) return { x: 0, y: 0 };
-  const maxX = Math.max(0, (frameWidth * (zoom - 1)) / 2);
-  const maxY = Math.max(0, (frameHeight * (zoom - 1)) / 2);
+  const contentWidth = paintedWidth > 0 ? paintedWidth : frameWidth;
+  const contentHeight = paintedHeight > 0 ? paintedHeight : frameHeight;
+  const maxX = Math.max(0, (contentWidth * zoom - frameWidth) / 2);
+  const maxY = Math.max(0, (contentHeight * zoom - frameHeight) / 2);
   return {
     x: Math.max(-maxX, Math.min(maxX, x)),
     y: Math.max(-maxY, Math.min(maxY, y)),
@@ -452,49 +489,66 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
     photoDragRef.current = null;
   }, []);
 
-  const getFocusCheckZoom = useCallback((): number => {
+  const [photoMetricsVersion, setPhotoMetricsVersion] = useState(0);
+
+  const getPhotoZoomMetrics = useCallback((frameWidthOverride?: number, frameHeightOverride?: number): PhotoZoomMetrics => {
     const img = photoImgRef.current;
+    const frame = photoFrameRef.current;
     const naturalW = img?.naturalWidth || video?.width || 0;
     const naturalH = img?.naturalHeight || video?.height || 0;
-    const renderedW = img?.clientWidth || photoFrameRef.current?.clientWidth || 0;
-    const renderedH = img?.clientHeight || photoFrameRef.current?.clientHeight || 0;
-    if (naturalW > 0 && renderedW > 0 && naturalH > 0 && renderedH > 0) {
-      const ratio = Math.max(naturalW / renderedW, naturalH / renderedH);
-      if (Number.isFinite(ratio) && ratio > 1.2) {
-        return Math.max(2, Math.min(PHOTO_MAX_ZOOM, Math.round(ratio * 100) / 100));
-      }
-    }
-    return PHOTO_DEFAULT_FOCUS_ZOOM;
+    const frameW = frameWidthOverride ?? frame?.clientWidth ?? img?.clientWidth ?? 0;
+    const frameH = frameHeightOverride ?? frame?.clientHeight ?? img?.clientHeight ?? 0;
+    return computePhotoZoomMetrics(naturalW, naturalH, frameW, frameH);
   }, [video?.height, video?.width]);
 
+  const photoZoomMetrics = useMemo(
+    () => getPhotoZoomMetrics(),
+    // Recompute when image finishes loading, zoom changes, photo changes, or viewport resizes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [getPhotoZoomMetrics, photoMetricsVersion, photoZoom, viewportSize.width, viewportSize.height, video?.id],
+  );
+
+  const getFocusCheckZoom = useCallback((): number => {
+    const metrics = getPhotoZoomMetrics();
+    if (metrics.fitScale > 1.05) {
+      return Math.min(metrics.maxZoom, Math.round(metrics.fitScale * 1000) / 1000);
+    }
+    return PHOTO_DEFAULT_FOCUS_ZOOM;
+  }, [getPhotoZoomMetrics]);
+
   const applyPhotoZoom = useCallback((nextZoomRaw: number, anchor?: { clientX: number; clientY: number }) => {
+    const frame = photoFrameRef.current;
+    const rect = frame?.getBoundingClientRect();
+    const frameW = rect?.width || frame?.clientWidth || 0;
+    const frameH = rect?.height || frame?.clientHeight || 0;
+    const metrics = getPhotoZoomMetrics(frameW, frameH);
     const nextZoom = nextZoomRaw <= 1.02
       ? PHOTO_MIN_ZOOM
-      : Math.max(PHOTO_MIN_ZOOM, Math.min(PHOTO_MAX_ZOOM, Math.round(nextZoomRaw * 100) / 100));
+      : Math.max(PHOTO_MIN_ZOOM, Math.min(metrics.maxZoom, Math.round(nextZoomRaw * 1000) / 1000));
     if (nextZoom === PHOTO_MIN_ZOOM) {
       resetPhotoZoom();
       return;
     }
-    const frame = photoFrameRef.current;
-    if (!frame || !anchor) {
+    if (!frame || !rect || !anchor) {
       setPhotoZoom(nextZoom);
       setPhotoPan((prev) => clampPhotoPan(
         (prev.x / photoZoom) * nextZoom,
         (prev.y / photoZoom) * nextZoom,
         nextZoom,
-        frame?.clientWidth ?? 0,
-        frame?.clientHeight ?? 0,
+        frameW,
+        frameH,
+        metrics.paintedWidth,
+        metrics.paintedHeight,
       ));
       return;
     }
-    const rect = frame.getBoundingClientRect();
     const mx = anchor.clientX - (rect.left + rect.width / 2);
     const my = anchor.clientY - (rect.top + rect.height / 2);
     const nextX = mx - ((mx - photoPan.x) / photoZoom) * nextZoom;
     const nextY = my - ((my - photoPan.y) / photoZoom) * nextZoom;
     setPhotoZoom(nextZoom);
-    setPhotoPan(clampPhotoPan(nextX, nextY, nextZoom, rect.width, rect.height));
-  }, [photoPan.x, photoPan.y, photoZoom, resetPhotoZoom]);
+    setPhotoPan(clampPhotoPan(nextX, nextY, nextZoom, frameW, frameH, metrics.paintedWidth, metrics.paintedHeight));
+  }, [getPhotoZoomMetrics, photoPan.x, photoPan.y, photoZoom, resetPhotoZoom]);
 
   const handlePhotoClick = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
     if (!isPhoto) return;
@@ -541,14 +595,19 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
     }
     if (!drag.moved) return;
     const frame = photoFrameRef.current;
+    const frameW = frame?.clientWidth ?? 0;
+    const frameH = frame?.clientHeight ?? 0;
+    const metrics = getPhotoZoomMetrics(frameW, frameH);
     setPhotoPan(clampPhotoPan(
       drag.originPanX + dx,
       drag.originPanY + dy,
       photoZoom,
-      frame?.clientWidth ?? 0,
-      frame?.clientHeight ?? 0,
+      frameW,
+      frameH,
+      metrics.paintedWidth,
+      metrics.paintedHeight,
     ));
-  }, [photoZoom]);
+  }, [getPhotoZoomMetrics, photoZoom]);
 
   const handlePhotoPointerUp = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
     const drag = photoDragRef.current;
@@ -1019,6 +1078,7 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
                   style={photoZoom > PHOTO_MIN_ZOOM ? {
                     transform: `translate3d(${photoPan.x}px, ${photoPan.y}px, 0) scale(${photoZoom})`,
                   } : undefined}
+                  onLoad={() => setPhotoMetricsVersion((v) => v + 1)}
                   onError={(e) => {
                     const thumbFallback = video.thumbnails?.[0]
                       ? `thumb://local/${encodeURIComponent(video.thumbnails[0])}`
@@ -1053,13 +1113,13 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
                     onClick={() => (photoZoom > PHOTO_MIN_ZOOM ? resetPhotoZoom() : applyPhotoZoom(getFocusCheckZoom()))}
                     title={photoZoom > PHOTO_MIN_ZOOM ? 'Reset zoom to fit (Esc)' : 'Zoom to 100% focus check'}
                   >
-                    {photoZoom <= PHOTO_MIN_ZOOM ? 'Fit' : `${Math.round(photoZoom * 100)}%`}
+                    {photoZoom <= PHOTO_MIN_ZOOM ? 'Fit' : `${Math.round((photoZoom / photoZoomMetrics.fitScale) * 100)}%`}
                   </button>
                   <button
                     type="button"
                     className="review-photo-zoom-btn"
                     onClick={() => applyPhotoZoom(photoZoom <= PHOTO_MIN_ZOOM ? getFocusCheckZoom() : photoZoom * 1.5)}
-                    disabled={photoZoom >= PHOTO_MAX_ZOOM}
+                    disabled={photoZoom >= photoZoomMetrics.maxZoom}
                     title="Zoom in"
                     aria-label="Zoom in"
                   >

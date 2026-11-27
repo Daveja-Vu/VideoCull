@@ -683,4 +683,47 @@ describe('ReviewMode behavior', () => {
       expect(frame.classList.contains('is-zoomed')).toBe(false);
     });
   });
+
+  it('displays actual photo resolution percentage (100% at 1:1 focus check) instead of Fit multiplier', () => {
+    const portrait = makeVideo('portrait', {
+      path: '/Photos/portrait.jpg',
+      filename: 'portrait.jpg',
+      durationSecs: 0,
+      width: 2316,
+      height: 3088,
+    });
+    useStore.setState({
+      videos: [portrait],
+      filteredVideos: [portrait],
+      reviewMode: true,
+      reviewIndex: 0,
+      reviewScopeIds: ['portrait'],
+    });
+
+    const { container } = render(<ReviewMode />);
+    const frame = container.querySelector<HTMLElement>('.review-photo-frame')!;
+    const img = container.querySelector<HTMLImageElement>('.review-photo-full')!;
+    Object.defineProperty(frame, 'clientWidth', { configurable: true, value: 1950 });
+    Object.defineProperty(frame, 'clientHeight', { configurable: true, value: 1240 });
+    frame.getBoundingClientRect = () => ({
+      left: 0,
+      top: 0,
+      width: 1950,
+      height: 1240,
+      right: 1950,
+      bottom: 1240,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    // Click to focus-check: CSS scale is ~2.49x Fit, which equals 100% actual resolution
+    fireEvent.click(frame, { clientX: 975, clientY: 620 });
+    expect(img.style.transform).toContain('scale(2.49)');
+    expect(screen.getByRole('button', { name: '100%' })).toBeTruthy();
+
+    // Clicking Zoom in (+1.5x) advances to 150% actual resolution
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }));
+    expect(screen.getByRole('button', { name: '150%' })).toBeTruthy();
+  });
 });
