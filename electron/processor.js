@@ -3,6 +3,7 @@ const fs = require('fs/promises');
 const os = require('os');
 const { processingPause } = require('./processing-pause');
 const mediaProcess = require('./media-process');
+const photoFast = require('./photo-fast');
 const { isPhotoFile } = require('./scanner');
 const { createRunToken, cancelRun, toFfmpegInputPath } = mediaProcess;
 
@@ -47,6 +48,26 @@ async function getVideoMetadata(filePath, token = createRunToken()) {
     throw new Error('Empty video file (0 bytes)');
   }
   const isPhoto = isPhotoFile(filePath);
+  if (isPhoto) {
+    const fastMeta = await photoFast.probePhotoFast(filePath);
+    if (fastMeta && fastMeta.width && fastMeta.height) {
+      return {
+        duration: 0,
+        creationTime: fastMeta.creationTime,
+        videoCodec: fastMeta.videoCodec,
+        audioCodec: null,
+        videoBitrate: null,
+        audioBitrate: null,
+        totalBitrate: null,
+        containerFormat: fastMeta.containerFormat,
+        width: fastMeta.width,
+        height: fastMeta.height,
+        fps: null,
+        metadataVersion: METADATA_SCHEMA_VERSION,
+        metadataCheckedAt: Date.now(),
+      };
+    }
+  }
   const metadata = await mediaProcess.probe(filePath, token);
   const duration = isPhoto ? 0 : (Number(metadata.format.duration) || 0);
   const formatBitrate = isPhoto ? null : parseBitrate(metadata.format.bit_rate);
@@ -286,7 +307,14 @@ function createExtractionBudget() {
  * once on a file usually hangs again at the next offset.
  */
 async function extractFrame(videoPath, timestamp, outputPath, config, token, budget) {
-  const attempts = isPhotoFile(videoPath)
+  const isPhoto = isPhotoFile(videoPath);
+  if (isPhoto) {
+    if (token.cancelled) throw new Error('Cancelled');
+    if (await photoFast.generatePhotoThumbnailFast(videoPath, outputPath)) {
+      return outputPath;
+    }
+  }
+  const attempts = isPhoto
     ? [0]
     : Array.from(new Set([
       timestamp,

@@ -13,6 +13,7 @@ All notable changes to VideoCull will be documented here.
 - **Remember window size and position**: New setting under **Settings > General > Startup** (enabled by default) that persists and restores the window's size, position, and maximized state across launches while ensuring the window remains visible on connected displays.
 
 ### Changed
+- **Faster in-process photo probing and thumbnailing**: Common photo formats (JPEG, PNG, WebP, GIF, BMP) now read dimensions and EXIF capture dates/orientation directly in-process in Node and generate thumbnails via Electron's `nativeImage` without spawning FFprobe/FFmpeg subprocesses (automatically falling back to FFmpeg for rotated EXIF JPEGs, HEIC, AVIF, TIFF, or decode errors).
 - Updated the start screen copy, initial scan label (`"Scanning for media..."`), and in-app documentation to reflect both photo and video culling, folder hotkeys, thumbnail click-to-seek, and window size persistence.
 - **Mark Short Videos for Deletion** skips photos so they are never marked for deletion or counted as videos with unknown duration.
 
