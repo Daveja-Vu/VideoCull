@@ -34,7 +34,7 @@ const log = require('./logger');
 const { getCacheLocationInfo } = require('./cache-location-info');
 const { openLegalFile, sourceCodeUrlForVersion } = require('./legal-files');
 const { checkMediaTools, ffmpegPath } = require('./media-tools');
-const { getModelStatus: getShootModelStatus, downloadModel: downloadShootModel } = require('./shoot-model');
+const { getAllModelStatuses: getAllShootModelStatuses, getModelSpec: getShootModelSpec, downloadModel: downloadShootModel } = require('./shoot-model');
 const { createShootGroupingController, ShootGroupingCancelledError } = require('./shoot-grouping');
 const product = require('../product.json');
 const { getDistributionChannel, shouldEnableUpdates } = require('./distribution');
@@ -2808,25 +2808,33 @@ function getShootGroupingController() {
 }
 
 ipcMain.handle('get-shoot-model-status', async () => {
-  return getShootModelStatus(app.getPath('userData'));
+  const models = await getAllShootModelStatuses(app.getPath('userData'));
+  const primary = models.find((m) => m.available) || models[0];
+  return {
+    ...primary,
+    available: models.some((m) => m.available),
+    models,
+  };
 });
 
-ipcMain.handle('download-shoot-model', () => powerManager.trackWork(async () => {
+ipcMain.handle('download-shoot-model', (_event, modelId) => powerManager.trackWork(async () => {
   if (activeShootModelDownloadAbort) {
     activeShootModelDownloadAbort.abort();
     activeShootModelDownloadAbort = null;
   }
   const abortController = new AbortController();
   activeShootModelDownloadAbort = abortController;
+  const spec = getShootModelSpec(modelId);
   try {
     sendToRenderer('shoot-grouping-progress', {
       phase: 'downloading',
       current: 0,
       total: 100,
       percent: 0,
-      message: 'Downloading DINOv2 vision model (~22 MB)...',
+      message: `Downloading ${spec.shortLabel} (~${spec.expectedSizeMb} MB)...`,
     });
     const status = await downloadShootModel(app.getPath('userData'), {
+      modelId: spec.id,
       signal: abortController.signal,
       onProgress: ({ downloadedBytes, totalBytes, percent }) => {
         sendToRenderer('shoot-grouping-progress', {
@@ -2834,12 +2842,13 @@ ipcMain.handle('download-shoot-model', () => powerManager.trackWork(async () => 
           current: downloadedBytes,
           total: totalBytes,
           percent,
-          message: `Downloading DINOv2 vision model (${percent}%)...`,
+          message: `Downloading ${spec.shortLabel} (${percent}%)...`,
         });
       },
     });
     if (activeShootModelDownloadAbort === abortController) activeShootModelDownloadAbort = null;
-    return { status: 'ok', model: status };
+    const models = await getAllShootModelStatuses(app.getPath('userData'));
+    return { status: 'ok', model: { ...status, models } };
   } catch (err) {
     if (activeShootModelDownloadAbort === abortController) activeShootModelDownloadAbort = null;
     const cancelled = abortController.signal.aborted || err?.message === 'Download cancelled';
@@ -2855,12 +2864,15 @@ ipcMain.handle('group-photo-shoots', (_event, photos, options = {}) => powerMana
   }
   const safePhotos = (await comparableVideos(photos)).filter((item) => isPhotoFile(item.path));
   if (safePhotos.length < 2) {
+    const models = await getAllShootModelStatuses(app.getPath('userData'));
     return {
       status: 'ok',
       groups: [],
       ungroupedIds: safePhotos.map((p) => p.id),
       usedAiModel: false,
-      modelAvailable: (await getShootModelStatus(app.getPath('userData'))).available,
+      activeModelId: 'color-exif-v1',
+      modelAvailable: models.some((m) => m.available),
+      models,
       threshold: 0,
       stats: { totalPhotos: safePhotos.length, cachedCount: 0, computedCount: 0, durationMs: 0 },
     };

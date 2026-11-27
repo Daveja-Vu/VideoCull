@@ -65,6 +65,31 @@
   border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
 }
 
+.shoot-model-picker-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 7px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+}
+
+.shoot-model-icon-ai {
+  color: var(--accent);
+}
+
+.shoot-model-picker {
+  background: transparent;
+  color: var(--text-primary);
+  border: 0;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  outline: none;
+}
+
 .shoot-tightness-control {
   display: inline-flex;
   align-items: center;

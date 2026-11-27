@@ -1,5 +1,5 @@
 const path = require('path');
-const { MODEL_ID, getModelStatus, getModelsDir } = require('./shoot-model');
+const { getAllModelStatuses, getModelsDir, resolveBestAvailableModel } = require('./shoot-model');
 const { extractPhotoFeatures } = require('./shoot-embeddings');
 const { clusterPhotosIntoShoots } = require('./shoot-clustering');
 const { createShootEmbeddingStore } = require('./shoot-embedding-store');
@@ -17,6 +17,7 @@ function createShootGroupingController({ userDataDir, getNativeImage, getFfmpegP
   let embeddingStore = null;
   let lastSessionItems = [];
   let lastUsedAiModel = false;
+  let lastActiveModelId = COLOR_ONLY_MODEL_ID;
   let activeCancel = null;
 
   function getStore() {
@@ -42,21 +43,28 @@ function createShootGroupingController({ userDataDir, getNativeImage, getFfmpegP
 
     const list = Array.isArray(photos) ? photos : [];
     const tightness = typeof options.tightness === 'number' ? options.tightness : 0.5;
-    const modelStatus = userDataDir ? await getModelStatus(userDataDir) : { available: false, path: null };
-    const useAiModel = options.useAiModel !== false && modelStatus.available;
-    const activeModelId = useAiModel ? MODEL_ID : COLOR_ONLY_MODEL_ID;
-    const modelPath = useAiModel ? modelStatus.path : null;
+    const allModels = userDataDir ? await getAllModelStatuses(userDataDir) : [];
+    const chosenModel = userDataDir
+      ? await resolveBestAvailableModel(userDataDir, options.modelId || null)
+      : { available: false, modelId: COLOR_ONLY_MODEL_ID, shortLabel: 'Color & EXIF', path: null };
+
+    const useAiModel = options.useAiModel !== false && chosenModel.available;
+    const activeModelId = useAiModel ? chosenModel.modelId : COLOR_ONLY_MODEL_ID;
+    const modelPath = useAiModel ? chosenModel.path : null;
 
     if (list.length < 2) {
       lastSessionItems = [];
       lastUsedAiModel = useAiModel;
+      lastActiveModelId = activeModelId;
       activeCancel = null;
       return {
         status: 'ok',
         groups: [],
         ungroupedIds: list.map((p) => p.id),
         usedAiModel: useAiModel,
-        modelAvailable: modelStatus.available,
+        activeModelId,
+        modelAvailable: allModels.some((m) => m.available),
+        models: allModels,
         threshold: 0,
         stats: { totalPhotos: list.length, cachedCount: 0, computedCount: 0, durationMs: 0 },
       };
@@ -74,12 +82,15 @@ function createShootGroupingController({ userDataDir, getNativeImage, getFfmpegP
     let cachedCount = 0;
     let computedCount = 0;
     let anyAiEmbedding = false;
+    const phaseMsg = useAiModel
+      ? `Analyzing photos with ${chosenModel.shortLabel}...`
+      : 'Analyzing photo colors & metadata...';
 
     onProgress?.({
       phase: 'embedding',
       current: 0,
       total: list.length,
-      message: useAiModel ? 'Analyzing photos with DINOv2 vision model...' : 'Analyzing photo colors & metadata...',
+      message: phaseMsg,
     });
 
     for (let i = 0; i < list.length; i++) {
@@ -97,7 +108,12 @@ function createShootGroupingController({ userDataDir, getNativeImage, getFfmpegP
         colorHist = cached.colorHist;
         cachedCount += 1;
       } else {
-        const extracted = await extractPhotoFeatures(photo, { modelPath, nativeImage, ffmpegPath });
+        const extracted = await extractPhotoFeatures(photo, {
+          modelPath,
+          modelId: activeModelId,
+          nativeImage,
+          ffmpegPath,
+        });
         embedding = extracted.embedding;
         colorHist = extracted.colorHist;
         if (colorHist) {
@@ -130,7 +146,7 @@ function createShootGroupingController({ userDataDir, getNativeImage, getFfmpegP
           phase: 'embedding',
           current: i + 1,
           total: list.length,
-          message: useAiModel ? 'Analyzing photos with DINOv2 vision model...' : 'Analyzing photo colors & metadata...',
+          message: phaseMsg,
         });
       }
     }
@@ -153,6 +169,7 @@ function createShootGroupingController({ userDataDir, getNativeImage, getFfmpegP
 
     lastSessionItems = prepared;
     lastUsedAiModel = anyAiEmbedding;
+    lastActiveModelId = anyAiEmbedding ? activeModelId : COLOR_ONLY_MODEL_ID;
 
     const clustered = clusterPhotosIntoShoots(prepared, { tightness });
     activeCancel = null;
@@ -162,7 +179,9 @@ function createShootGroupingController({ userDataDir, getNativeImage, getFfmpegP
       groups: clustered.groups,
       ungroupedIds: clustered.ungroupedIds,
       usedAiModel: anyAiEmbedding,
-      modelAvailable: modelStatus.available,
+      activeModelId: lastActiveModelId,
+      modelAvailable: allModels.some((m) => m.available),
+      models: allModels,
       threshold: clustered.threshold,
       stats: {
         totalPhotos: list.length,
@@ -180,6 +199,7 @@ function createShootGroupingController({ userDataDir, getNativeImage, getFfmpegP
         groups: [],
         ungroupedIds: lastSessionItems.map((item) => item.id),
         usedAiModel: lastUsedAiModel,
+        activeModelId: lastActiveModelId,
         threshold: 0,
       };
     }
@@ -189,6 +209,7 @@ function createShootGroupingController({ userDataDir, getNativeImage, getFfmpegP
       groups: clustered.groups,
       ungroupedIds: clustered.ungroupedIds,
       usedAiModel: lastUsedAiModel,
+      activeModelId: lastActiveModelId,
       threshold: clustered.threshold,
     };
   }
@@ -196,6 +217,7 @@ function createShootGroupingController({ userDataDir, getNativeImage, getFfmpegP
   function clearSession() {
     lastSessionItems = [];
     lastUsedAiModel = false;
+    lastActiveModelId = COLOR_ONLY_MODEL_ID;
   }
 
   function close() {

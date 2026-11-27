@@ -3,7 +3,7 @@ import { describeDuplicateRun, restoreStoredResults, toStoredResults } from './d
 import { create } from 'zustand';
 import type {
   AppSettings, DuplicateComparisonMode, DuplicateGroup,
-  ShootGroup, ShootGroupingProgress, ShootGroupingResult,
+  ShootGroup, ShootGroupingProgress, ShootGroupingResult, ShootModelStatus,
   Video, VideoReviewChanges, VideoReviewUpdate, VideoStatus, VideoStats, SidebarAggregates, VideoStore, ThumbReadyEvent,
   ScanProgress, ThumbProgress, UndoEntry,
   StatusFilter, MediaTypeFilter, MediaMode, SortField, PhotoSortField, SortOrder, FolderSortField, FolderFilter, RatingFilter, FolderHotkeySlot,
@@ -1329,7 +1329,9 @@ const useStore = create<VideoStore>((set, get) => ({
   shootUngroupedIds: [],
   shootGroupingTightness: 0.5,
   shootGroupingUsedAiModel: false,
+  shootActiveModelId: 'dinov2-small-q8',
   shootModelAvailable: false,
+  shootModels: [],
   isGroupingShoots: false,
   shootGroupingProgress: null,
   gridSelectionIds: new Set(),
@@ -2447,10 +2449,15 @@ const useStore = create<VideoStore>((set, get) => ({
   setIsGroupingShoots: (isGroupingShoots: boolean) => set({ isGroupingShoots }),
   setShootGroupingProgress: (shootGroupingProgress: ShootGroupingProgress | null) => set({ shootGroupingProgress }),
   setShootModelAvailable: (shootModelAvailable: boolean) => set({ shootModelAvailable }),
+  setShootModels: (shootModels: ShootModelStatus[]) => set({
+    shootModels,
+    shootModelAvailable: shootModels.some((m) => m.available),
+  }),
+  setShootActiveModelId: (shootActiveModelId: string) => set({ shootActiveModelId }),
   setShootGroupingTightness: (shootGroupingTightness: number) => set({
     shootGroupingTightness: Math.max(0, Math.min(1, shootGroupingTightness)),
   }),
-  applyShootGroupingResult: (result: Pick<ShootGroupingResult, 'groups' | 'ungroupedIds' | 'usedAiModel' | 'modelAvailable'>, options?: { openView?: boolean }) => {
+  applyShootGroupingResult: (result: Pick<ShootGroupingResult, 'groups' | 'ungroupedIds' | 'usedAiModel' | 'activeModelId' | 'modelAvailable' | 'models'>, options?: { openView?: boolean }) => {
     const groups = Array.isArray(result.groups) ? result.groups : [];
     const ungroupedIds = Array.isArray(result.ungroupedIds) ? result.ungroupedIds : [];
     const openView = options?.openView ?? true;
@@ -2458,7 +2465,9 @@ const useStore = create<VideoStore>((set, get) => ({
       shootGroups: groups,
       shootUngroupedIds: ungroupedIds,
       shootGroupingUsedAiModel: Boolean(result.usedAiModel),
+      shootActiveModelId: result.activeModelId ?? state.shootActiveModelId,
       shootModelAvailable: result.modelAvailable ?? state.shootModelAvailable,
+      shootModels: result.models ?? state.shootModels,
       ...(openView ? { shootGroupsMode: true, duplicateGroupsMode: false, partialClipsMode: false } : {}),
     }));
   },

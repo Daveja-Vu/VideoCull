@@ -1,6 +1,7 @@
 const fs = require('fs/promises');
 const { spawn } = require('child_process');
 const log = require('./logger');
+const { getModelSpec } = require('./shoot-model');
 
 const INPUT_SIZE = 224;
 const COLOR_HIST_DIM = 48; // 32 HSV/Lum histogram bins + 16 4x4 coarse spatial luminance/warmth bins
@@ -63,19 +64,19 @@ function l2Normalize(vec) {
 }
 
 /**
- * Decode an image file into a 224x224 RGB Uint8Array (length 224*224*3).
+ * Decode an image file into a size x size RGB Uint8Array.
  * Uses Electron nativeImage first (fast, in-process), with optional FFmpeg fallback.
  */
-async function decodeImageToRgb224(imagePath, { nativeImage, ffmpegPath } = {}) {
+async function decodeImageToRgb(imagePath, size = INPUT_SIZE, { nativeImage, ffmpegPath } = {}) {
   if (nativeImage) {
     try {
       const img = nativeImage.createFromPath(imagePath);
       if (img && !img.isEmpty()) {
-        const resized = img.resize({ width: INPUT_SIZE, height: INPUT_SIZE, quality: 'good' });
+        const resized = img.resize({ width: size, height: size, quality: 'good' });
         const bitmap = resized.toBitmap(); // BGRA 4 bytes per pixel
-        const expectedLen = INPUT_SIZE * INPUT_SIZE * 4;
+        const expectedLen = size * size * 4;
         if (bitmap && bitmap.length >= expectedLen) {
-          const rgb = new Uint8Array(INPUT_SIZE * INPUT_SIZE * 3);
+          const rgb = new Uint8Array(size * size * 3);
           for (let src = 0, dst = 0; src < expectedLen; src += 4, dst += 3) {
             rgb[dst] = bitmap[src + 2];     // R
             rgb[dst + 1] = bitmap[src + 1]; // G
@@ -90,19 +91,23 @@ async function decodeImageToRgb224(imagePath, { nativeImage, ffmpegPath } = {}) 
   }
 
   if (ffmpegPath) {
-    return decodeWithFfmpegRgb224(imagePath, ffmpegPath);
+    return decodeWithFfmpegRgb(imagePath, size, ffmpegPath);
   }
   return null;
 }
 
-function decodeWithFfmpegRgb224(imagePath, ffmpegPath) {
+function decodeImageToRgb224(imagePath, options = {}) {
+  return decodeImageToRgb(imagePath, INPUT_SIZE, options);
+}
+
+function decodeWithFfmpegRgb(imagePath, size, ffmpegPath) {
   return new Promise((resolve) => {
     const args = [
       '-hide_banner',
       '-loglevel', 'error',
       '-i', imagePath,
       '-frames:v', '1',
-      '-vf', `scale=${INPUT_SIZE}:${INPUT_SIZE}:flags=bilinear`,
+      '-vf', `scale=${size}:${size}:flags=bilinear`,
       '-f', 'rawvideo',
       '-pix_fmt', 'rgb24',
       'pipe:1',
@@ -110,7 +115,7 @@ function decodeWithFfmpegRgb224(imagePath, ffmpegPath) {
     const child = spawn(ffmpegPath, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
     const chunks = [];
     let total = 0;
-    const expected = INPUT_SIZE * INPUT_SIZE * 3;
+    const expected = size * size * 3;
     child.stdout.on('data', (chunk) => {
       chunks.push(chunk);
       total += chunk.length;
@@ -128,25 +133,24 @@ function decodeWithFfmpegRgb224(imagePath, ffmpegPath) {
 }
 
 /**
- * Compute a compact 48-dim L2-normalized perceptual color & lighting descriptor from 224x224 RGB.
+ * Compute a compact 48-dim L2-normalized perceptual color & lighting descriptor from square RGB buffer.
  * - Bins 0..31: 8 hue x 2 saturation x 2 lightness bins (32 bins)
  * - Bins 32..47: 4x4 spatial luminance & color-temperature layout (16 bins)
  */
-function computeColorHistogram(rgb224) {
+function computeColorHistogram(rgb, size = INPUT_SIZE) {
   const hist = new Float32Array(COLOR_HIST_DIM);
-  const pixelCount = INPUT_SIZE * INPUT_SIZE;
-  const stride = 2; // sample every 2nd pixel in x & y (112x112 = 12,544 pixels)
+  const stride = Math.max(2, Math.floor(size / 112));
   const cellSums = new Float32Array(16);
   const cellCounts = new Float32Array(16);
   let sampled = 0;
 
-  for (let y = 0; y < INPUT_SIZE; y += stride) {
-    const cellY = Math.min(3, (y * 4) >> 8 || Math.floor((y * 4) / INPUT_SIZE));
-    for (let x = 0; x < INPUT_SIZE; x += stride) {
-      const idx = (y * INPUT_SIZE + x) * 3;
-      const r = rgb224[idx] / 255;
-      const g = rgb224[idx + 1] / 255;
-      const b = rgb224[idx + 2] / 255;
+  for (let y = 0; y < size; y += stride) {
+    const cellY = Math.min(3, Math.floor((y * 4) / size));
+    for (let x = 0; x < size; x += stride) {
+      const idx = (y * size + x) * 3;
+      const r = rgb[idx] / 255;
+      const g = rgb[idx + 1] / 255;
+      const b = rgb[idx + 2] / 255;
 
       const max = Math.max(r, g, b);
       const min = Math.min(r, g, b);
@@ -168,9 +172,8 @@ function computeColorHistogram(rgb224) {
       const lBin = lum >= 0.5 ? 1 : 0;
       hist[hBin * 4 + sBin * 2 + lBin] += 1;
 
-      const cellX = Math.min(3, Math.floor((x * 4) / INPUT_SIZE));
+      const cellX = Math.min(3, Math.floor((x * 4) / size));
       const cellIdx = cellY * 4 + cellX;
-      // Encode combined brightness and warm/cool bias
       cellSums[cellIdx] += lum * 0.7 + (r - b + 1) * 0.15;
       cellCounts[cellIdx] += 1;
       sampled += 1;
@@ -190,33 +193,51 @@ function computeColorHistogram(rgb224) {
 }
 
 /**
- * Convert 224x224 RGB Uint8Array into CHW Float32Array normalized with ImageNet mean/std.
+ * Convert size x size RGB Uint8Array into CHW Float32Array normalized with model mean/std.
  */
-function rgb224ToChwFloat32(rgb224) {
-  const hw = INPUT_SIZE * INPUT_SIZE;
+function rgbToChwFloat32(rgb, size = INPUT_SIZE, mean = IMAGENET_MEAN, std = IMAGENET_STD) {
+  const hw = size * size;
   const tensor = new Float32Array(3 * hw);
   for (let i = 0; i < hw; i++) {
     const src = i * 3;
-    tensor[i] = (rgb224[src] / 255 - IMAGENET_MEAN[0]) / IMAGENET_STD[0];
-    tensor[hw + i] = (rgb224[src + 1] / 255 - IMAGENET_MEAN[1]) / IMAGENET_STD[1];
-    tensor[2 * hw + i] = (rgb224[src + 2] / 255 - IMAGENET_MEAN[2]) / IMAGENET_STD[2];
+    tensor[i] = (rgb[src] / 255 - mean[0]) / std[0];
+    tensor[hw + i] = (rgb[src + 1] / 255 - mean[1]) / std[1];
+    tensor[2 * hw + i] = (rgb[src + 2] / 255 - mean[2]) / std[2];
   }
   return tensor;
 }
 
+function rgb224ToChwFloat32(rgb224) {
+  return rgbToChwFloat32(rgb224, INPUT_SIZE, IMAGENET_MEAN, IMAGENET_STD);
+}
+
 /**
- * Run DINOv2-small ONNX model on 224x224 RGB and return an L2-normalized 384-dim Float32Array.
+ * Run a vision ONNX model (DINOv2 or SigLIP) on RGB pixels and return an L2-normalized Float32Array.
  */
-async function computeVisionEmbedding(rgb224, modelPath) {
+async function computeVisionEmbedding(rgb, modelPath, modelSpec = null) {
   const ort = getOrt();
   if (!ort || !modelPath) return null;
   const session = await getInferenceSession(modelPath);
   if (!session) return null;
 
+  const spec = modelSpec || getModelSpec();
+  const size = spec.inputSize || INPUT_SIZE;
+  const mean = spec.mean || IMAGENET_MEAN;
+  const std = spec.std || IMAGENET_STD;
+  const pooling = spec.pooling || 'cls+mean';
+
   const inputName = session.inputNames[0] || 'pixel_values';
-  const inputData = rgb224ToChwFloat32(rgb224);
-  const inputTensor = new ort.Tensor('float32', inputData, [1, 3, INPUT_SIZE, INPUT_SIZE]);
+  const inputData = rgbToChwFloat32(rgb, size, mean, std);
+  const inputTensor = new ort.Tensor('float32', inputData, [1, 3, size, size]);
   const outputs = await session.run({ [inputName]: inputTensor });
+
+  // SigLIP exposes `pooler_output` ([1, 768]) directly; prefer it when requested and available.
+  if (pooling === 'pooler' && outputs.pooler_output?.data) {
+    const data = outputs.pooler_output.data;
+    const vec = new Float32Array(data.length);
+    for (let i = 0; i < data.length; i++) vec[i] = data[i];
+    return l2Normalize(vec);
+  }
 
   const outputName = session.outputNames[0];
   const output = outputs[outputName] || Object.values(outputs)[0];
@@ -224,8 +245,6 @@ async function computeVisionEmbedding(rgb224, modelPath) {
 
   const dims = output.dims || [];
   const data = output.data;
-  // DINOv2 last_hidden_state is [1, num_tokens, hidden_size] (e.g. [1, 257, 384]).
-  // Token 0 is the CLS token; combining CLS + mean patch tokens gives strong scene+subject representation.
   let hiddenSize = data.length;
   let numTokens = 1;
   if (dims.length === 3) {
@@ -236,7 +255,7 @@ async function computeVisionEmbedding(rgb224, modelPath) {
   }
 
   const vec = new Float32Array(hiddenSize);
-  if (numTokens > 1) {
+  if (numTokens > 1 && pooling === 'cls+mean') {
     const patchCount = numTokens - 1;
     for (let d = 0; d < hiddenSize; d++) {
       let patchSum = 0;
@@ -245,6 +264,14 @@ async function computeVisionEmbedding(rgb224, modelPath) {
       }
       // 60% CLS token + 40% mean patch tokens
       vec[d] = data[d] * 0.6 + (patchSum / patchCount) * 0.4;
+    }
+  } else if (numTokens > 1) {
+    for (let d = 0; d < hiddenSize; d++) {
+      let sum = 0;
+      for (let t = 0; t < numTokens; t++) {
+        sum += data[t * hiddenSize + d];
+      }
+      vec[d] = sum / numTokens;
     }
   } else {
     for (let d = 0; d < hiddenSize; d++) {
@@ -255,10 +282,6 @@ async function computeVisionEmbedding(rgb224, modelPath) {
   return l2Normalize(vec);
 }
 
-/**
- * Pick the fastest available readable image source for a photo:
- * prefer the already-cached thumbnail (already EXIF-rotated & local), fall back to original file.
- */
 async function resolvePhotoSourcePath(photo) {
   const thumb = Array.isArray(photo.thumbnails) ? photo.thumbnails[0] : null;
   if (thumb && typeof thumb === 'string') {
@@ -272,17 +295,19 @@ async function resolvePhotoSourcePath(photo) {
   return photo.path;
 }
 
-async function extractPhotoFeatures(photo, { modelPath = null, nativeImage = null, ffmpegPath = null } = {}) {
+async function extractPhotoFeatures(photo, { modelPath = null, modelId = null, nativeImage = null, ffmpegPath = null } = {}) {
+  const spec = modelPath ? getModelSpec(modelId) : null;
+  const size = spec?.inputSize || INPUT_SIZE;
   const sourcePath = await resolvePhotoSourcePath(photo);
-  const rgb224 = await decodeImageToRgb224(sourcePath, { nativeImage, ffmpegPath });
-  if (!rgb224) {
+  const rgb = await decodeImageToRgb(sourcePath, size, { nativeImage, ffmpegPath });
+  if (!rgb) {
     return { embedding: null, colorHist: null };
   }
-  const colorHist = computeColorHistogram(rgb224);
+  const colorHist = computeColorHistogram(rgb, size);
   let embedding = null;
   if (modelPath) {
     try {
-      embedding = await computeVisionEmbedding(rgb224, modelPath);
+      embedding = await computeVisionEmbedding(rgb, modelPath, spec);
     } catch (err) {
       log.warn(`[shoot-embeddings] Inference failed for ${photo.filename || photo.path}:`, err?.message || err);
     }
@@ -309,7 +334,9 @@ module.exports = {
   COLOR_HIST_DIM,
   l2Normalize,
   computeColorHistogram,
+  rgbToChwFloat32,
   rgb224ToChwFloat32,
+  decodeImageToRgb,
   decodeImageToRgb224,
   computeVisionEmbedding,
   extractPhotoFeatures,

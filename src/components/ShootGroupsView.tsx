@@ -8,8 +8,9 @@ import {
 import './ShootGroupsView.css';
 
 interface ShootGroupsViewProps {
-  onRunShootGrouping: (options?: { useAiModel?: boolean }) => void;
-  onDownloadAndRunAi: () => void;
+  onRunShootGrouping: (options?: { useAiModel?: boolean; modelId?: string }) => void;
+  onDownloadAndRunAi: (modelId?: string) => void;
+  onSelectModel?: (modelId: string) => void;
   onRecluster: (tightness: number) => void;
   onCancelShootGrouping: () => void;
 }
@@ -39,6 +40,7 @@ function formatDateSpan(range: ShootGroup['dateRange']): string | null {
 export default function ShootGroupsView({
   onRunShootGrouping,
   onDownloadAndRunAi,
+  onSelectModel,
   onRecluster,
   onCancelShootGrouping,
 }: ShootGroupsViewProps) {
@@ -47,7 +49,9 @@ export default function ShootGroupsView({
   const shootUngroupedIds = useStore((s) => s.shootUngroupedIds);
   const tightness = useStore((s) => s.shootGroupingTightness);
   const usedAiModel = useStore((s) => s.shootGroupingUsedAiModel);
+  const activeModelId = useStore((s) => s.shootActiveModelId);
   const modelAvailable = useStore((s) => s.shootModelAvailable);
+  const shootModels = useStore((s) => s.shootModels);
   const isGrouping = useStore((s) => s.isGroupingShoots);
   const progress = useStore((s) => s.shootGroupingProgress);
   const setShootGroupsMode = useStore((s) => s.setShootGroupsMode);
@@ -138,10 +142,30 @@ export default function ShootGroupsView({
               {resolvedGroups.length} {resolvedGroups.length === 1 ? 'set' : 'sets'} · {groupedPhotoCount} grouped · {ungroupedPhotos.length} ungrouped
             </span>
           </div>
-          <span className={`shoot-engine-badge ${usedAiModel ? 'is-ai' : ''}`}>
-            <Sparkles size={12} />
-            {usedAiModel ? 'AI Vision (DINOv2)' : 'Color & EXIF'}
-          </span>
+          {shootModels.length > 0 && onSelectModel ? (
+            <label className="shoot-model-picker-wrap" title="Choose vision model (models download on demand and cache embeddings separately)">
+              <Sparkles size={12} className={usedAiModel ? 'shoot-model-icon-ai' : ''} />
+              <select
+                className="shoot-model-picker"
+                aria-label="Shoot grouping vision model"
+                value={usedAiModel ? activeModelId : 'color-exif-v1'}
+                disabled={isGrouping}
+                onChange={(e) => onSelectModel(e.target.value)}
+              >
+                {shootModels.map((model) => (
+                  <option key={model.modelId} value={model.modelId}>
+                    {model.label || model.modelId} {model.available ? '✓' : `(~${model.expectedSizeMb} MB)`}
+                  </option>
+                ))}
+                <option value="color-exif-v1">Color &amp; EXIF only (No AI)</option>
+              </select>
+            </label>
+          ) : (
+            <span className={`shoot-engine-badge ${usedAiModel ? 'is-ai' : ''}`}>
+              <Sparkles size={12} />
+              {usedAiModel ? 'AI Vision (DINOv2)' : 'Color & EXIF'}
+            </span>
+          )}
         </div>
 
         <div className="shoot-groups-header-right">
@@ -183,10 +207,18 @@ export default function ShootGroupsView({
           <button
             type="button"
             className="btn btn-primary btn-sm"
-            onClick={onDownloadAndRunAi}
+            onClick={() => onDownloadAndRunAi('siglip-base-384-q8')}
           >
             <Download size={13} />
-            Download AI Model (~22 MB)
+            Download SigLIP 384 (~95 MB)
+          </button>
+          <button
+            type="button"
+            className="btn btn-outline btn-sm"
+            onClick={() => onDownloadAndRunAi('dinov2-small-q8')}
+          >
+            <Download size={13} />
+            Fast DINOv2 Small (~22 MB)
           </button>
         </div>
       )}

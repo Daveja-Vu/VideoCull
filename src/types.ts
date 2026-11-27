@@ -699,7 +699,9 @@ export interface VideoStore {
   shootUngroupedIds: string[];
   shootGroupingTightness: number;
   shootGroupingUsedAiModel: boolean;
+  shootActiveModelId: string;
   shootModelAvailable: boolean;
+  shootModels: ShootModelStatus[];
   isGroupingShoots: boolean;
   shootGroupingProgress: ShootGroupingProgress | null;
 
@@ -795,8 +797,10 @@ export interface VideoStore {
   setIsGroupingShoots: (val: boolean) => void;
   setShootGroupingProgress: (progress: ShootGroupingProgress | null) => void;
   setShootModelAvailable: (available: boolean) => void;
+  setShootModels: (models: ShootModelStatus[]) => void;
+  setShootActiveModelId: (modelId: string) => void;
   setShootGroupingTightness: (tightness: number) => void;
-  applyShootGroupingResult: (result: Pick<ShootGroupingResult, 'groups' | 'ungroupedIds' | 'usedAiModel' | 'modelAvailable'>, options?: { openView?: boolean }) => void;
+  applyShootGroupingResult: (result: Pick<ShootGroupingResult, 'groups' | 'ungroupedIds' | 'usedAiModel' | 'activeModelId' | 'modelAvailable' | 'models'>, options?: { openView?: boolean }) => void;
   renameShootGroup: (groupId: string, name: string) => void;
   mergeShootGroups: (sourceGroupId: string, targetGroupId: string) => void;
   removePhotoFromShootGroup: (groupId: string, photoId: string) => void;
@@ -981,9 +985,13 @@ export interface ShootGroup {
 export interface ShootModelStatus {
   available: boolean;
   modelId: string;
+  label?: string;
+  shortLabel?: string;
+  description?: string;
   sizeBytes: number;
   expectedSizeMb: number;
   path?: string;
+  models?: ShootModelStatus[];
 }
 
 export interface ShootGroupingProgress {
@@ -999,7 +1007,9 @@ export interface ShootGroupingResult {
   groups?: ShootGroup[];
   ungroupedIds?: string[];
   usedAiModel?: boolean;
+  activeModelId?: string;
   modelAvailable?: boolean;
+  models?: ShootModelStatus[];
   threshold?: number;
   stats?: {
     totalPhotos: number;
@@ -1015,6 +1025,7 @@ export interface ReclusterShootResult {
   groups: ShootGroup[];
   ungroupedIds: string[];
   usedAiModel: boolean;
+  activeModelId?: string;
   threshold: number;
 }
 
@@ -1059,8 +1070,8 @@ export interface ElectronAPI {
   cancelDuplicateDetection: () => Promise<boolean>;
   onDuplicateProgress: (callback: (data: DuplicateProgress) => void) => () => void;
   getShootModelStatus: () => Promise<ShootModelStatus>;
-  downloadShootModel: () => Promise<{ status: 'ok' | 'cancelled' | 'error'; model?: ShootModelStatus; error?: string }>;
-  groupPhotoShoots: (photos: Video[], options?: { tightness?: number; useAiModel?: boolean }) => Promise<ShootGroupingResult>;
+  downloadShootModel: (modelId?: string) => Promise<{ status: 'ok' | 'cancelled' | 'error'; model?: ShootModelStatus; error?: string }>;
+  groupPhotoShoots: (photos: Video[], options?: { tightness?: number; useAiModel?: boolean; modelId?: string }) => Promise<ShootGroupingResult>;
   reclusterPhotoShoots: (tightness: number) => Promise<ReclusterShootResult>;
   cancelShootGrouping: () => Promise<boolean>;
   onShootGroupingProgress: (callback: (data: ShootGroupingProgress) => void) => () => void;

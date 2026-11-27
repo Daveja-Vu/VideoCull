@@ -1377,12 +1377,17 @@ export default function App() {
       useStore.getState().setShootGroupingProgress(progress);
     });
     void api.getShootModelStatus?.().then((status) => {
-      if (status) useStore.getState().setShootModelAvailable(status.available);
+      if (!status) return;
+      if (Array.isArray(status.models)) {
+        useStore.getState().setShootModels(status.models);
+      } else {
+        useStore.getState().setShootModelAvailable(status.available);
+      }
     }).catch(() => {});
     return () => { unsub(); };
   }, []);
 
-  const handleGroupPhotoShoots = useCallback(async (options?: { useAiModel?: boolean }) => {
+  const handleGroupPhotoShoots = useCallback(async (options?: { useAiModel?: boolean; modelId?: string }) => {
     const api = window.electronAPI;
     if (!api?.groupPhotoShoots) return;
     const state = useStore.getState();
@@ -1397,6 +1402,7 @@ export default function App() {
       return;
     }
 
+    const requestedModelId = options?.modelId ?? (state.shootActiveModelId !== 'color-exif-v1' ? state.shootActiveModelId : undefined);
     state.setShootGroupsMode(true);
     state.setIsGroupingShoots(true);
     state.setShootGroupingProgress({ phase: 'embedding', current: 0, total: candidates.length, message: 'Starting shoot analysis...' });
@@ -1404,6 +1410,7 @@ export default function App() {
       const result = await api.groupPhotoShoots(candidates, {
         tightness: state.shootGroupingTightness,
         useAiModel: options?.useAiModel,
+        modelId: requestedModelId,
       });
       if (result.status === 'ok') {
         useStore.getState().applyShootGroupingResult(result, { openView: true });
@@ -1426,39 +1433,46 @@ export default function App() {
     }
   }, [pushToast]);
 
-  const handleDownloadAndRunShootAi = useCallback(async () => {
+  const handleDownloadAndRunShootAi = useCallback(async (modelId = 'dinov2-small-q8') => {
     const api = window.electronAPI;
     if (!api?.downloadShootModel) return;
     const state = useStore.getState();
+    const targetInfo = state.shootModels.find((m) => m.modelId === modelId);
+    const label = targetInfo?.shortLabel || modelId;
     state.setIsGroupingShoots(true);
     state.setShootGroupingProgress({
       phase: 'downloading',
       current: 0,
       total: 100,
       percent: 0,
-      message: 'Downloading DINOv2 vision model (~22 MB)...',
+      message: `Downloading ${label}...`,
     });
     try {
-      const res = await api.downloadShootModel();
+      const res = await api.downloadShootModel(modelId);
       if (res.status === 'ok' && res.model?.available) {
-        useStore.getState().setShootModelAvailable(true);
+        if (Array.isArray(res.model.models)) {
+          useStore.getState().setShootModels(res.model.models);
+        } else {
+          useStore.getState().setShootModelAvailable(true);
+        }
+        useStore.getState().setShootActiveModelId(modelId);
         pushToast({
-          title: 'AI Vision model ready',
-          detail: 'Re-grouping photos with offline DINOv2 vision embeddings...',
+          title: `${label} ready`,
+          detail: `Re-grouping photos with ${label}...`,
           kind: 'success',
         });
-        await handleGroupPhotoShoots({ useAiModel: true });
+        await handleGroupPhotoShoots({ useAiModel: true, modelId });
       } else if (res.status === 'error') {
         pushToast({
           title: 'Model download failed',
-          detail: res.error || 'Could not download the DINOv2 vision model.',
+          detail: res.error || `Could not download ${label}.`,
           kind: 'error',
         });
       }
     } catch (err) {
       pushToast({
         title: 'Model download failed',
-        detail: err instanceof Error ? err.message : 'Could not download the DINOv2 vision model.',
+        detail: err instanceof Error ? err.message : `Could not download ${label}.`,
         kind: 'error',
       });
     } finally {
@@ -1466,6 +1480,22 @@ export default function App() {
       useStore.getState().setShootGroupingProgress(null);
     }
   }, [handleGroupPhotoShoots, pushToast]);
+
+  const handleSelectShootModel = useCallback(async (modelId: string) => {
+    const state = useStore.getState();
+    if (modelId === 'color-exif-v1') {
+      state.setShootActiveModelId('color-exif-v1');
+      await handleGroupPhotoShoots({ useAiModel: false });
+      return;
+    }
+    const model = state.shootModels.find((m) => m.modelId === modelId);
+    if (model?.available) {
+      state.setShootActiveModelId(modelId);
+      await handleGroupPhotoShoots({ useAiModel: true, modelId });
+    } else {
+      await handleDownloadAndRunShootAi(modelId);
+    }
+  }, [handleDownloadAndRunShootAi, handleGroupPhotoShoots]);
 
   const handleReclusterPhotoShoots = useCallback(async (tightness: number) => {
     useStore.getState().setShootGroupingTightness(tightness);
@@ -1645,7 +1675,8 @@ export default function App() {
             >
               <ShootGroupsView
                 onRunShootGrouping={(opts) => void handleGroupPhotoShoots(opts)}
-                onDownloadAndRunAi={() => void handleDownloadAndRunShootAi()}
+                onDownloadAndRunAi={(modelId) => void handleDownloadAndRunShootAi(modelId)}
+                onSelectModel={(modelId) => void handleSelectShootModel(modelId)}
                 onRecluster={(val) => void handleReclusterPhotoShoots(val)}
                 onCancelShootGrouping={() => void handleCancelShootGrouping()}
               />
