@@ -595,4 +595,54 @@ describe('ReviewMode behavior', () => {
       expect(screen.getByText('gamma.jpg')).toBeTruthy();
     });
   });
+
+  test('preloads and decodes adjacent photos in Review mode while skipping videos', async () => {
+    const preloadedSrcs: string[] = [];
+    const decodeSpy = vi.fn().mockResolvedValue(undefined);
+    const OriginalImage = window.Image;
+    class MockImage {
+      decoding = '';
+      private _src = '';
+      get src() { return this._src; }
+      set src(value: string) {
+        this._src = value;
+        preloadedSrcs.push(value);
+      }
+      decode = decodeSpy;
+    }
+    vi.stubGlobal('Image', MockImage);
+
+    try {
+      const p0 = makeVideo('p0', { path: '/Photos/p0.jpg', filename: 'p0.jpg', durationSecs: 0 });
+      const p1 = makeVideo('p1', { path: '/Photos/p1.png', filename: 'p1.png', durationSecs: 0 });
+      const v2 = makeVideo('v2', { path: '/Photos/v2.mp4', filename: 'v2.mp4', durationSecs: 10 });
+      const p3 = makeVideo('p3', { path: '/Photos/p3.heic', filename: 'p3.heic', durationSecs: 0, thumbnails: ['/cache/p3/thumb_01.jpg'] });
+      const p4 = makeVideo('p4', { path: '/Photos/p4.webp', filename: 'p4.webp', durationSecs: 0 });
+      useStore.setState({
+        videos: [p0, p1, v2, p3, p4],
+        filteredVideos: [p0, p1, v2, p3, p4],
+        reviewMode: true,
+        reviewIndex: 0,
+        reviewScopeIds: ['p0', 'p1', 'v2', 'p3', 'p4'],
+      });
+
+      render(<ReviewMode />);
+
+      // At index 0: preloads +1 (p1.png) and +3 (p3.heic via thumb fallback), skips +2 (v2.mp4) and +4 (out of window)
+      expect(preloadedSrcs).toEqual([
+        `video://local/${encodeURIComponent('/Photos/p1.png')}`,
+        `thumb://local/${encodeURIComponent('/cache/p3/thumb_01.jpg')}`,
+      ]);
+      expect(decodeSpy).toHaveBeenCalledTimes(2);
+
+      // Advance to index 1: p4.webp enters the +3 window and p0.jpg enters the -1 window
+      fireEvent.keyDown(window, { key: 'ArrowRight' });
+      await waitFor(() => {
+        expect(preloadedSrcs).toContain(`video://local/${encodeURIComponent('/Photos/p4.webp')}`);
+        expect(preloadedSrcs).toContain(`video://local/${encodeURIComponent('/Photos/p0.jpg')}`);
+      });
+    } finally {
+      vi.stubGlobal('Image', OriginalImage);
+    }
+  });
 });

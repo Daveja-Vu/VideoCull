@@ -179,6 +179,15 @@ function isFocusableKeyboardTarget(target: EventTarget | null): boolean {
   return Boolean(target.closest('button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])'));
 }
 
+function getReviewPhotoSrc(item: { path: string; thumbnails?: string[] } | null | undefined): string | null {
+  if (!item || !isPhotoPath(item.path)) return null;
+  const localUrl = `video://local/${encodeURIComponent(item.path)}`;
+  if (isWebRenderablePhoto(item.path)) return localUrl;
+  return item.thumbnails?.[0] ? `thumb://local/${encodeURIComponent(item.thumbnails[0])}` : localUrl;
+}
+
+const PHOTO_PRELOAD_OFFSETS = [1, 2, 3, -1] as const;
+
 function getFolderHotkeySlot(e: KeyboardEvent): FolderHotkeySlot | null {
   if ((FOLDER_HOTKEY_SLOTS as readonly string[]).includes(e.key)) {
     return e.key as FolderHotkeySlot;
@@ -246,6 +255,7 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
 
   const lastVideoIdRef = useRef<string | null>(null);
   const pendingSeekTimeRef = useRef<number | null>(null);
+  const photoPreloadCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const [isPlaying, setIsPlaying] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const [playbackSpeed, setPlaybackSpeed] = useState(1);
@@ -312,6 +322,44 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
   const videoUrl = useMemo(() => (
     video ? `video://local/${encodeURIComponent(video.path)}` : ''
   ), [video]);
+  const activePhotoSrc = useMemo(() => getReviewPhotoSrc(video), [video]);
+
+  // Preload and decode adjacent photos (3 ahead + 1 behind) so rapid photo culling
+  // with keyboard shortcuts or folder hotkeys switches frames with zero decode flicker.
+  useEffect(() => {
+    const cache = photoPreloadCacheRef.current;
+    const keepUrls = new Set<string>();
+    if (activePhotoSrc) keepUrls.add(activePhotoSrc);
+
+    const urlsToPreload: string[] = [];
+    for (const offset of PHOTO_PRELOAD_OFFSETS) {
+      const neighbor = reviewVideos[reviewIndex + offset];
+      const src = getReviewPhotoSrc(neighbor);
+      if (src) {
+        keepUrls.add(src);
+        urlsToPreload.push(src);
+      }
+    }
+
+    for (const url of Array.from(cache.keys())) {
+      if (!keepUrls.has(url)) cache.delete(url);
+    }
+
+    for (const url of urlsToPreload) {
+      if (cache.has(url)) continue;
+      const img = new Image();
+      img.decoding = 'async';
+      img.src = url;
+      if (typeof img.decode === 'function') {
+        void img.decode().catch(() => {});
+      }
+      cache.set(url, img);
+    }
+  }, [activePhotoSrc, reviewIndex, reviewVideos]);
+
+  useEffect(() => () => {
+    photoPreloadCacheRef.current.clear();
+  }, []);
   const reviewMediaWidth = useMemo(() => (
     getReviewMediaWidth(viewportSize.width, viewportSize.height, isPlaying)
   ), [isPlaying, viewportSize.height, viewportSize.width]);
@@ -804,11 +852,7 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
             {isPhoto ? (
               <img
                 className="review-photo-full"
-                src={
-                  isWebRenderablePhoto(video.path)
-                    ? videoUrl
-                    : (video.thumbnails?.[0] ? `thumb://local/${encodeURIComponent(video.thumbnails[0])}` : videoUrl)
-                }
+                src={activePhotoSrc ?? videoUrl}
                 onError={(e) => {
                   const thumbFallback = video.thumbnails?.[0]
                     ? `thumb://local/${encodeURIComponent(video.thumbnails[0])}`

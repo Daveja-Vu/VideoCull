@@ -14,6 +14,7 @@ All notable changes to VideoCull will be documented here.
 
 ### Changed
 - **Faster in-process photo probing and thumbnailing**: Common photo formats (JPEG, PNG, WebP, GIF, BMP) now read dimensions and EXIF capture dates/orientation directly in-process in Node and generate thumbnails via Electron's `nativeImage` without spawning FFprobe/FFmpeg subprocesses (automatically falling back to FFmpeg for rotated EXIF JPEGs, HEIC, AVIF, TIFF, or decode errors).
+- **Instant photo preloading in Review mode**: Preloads and asynchronously decodes adjacent photos (3 ahead and 1 behind) in a bounded sliding cache so advancing through high-resolution photos with keyboard shortcuts or folder hotkeys is instantaneous without decode flicker.
 - Updated the start screen copy, initial scan label (`"Scanning for media..."`), and in-app documentation to reflect both photo and video culling, folder hotkeys, thumbnail click-to-seek, and window size persistence.
 - **Mark Short Videos for Deletion** skips photos so they are never marked for deletion or counted as videos with unknown duration.
 
