@@ -1003,3 +1003,22 @@ test('photo keeper ordering compares exact pixel resolution within the same vide
   };
   assert.equal(chooseSuggestedKeeper([smallerPhoto, largerPhoto], normalizeDuplicateSettings({}))?.id, 'photo-12mp');
 });
+
+test('single-frame photo pairs compare directly on 1 sample without expanding to sampleCount', () => {
+  const settings = normalizeDuplicateSettings({ sampleCount: 3, minComparedSamples: 'auto' });
+  const photoRows = [
+    { video_id: 'p1', sample_index: 0, phash_hex: '00ff00ff00ff00ff', flipped_phash_hex: 'ff00ff00ff00ff00', frame_dark_ratio: 0, luma_range: 100 },
+    { video_id: 'p2', sample_index: 0, phash_hex: '00ff00ff00ff00ff', flipped_phash_hex: 'ff00ff00ff00ff00', frame_dark_ratio: 0, luma_range: 100 },
+    // Video with only 1 row should still be rejected when not in singleFrameIds
+    { video_id: 'v1', sample_index: 0, phash_hex: '00ff00ff00ff00ff', flipped_phash_hex: 'ff00ff00ff00ff00', frame_dark_ratio: 0, luma_range: 100 },
+  ];
+  const singleFrameIds = new Set(['p1', 'p2']);
+  const grouped = pHashSamplesByVideo(photoRows, 3, false, singleFrameIds);
+  assert.equal(grouped.get('p1')?.length, 1);
+  assert.equal(grouped.get('p2')?.length, 1);
+  assert.equal(grouped.has('v1'), false);
+
+  const scored = scoreSamples(grouped.get('p1'), grouped.get('p2'), settings, pHashSampleScore);
+  assert.equal(scored?.similarity, 100);
+  assert.equal(scored?.compared, 1);
+});

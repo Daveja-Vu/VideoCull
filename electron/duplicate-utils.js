@@ -481,7 +481,7 @@ function matchConfidence(comparedSamples, isStatic) {
  * left out, and so is one with a sample that could not be read unless `keepPartlyUnreadable`.
  * `toSample(row)` builds what the matching sample-score function reads.
  */
-function groupSamplesByVideo(rows, sampleCount, toSample, keepPartlyUnreadable) {
+function groupSamplesByVideo(rows, sampleCount, toSample, keepPartlyUnreadable, singleFrameIds = null) {
   const byVideo = new Map();
   for (const row of rows) {
     const list = byVideo.get(row.video_id) ?? [];
@@ -500,9 +500,12 @@ function groupSamplesByVideo(rows, sampleCount, toSample, keepPartlyUnreadable) 
 
   const result = new Map();
   for (const [videoId, samples] of byVideo) {
-    const ordered = samples.sort((a, b) => a.index - b.index).slice(0, sampleCount);
-    if (ordered.length < sampleCount) continue;
+    const isSingleFrame = Boolean(singleFrameIds?.has(videoId));
+    const requiredCount = isSingleFrame ? 1 : sampleCount;
+    const ordered = samples.sort((a, b) => a.index - b.index).slice(0, requiredCount);
+    if (ordered.length < requiredCount) continue;
     if (!keepPartlyUnreadable && ordered.some((sample) => sample.unreadable)) continue;
+    if (isSingleFrame && ordered[0]) ordered[0].singleFrame = true;
     result.set(videoId, ordered);
   }
   return result;
@@ -510,7 +513,7 @@ function groupSamplesByVideo(rows, sampleCount, toSample, keepPartlyUnreadable) 
 
 // Every sample has a `full` variant and, for a video with black bars, a `crop` variant holding the
 // picture inside them. A sample-score function compares one variant of each side.
-function pHashSamplesByVideo(rows, sampleCount, keepPartlyUnreadable = false) {
+function pHashSamplesByVideo(rows, sampleCount, keepPartlyUnreadable = false, singleFrameIds = null) {
   return groupSamplesByVideo(rows, sampleCount, (row) => ({
     full: {
       hash: parsePHashWords(row.phash_hex),
@@ -522,14 +525,14 @@ function pHashSamplesByVideo(rows, sampleCount, keepPartlyUnreadable = false) {
           flippedHash: parsePHashWords(row.crop_flipped_phash_hex ?? row.crop_phash_hex),
         }
       : null,
-  }), keepPartlyUnreadable);
+  }), keepPartlyUnreadable, singleFrameIds);
 }
 
-function graySamplesByVideo(rows, sampleCount, keepPartlyUnreadable = false) {
+function graySamplesByVideo(rows, sampleCount, keepPartlyUnreadable = false, singleFrameIds = null) {
   return groupSamplesByVideo(rows, sampleCount, (row) => ({
     full: { bytes: row.gray_bytes },
     crop: row.crop_gray_bytes ? { bytes: row.crop_gray_bytes } : null,
-  }), keepPartlyUnreadable);
+  }), keepPartlyUnreadable, singleFrameIds);
 }
 
 function pHashSampleScore(variantA, variantB, flipped) {
@@ -620,15 +623,18 @@ function scoreSamples(samplesA, samplesB, settings, sampleScore, options = {}) {
 }
 
 function scoreSampleVariants(samplesA, samplesB, settings, sampleScore, { firstSampleOnly = false, stopBelowThreshold = false, floor = undefined }, cropA, cropB) {
+  // Single-frame photo pairs compare 1 frame directly instead of duplicating across sampleCount.
+  const isSingleFramePair = samplesA.length === 1 && samplesB.length === 1 && Boolean(samplesA[0]?.singleFrame && samplesB[0]?.singleFrame);
+  const effectiveSampleCount = isSingleFramePair ? 1 : settings.sampleCount;
   // `floor`: the lowest score the caller still wants back, below the threshold for near misses.
   const threshold = floor ?? settings.finalSimilarityThreshold;
   // An average at the threshold allows this much shortfall in total; past it the pair cannot match,
   // which ends most comparisons of unrelated videos after the first sample.
-  const maxShortfall = stopBelowThreshold ? (100 - threshold) * settings.sampleCount : Infinity;
+  const maxShortfall = stopBelowThreshold ? (100 - threshold) * effectiveSampleCount : Infinity;
   const scores = [];
   let shortfall = 0;
   let flipped = false;
-  for (let i = 0; i < settings.sampleCount; i++) {
+  for (let i = 0; i < effectiveSampleCount; i++) {
     const sampleA = samplesA[i];
     const sampleB = samplesB[i];
     if (!sampleA || !sampleB) return null;
@@ -654,7 +660,8 @@ function scoreSampleVariants(samplesA, samplesB, settings, sampleScore, { firstS
     if (firstSampleOnly) break;
   }
 
-  if (scores.length < minimumComparedSamples(settings, firstSampleOnly)) return null;
+  const minRequired = isSingleFramePair ? 1 : minimumComparedSamples(settings, firstSampleOnly);
+  if (scores.length < minRequired) return null;
   // `flipped`: a sample matched better mirrored. `borderAdjusted` is set by scoreSamples when a
   // variant without black bars won.
   return { similarity: combineSampleScores(scores, settings), scores, compared: scores.length, flipped, borderAdjusted: false };

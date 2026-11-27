@@ -594,16 +594,23 @@ async function buildFingerprintsForVideo(video, settings, run, executionOptions)
     timestamps = samples.map((sample, index) => sample?.timestamp ?? timestamps[index]);
   }
   assertNotCancelled(run);
-  const targetSampleCount = Math.max(1, Number(settings.sampleCount) || 1);
-  const expandedFrames = grayFrames.length === 1 && targetSampleCount > 1
-    ? Array.from({ length: targetSampleCount }, () => grayFrames[0])
-    : grayFrames;
-  const expandedTimestamps = timestamps.length === 1 && targetSampleCount > 1
-    ? Array.from({ length: targetSampleCount }, () => timestamps[0] ?? 0)
-    : timestamps;
+  // Photos are static single-frame images: store and compare 1 frame directly instead of
+  // duplicating it across sampleCount (cuts photo fingerprint storage, RAM, and comparison work ~3x).
+  const isPhoto = isPhotoFile(video.path);
+  const targetSampleCount = isPhoto ? 1 : Math.max(1, Number(settings.sampleCount) || 1);
+  const finalFrames = isPhoto
+    ? grayFrames.slice(0, 1)
+    : (grayFrames.length === 1 && targetSampleCount > 1
+      ? Array.from({ length: targetSampleCount }, () => grayFrames[0])
+      : grayFrames);
+  const finalTimestamps = isPhoto
+    ? [timestamps[0] ?? 0]
+    : (timestamps.length === 1 && targetSampleCount > 1
+      ? Array.from({ length: targetSampleCount }, () => timestamps[0] ?? 0)
+      : timestamps);
   return runDuplicateActivity(
     run,
-    () => buildFingerprintsFromGrayFrames(expandedFrames, expandedTimestamps),
+    () => buildFingerprintsFromGrayFrames(finalFrames, finalTimestamps),
   );
 }
 
@@ -631,9 +638,13 @@ async function backfillFingerprints(videos, duplicateState, settings, run, sendP
     .map((row) => row.video_id));
   const rowsByVideo = groupBy(duplicateState.comparisonRows, (row) => row.video_id);
   for (const video of videos) {
-    const complete = duplicateState.completeById.get(video.id)
+    const existingRows = rowsByVideo.get(video.id) ?? [];
+    const hasCompleteRows = isPhotoFile(video.path)
+      ? existingRows.length >= 1
+      : Boolean(duplicateState.completeById.get(video.id));
+    const complete = hasCompleteRows
       && !(settings.retryFailedFingerprintExtraction && unreadableVideoIds.has(video.id))
-      && sampledAtCurrentTimes(rowsByVideo.get(video.id) ?? [], video, settings);
+      && sampledAtCurrentTimes(existingRows, video, settings);
     const failedPreviously = !settings.retryFailedFingerprintExtraction && duplicateState.failedIds.has(video.id);
     if (!complete && !failedPreviously) missing.push(video);
     else if (!complete && failedPreviously) skippedFailed++;
@@ -877,9 +888,10 @@ function createSimilarityRevalidator(settings, comparisonData = null) {
   const phash = comparisonData.mode === 'phash';
   if (!phash && comparisonData.mode !== 'visual') return null;
 
+  const singleFrameIds = comparisonData.singleFrameIds ?? null;
   const samplesByVideo = phash
-    ? pHashSamplesByVideo(comparisonData.rows, settings.sampleCount, settings.matchPartlyUnreadable)
-    : graySamplesByVideo(comparisonData.rows, settings.sampleCount, settings.matchPartlyUnreadable);
+    ? pHashSamplesByVideo(comparisonData.rows, settings.sampleCount, settings.matchPartlyUnreadable, singleFrameIds)
+    : graySamplesByVideo(comparisonData.rows, settings.sampleCount, settings.matchPartlyUnreadable, singleFrameIds);
   const sampleScore = phash ? pHashSampleScore : graySampleScore(settings);
   const scoreOptions = { firstSampleOnly: phash && settings.phashFirstSampleOnly };
   const computeSimilarity = (aId, bId, enforceThreshold) => {
@@ -912,6 +924,7 @@ function runPHashWorker(videos, phashRows, settings, run, sendProgress) {
         videos: videos.map((video) => ({
           id: video.id,
           durationSecs: video.durationSecs,
+          isPhoto: isPhotoFile(video.path),
         })),
         phashRows,
         settings,
@@ -974,6 +987,7 @@ function runVisualWorker(videos, grayRows, settings, run, sendProgress) {
         videos: videos.map((video) => ({
           id: video.id,
           durationSecs: video.durationSecs,
+          isPhoto: isPhotoFile(video.path),
         })),
         grayRows,
         settings,
@@ -1289,7 +1303,10 @@ function summariseGroupPairs(pairs, videos, settings) {
   }
   const hasExact = exactVideoIds.size > 0;
   const matchType = hasExact && fuzzyMatchType ? 'mixed' : hasExact ? 'exact' : fuzzyMatchType || settings.comparisonMode;
-  const sameContent = `same content at ${fewestComparedSamples ?? settings.sampleCount} of ${settings.sampleCount} sampled moments`;
+  const allPhotos = videos.length > 0 && videos.every((video) => isPhotoFile(video.path));
+  const sameContent = allPhotos
+    ? 'matching photo content'
+    : `same content at ${fewestComparedSamples ?? settings.sampleCount} of ${settings.sampleCount} sampled moments`;
   return {
     // The weakest matched pair, rounded down, so filtering groups by this score
     // behaves like scanning at that threshold.
@@ -1667,10 +1684,12 @@ async function findDuplicates({ videos, settings: rawSettings, cacheAccess, cach
   let comparisonData = null;
   let verification = null;
   const representativeIds = new Set(representativeVideos.map((video) => video.id));
+  const singleFrameIds = new Set(representativeVideos.filter((video) => isPhotoFile(video.path)).map((video) => video.id));
+  const singleFrameArg = singleFrameIds.size > 0 ? singleFrameIds : null;
   const comparisonRows = duplicateState.comparisonRows.filter((row) => representativeIds.has(row.video_id));
   if (settings.comparisonMode === 'phash') {
     const phashRows = comparisonRows;
-    comparisonData = { mode: 'phash', rows: phashRows };
+    comparisonData = { mode: 'phash', rows: phashRows, singleFrameIds: singleFrameArg };
     const expectedRows = representativeVideos.length * settings.sampleCount;
     duplicateLog('pHash rows loaded', {
       rows: phashRows.length,
@@ -1709,7 +1728,7 @@ async function findDuplicates({ videos, settings: rawSettings, cacheAccess, cach
     const grayRows = comparisonRows;
     // One copy of the frames for the worker, the regrouping and the session cache together.
     const packedBytes = packGrayRows(grayRows);
-    comparisonData = { mode: 'visual', rows: grayRows };
+    comparisonData = { mode: 'visual', rows: grayRows, singleFrameIds: singleFrameArg };
     duplicateLog('Gray sample rows loaded', { rows: grayRows.length, packedBytes });
     const comparison = await runVisualWorker(representativeVideos, grayRows, settings, run, sendProgress);
     let visualPairs = comparison.pairs;

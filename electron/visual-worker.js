@@ -64,12 +64,19 @@ function forEachBucketedPair(buckets, unknownDurationCandidates, settings, callb
 
 function compareVisuals() {
   const settings = normalizeDuplicateSettings(workerData.settings);
-  const sampleMap = graySamplesByVideo(workerData.grayRows ?? [], settings.sampleCount, settings.matchPartlyUnreadable);
-  const candidates = (workerData.videos ?? [])
+  const videos = workerData.videos ?? [];
+  const photoIds = new Set(videos.filter((video) => video.isPhoto).map((video) => video.id));
+  const sampleMap = graySamplesByVideo(
+    workerData.grayRows ?? [],
+    settings.sampleCount,
+    settings.matchPartlyUnreadable,
+    photoIds.size > 0 ? photoIds : null,
+  );
+  const candidates = videos
     .filter((video) => sampleMap.has(video.id))
     .map((video, index) => {
       const samples = sampleMap.get(video.id);
-      return { ...video, index, samples, static: movementClass(samples, settings) === 'static', partial: samples.some((sample) => sample.unreadable) };
+      return { ...video, index, samples, static: !video.isPhoto && movementClass(samples, settings) === 'static', partial: samples.some((sample) => sample.unreadable) };
     });
 
   const buckets = new Map();
@@ -119,14 +126,15 @@ function compareVisuals() {
       if (nearMisses.length >= PENDING_LIST_LIMIT * 2) nearMisses = keepBestNearMisses(nearMisses);
       return;
     }
+    const isPhotoPair = Boolean(a.isPhoto && b.isPhoto);
     pairs.push({
       aId: a.id,
       bId: b.id,
       pHashSimilarity: null,
       bestSampleIndex: result.scores.indexOf(Math.max(...result.scores)),
-      static: a.static && b.static,
+      static: !isPhotoPair && a.static && b.static,
       comparedSamples: result.compared,
-      confidence: matchConfidence(result.compared, a.static && b.static),
+      confidence: isPhotoPair ? 'normal' : matchConfidence(result.compared, a.static && b.static),
       borderAdjusted: result.borderAdjusted,
       flipped: result.flipped,
       partialFingerprint: a.partial || b.partial,
