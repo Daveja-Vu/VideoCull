@@ -10,6 +10,7 @@ import EmptyState from './components/EmptyState';
 import SettingsModal, { type SettingsTab } from './components/SettingsModal';
 import DuplicateGroupsView from './components/DuplicateGroupsView';
 import PartialClipsView, { mergeClipsByDuplicateGroup } from './components/PartialClipsView';
+import ShootGroupsView from './components/ShootGroupsView';
 import ShortcutsHelp from './components/ShortcutsHelp';
 import ShortVideosDialog from './components/ShortVideosDialog';
 import DocumentationModal from './components/DocumentationModal';
@@ -120,6 +121,7 @@ export default function App() {
   const globalMuteKeybind = useStore((s) => s.settings.keyGlobalMute);
   const duplicateGroupsMode = useStore((s) => s.duplicateGroupsMode);
   const partialClipsMode = useStore((s) => s.partialClipsMode);
+  const shootGroupsMode = useStore((s) => s.shootGroupsMode);
   const isFindingDuplicates = useStore((s) => s.isFindingDuplicates);
   const isGenerating = useStore((s) => s.isGenerating);
   const genProgress = useStore((s) => s.genProgress);
@@ -1368,6 +1370,123 @@ export default function App() {
     useStore.getState().setReviewMode(true);
   }, [setFolderFilter]);
 
+  useEffect(() => {
+    const api = window.electronAPI;
+    if (!api?.onShootGroupingProgress) return;
+    const unsub = api.onShootGroupingProgress((progress) => {
+      useStore.getState().setShootGroupingProgress(progress);
+    });
+    void api.getShootModelStatus?.().then((status) => {
+      if (status) useStore.getState().setShootModelAvailable(status.available);
+    }).catch(() => {});
+    return () => { unsub(); };
+  }, []);
+
+  const handleGroupPhotoShoots = useCallback(async (options?: { useAiModel?: boolean }) => {
+    const api = window.electronAPI;
+    if (!api?.groupPhotoShoots) return;
+    const state = useStore.getState();
+    const candidates = (state.filteredVideos.length > 0 ? state.filteredVideos : state.videos)
+      .filter((v) => isPhotoPath(v.path));
+    if (candidates.length < 2) {
+      pushToast({
+        title: 'Not enough photos to group',
+        detail: 'At least 2 photos in the current view are needed to group into shoots.',
+        kind: 'info',
+      });
+      return;
+    }
+
+    state.setShootGroupsMode(true);
+    state.setIsGroupingShoots(true);
+    state.setShootGroupingProgress({ phase: 'embedding', current: 0, total: candidates.length, message: 'Starting shoot analysis...' });
+    try {
+      const result = await api.groupPhotoShoots(candidates, {
+        tightness: state.shootGroupingTightness,
+        useAiModel: options?.useAiModel,
+      });
+      if (result.status === 'ok') {
+        useStore.getState().applyShootGroupingResult(result, { openView: true });
+      } else if (result.status === 'error') {
+        pushToast({
+          title: 'Shoot grouping failed',
+          detail: result.error || 'Could not group photos into shoots.',
+          kind: 'error',
+        });
+      }
+    } catch (err) {
+      pushToast({
+        title: 'Shoot grouping failed',
+        detail: err instanceof Error ? err.message : 'Could not group photos into shoots.',
+        kind: 'error',
+      });
+    } finally {
+      useStore.getState().setIsGroupingShoots(false);
+      useStore.getState().setShootGroupingProgress(null);
+    }
+  }, [pushToast]);
+
+  const handleDownloadAndRunShootAi = useCallback(async () => {
+    const api = window.electronAPI;
+    if (!api?.downloadShootModel) return;
+    const state = useStore.getState();
+    state.setIsGroupingShoots(true);
+    state.setShootGroupingProgress({
+      phase: 'downloading',
+      current: 0,
+      total: 100,
+      percent: 0,
+      message: 'Downloading DINOv2 vision model (~22 MB)...',
+    });
+    try {
+      const res = await api.downloadShootModel();
+      if (res.status === 'ok' && res.model?.available) {
+        useStore.getState().setShootModelAvailable(true);
+        pushToast({
+          title: 'AI Vision model ready',
+          detail: 'Re-grouping photos with offline DINOv2 vision embeddings...',
+          kind: 'success',
+        });
+        await handleGroupPhotoShoots({ useAiModel: true });
+      } else if (res.status === 'error') {
+        pushToast({
+          title: 'Model download failed',
+          detail: res.error || 'Could not download the DINOv2 vision model.',
+          kind: 'error',
+        });
+      }
+    } catch (err) {
+      pushToast({
+        title: 'Model download failed',
+        detail: err instanceof Error ? err.message : 'Could not download the DINOv2 vision model.',
+        kind: 'error',
+      });
+    } finally {
+      useStore.getState().setIsGroupingShoots(false);
+      useStore.getState().setShootGroupingProgress(null);
+    }
+  }, [handleGroupPhotoShoots, pushToast]);
+
+  const handleReclusterPhotoShoots = useCallback(async (tightness: number) => {
+    useStore.getState().setShootGroupingTightness(tightness);
+    const api = window.electronAPI;
+    if (!api?.reclusterPhotoShoots) return;
+    try {
+      const res = await api.reclusterPhotoShoots(tightness);
+      if (res.status === 'ok') {
+        useStore.getState().applyShootGroupingResult(res, { openView: false });
+      }
+    } catch {
+      // ignore transient recluster error
+    }
+  }, []);
+
+  const handleCancelShootGrouping = useCallback(async () => {
+    await window.electronAPI?.cancelShootGrouping?.();
+    useStore.getState().setIsGroupingShoots(false);
+    useStore.getState().setShootGroupingProgress(null);
+  }, []);
+
   const handleCloseSession = useCallback(() => {
     scanIdRef.current += 1;
     duplicateRunIdRef.current += 1;
@@ -1474,6 +1593,7 @@ export default function App() {
             onSwitchDuplicateMethod={handleSwitchDuplicateMethod}
             onCheckNearMisses={() => void handleFindDuplicates({ checkAllNearMisses: true })}
             onFindPartialClips={() => void handleFindPartialClips()}
+            onGroupPhotoShoots={() => void handleGroupPhotoShoots()}
             onOpenDuplicateSettings={() => openSettings('duplicates')}
             onMarkShortVideos={() => setShowShortVideos(true)}
             onRequestPermanentDelete={requestPermanentDelete}
@@ -1512,7 +1632,26 @@ export default function App() {
               </div>
             </Profiler>
           )}
-          {directory && videoCount > 0 && !duplicateGroupsMode && (
+          {directory && videoCount > 0 && shootGroupsMode && !duplicateGroupsMode && (
+            <div
+              style={{
+                display: 'flex',
+                flex: 1,
+                minHeight: 0,
+                visibility: reviewMode ? 'hidden' : 'visible',
+                pointerEvents: reviewMode ? 'none' : 'auto',
+              }}
+              aria-hidden={reviewMode}
+            >
+              <ShootGroupsView
+                onRunShootGrouping={(opts) => void handleGroupPhotoShoots(opts)}
+                onDownloadAndRunAi={() => void handleDownloadAndRunShootAi()}
+                onRecluster={(val) => void handleReclusterPhotoShoots(val)}
+                onCancelShootGrouping={() => void handleCancelShootGrouping()}
+              />
+            </div>
+          )}
+          {directory && videoCount > 0 && !duplicateGroupsMode && !shootGroupsMode && (
             <div
               style={{
                 display: 'flex',

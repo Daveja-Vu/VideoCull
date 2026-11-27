@@ -3,6 +3,7 @@ import { describeDuplicateRun, restoreStoredResults, toStoredResults } from './d
 import { create } from 'zustand';
 import type {
   AppSettings, DuplicateComparisonMode, DuplicateGroup,
+  ShootGroup, ShootGroupingProgress, ShootGroupingResult,
   Video, VideoReviewChanges, VideoReviewUpdate, VideoStatus, VideoStats, SidebarAggregates, VideoStore, ThumbReadyEvent,
   ScanProgress, ThumbProgress, UndoEntry,
   StatusFilter, MediaTypeFilter, MediaMode, SortField, PhotoSortField, SortOrder, FolderSortField, FolderFilter, RatingFilter, FolderHotkeySlot,
@@ -1323,6 +1324,14 @@ const useStore = create<VideoStore>((set, get) => ({
   duplicatePosition: null,
   duplicateGroupJump: null,
   lastDuplicateMethod: null,
+  shootGroupsMode: false,
+  shootGroups: [],
+  shootUngroupedIds: [],
+  shootGroupingTightness: 0.5,
+  shootGroupingUsedAiModel: false,
+  shootModelAvailable: false,
+  isGroupingShoots: false,
+  shootGroupingProgress: null,
   gridSelectionIds: new Set(),
   gridSelectionAnchorId: null,
   // ── Card sizing ──
@@ -1409,6 +1418,10 @@ const useStore = create<VideoStore>((set, get) => ({
       partialClips: null,
       partialClipsMode: false,
       duplicateProgress: null,
+      shootGroupsMode: false,
+      shootGroups: [],
+      shootUngroupedIds: [],
+      shootGroupingProgress: null,
       duplicateFilter: false,
       duplicatePathFilter: '',
       duplicateMinSimilarity: 0,
@@ -1452,6 +1465,10 @@ const useStore = create<VideoStore>((set, get) => ({
       partialClips: null,
       partialClipsMode: false,
       duplicateProgress: null,
+      shootGroupsMode: false,
+      shootGroups: [],
+      shootUngroupedIds: [],
+      shootGroupingProgress: null,
       duplicateFilter: false,
       duplicatePathFilter: '',
       duplicateMinSimilarity: 0,
@@ -1906,7 +1923,11 @@ const useStore = create<VideoStore>((set, get) => ({
   setReviewAutoPlay: (reviewAutoPlay: boolean) => set({ reviewAutoPlay }),
   setActiveReviewVideoPath: (activeReviewVideoPath: string | null) => set({ activeReviewVideoPath }),
   // Leaving for the grid also leaves the partial clips list, so Duplicate Groups opens the groups again.
-  setDuplicateGroupsMode: (duplicateGroupsMode: boolean) => set(duplicateGroupsMode ? { duplicateGroupsMode } : { duplicateGroupsMode, partialClipsMode: false }),
+  setDuplicateGroupsMode: (duplicateGroupsMode: boolean) => set(
+    duplicateGroupsMode
+      ? { duplicateGroupsMode, shootGroupsMode: false }
+      : { duplicateGroupsMode, partialClipsMode: false },
+  ),
   setDuplicateGroups: (duplicateGroups) => {
     const stateBefore = get();
     const groupsWithKeepers = applyKeeperOrderToGroups(duplicateGroups, stateBefore.videos, stateBefore.settings.duplicates.keeperOrder, stateBefore.settings.duplicates.codecOrder);
@@ -2411,6 +2432,266 @@ const useStore = create<VideoStore>((set, get) => ({
         : movedFiles.length === 1
           ? movedFiles[0]!.videoSnapshot.filename
           : `${movedFiles.length} files moved`,
+      kind: failed.length > 0 ? 'warning' : 'success',
+      actionLabel: 'Undo',
+      action: () => get().undo(),
+    });
+    return true;
+  },
+
+  setShootGroupsMode: (shootGroupsMode: boolean) => set(
+    shootGroupsMode
+      ? { shootGroupsMode, duplicateGroupsMode: false, partialClipsMode: false }
+      : { shootGroupsMode },
+  ),
+  setIsGroupingShoots: (isGroupingShoots: boolean) => set({ isGroupingShoots }),
+  setShootGroupingProgress: (shootGroupingProgress: ShootGroupingProgress | null) => set({ shootGroupingProgress }),
+  setShootModelAvailable: (shootModelAvailable: boolean) => set({ shootModelAvailable }),
+  setShootGroupingTightness: (shootGroupingTightness: number) => set({
+    shootGroupingTightness: Math.max(0, Math.min(1, shootGroupingTightness)),
+  }),
+  applyShootGroupingResult: (result: Pick<ShootGroupingResult, 'groups' | 'ungroupedIds' | 'usedAiModel' | 'modelAvailable'>, options?: { openView?: boolean }) => {
+    const groups = Array.isArray(result.groups) ? result.groups : [];
+    const ungroupedIds = Array.isArray(result.ungroupedIds) ? result.ungroupedIds : [];
+    const openView = options?.openView ?? true;
+    set((state) => ({
+      shootGroups: groups,
+      shootUngroupedIds: ungroupedIds,
+      shootGroupingUsedAiModel: Boolean(result.usedAiModel),
+      shootModelAvailable: result.modelAvailable ?? state.shootModelAvailable,
+      ...(openView ? { shootGroupsMode: true, duplicateGroupsMode: false, partialClipsMode: false } : {}),
+    }));
+  },
+  renameShootGroup: (groupId: string, name: string) => {
+    const cleaned = name.trim();
+    if (!cleaned) return;
+    const safeFolder = cleaned.replace(/[<>:"/\\|?*\x00-\x1F]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 80) || 'Shoot';
+    set((state) => ({
+      shootGroups: state.shootGroups.map((group) => (
+        group.id === groupId ? { ...group, name: cleaned, suggestedFolderName: safeFolder } : group
+      )),
+    }));
+  },
+  mergeShootGroups: (sourceGroupId: string, targetGroupId: string) => {
+    if (sourceGroupId === targetGroupId) return;
+    set((state) => {
+      const source = state.shootGroups.find((g) => g.id === sourceGroupId);
+      const target = state.shootGroups.find((g) => g.id === targetGroupId);
+      if (!source || !target) return state;
+      const mergedIds = uniqueVideoIds([...target.photoIds, ...source.photoIds]);
+      const dateRange = target.dateRange && source.dateRange
+        ? {
+          start: Math.min(target.dateRange.start, source.dateRange.start),
+          end: Math.max(target.dateRange.end, source.dateRange.end),
+        }
+        : (target.dateRange ?? source.dateRange);
+      const avgSimilarity = Math.round(
+        (target.avgSimilarity * target.photoIds.length + source.avgSimilarity * source.photoIds.length)
+        / Math.max(1, target.photoIds.length + source.photoIds.length),
+      );
+      return {
+        shootGroups: state.shootGroups
+          .filter((g) => g.id !== sourceGroupId)
+          .map((g) => (g.id === targetGroupId ? { ...g, photoIds: mergedIds, dateRange, avgSimilarity } : g)),
+      };
+    });
+  },
+  removePhotoFromShootGroup: (groupId: string, photoId: string) => {
+    set((state) => {
+      const nextGroups: ShootGroup[] = [];
+      const dissolvedLeftovers: string[] = [];
+      let removed = false;
+      for (const group of state.shootGroups) {
+        if (group.id !== groupId) {
+          nextGroups.push(group);
+          continue;
+        }
+        const remaining = group.photoIds.filter((id) => id !== photoId);
+        if (remaining.length !== group.photoIds.length) removed = true;
+        if (remaining.length >= 2) {
+          nextGroups.push({ ...group, photoIds: remaining });
+        } else {
+          dissolvedLeftovers.push(...remaining);
+        }
+      }
+      if (!removed) return state;
+      return {
+        shootGroups: nextGroups,
+        shootUngroupedIds: uniqueVideoIds([...state.shootUngroupedIds, photoId, ...dissolvedLeftovers]),
+      };
+    });
+  },
+  movePhotoToShootGroup: (photoId: string, targetGroupId: string) => {
+    set((state) => {
+      const targetExists = state.shootGroups.some((g) => g.id === targetGroupId);
+      if (!targetExists) return state;
+      const dissolvedLeftovers: string[] = [];
+      const nextGroups: ShootGroup[] = [];
+      for (const group of state.shootGroups) {
+        if (group.id === targetGroupId) {
+          const nextIds = group.photoIds.includes(photoId) ? group.photoIds : [...group.photoIds, photoId];
+          nextGroups.push({ ...group, photoIds: nextIds });
+        } else {
+          const remaining = group.photoIds.filter((id) => id !== photoId);
+          if (remaining.length >= 2) {
+            nextGroups.push({ ...group, photoIds: remaining });
+          } else {
+            dissolvedLeftovers.push(...remaining);
+          }
+        }
+      }
+      const nextUngrouped = uniqueVideoIds([
+        ...state.shootUngroupedIds.filter((id) => id !== photoId),
+        ...dissolvedLeftovers,
+      ]);
+      return {
+        shootGroups: nextGroups,
+        shootUngroupedIds: nextUngrouped,
+      };
+    });
+  },
+  reviewShootGroup: (groupId: string, startPhotoId?: string) => {
+    const state = get();
+    const existingIds = new Set(state.videos.map((v) => v.id));
+    const scopeIds = groupId === '__ungrouped__'
+      ? state.shootUngroupedIds.filter((id) => existingIds.has(id))
+      : (state.shootGroups.find((g) => g.id === groupId)?.photoIds ?? []).filter((id) => existingIds.has(id));
+    if (scopeIds.length === 0) return;
+    const startIdx = startPhotoId ? Math.max(0, scopeIds.indexOf(startPhotoId)) : 0;
+    const firstVideo = state.videos.find((v) => v.id === scopeIds[startIdx]);
+    set({
+      reviewScopeIds: scopeIds,
+      reviewIndex: startIdx,
+      reviewMode: true,
+      activeReviewVideoPath: firstVideo?.path ?? null,
+    });
+  },
+  moveShootGroupToSubdirectory: async (groupId: string, subfolderName: string) => {
+    const stateBefore = get();
+    const group = stateBefore.shootGroups.find((g) => g.id === groupId);
+    const cleanedSubfolder = subfolderName.replace(/[<>:"/\\|?*\x00-\x1F]/g, '_').replace(/\s+/g, ' ').trim();
+    if (!group || !cleanedSubfolder || !window.electronAPI?.moveVideosToFolder) return false;
+
+    const idSet = new Set(group.photoIds);
+    const targetVideos = stateBefore.videos.filter((v) => idSet.has(v.id));
+    if (targetVideos.length === 0) return false;
+
+    // Place the new subdirectory inside the first photo's parent folder (or session root)
+    const samplePath = targetVideos[0]!.path;
+    const lastSep = Math.max(samplePath.lastIndexOf('/'), samplePath.lastIndexOf('\\'));
+    const sep = samplePath.includes('\\') && !samplePath.includes('/') ? '\\' : '/';
+    const parentDir = lastSep > 0 ? samplePath.slice(0, lastSep) : (stateBefore.directory || '');
+    if (!parentDir) return false;
+    const targetFolder = `${parentDir.replace(/[/\\]+$/, '')}${sep}${cleanedSubfolder}`;
+
+    let results: Awaited<ReturnType<NonNullable<typeof window.electronAPI>['moveVideosToFolder']>>;
+    try {
+      results = await window.electronAPI.moveVideosToFolder(
+        targetVideos.map((v) => v.path),
+        targetFolder,
+      );
+    } catch (err) {
+      get().pushToast({
+        title: `Could not move "${group.name}"`,
+        detail: err instanceof Error ? err.message : 'File move failed.',
+        kind: 'error',
+      });
+      return false;
+    }
+
+    const succeededByPath = new Map(
+      results
+        .filter((r) => r.success && r.newPath)
+        .map((r) => [r.path, r]),
+    );
+    const failed = results.filter((r) => !r.success);
+
+    if (succeededByPath.size === 0) {
+      get().pushToast({
+        title: `Could not move "${group.name}"`,
+        detail: failed[0]?.error || 'File move failed.',
+        kind: 'error',
+      });
+      return false;
+    }
+
+    const currentState = get();
+    const movedFiles: NonNullable<UndoEntry['movedFiles']> = [];
+    const previousStatuses: Record<string, VideoStatus> = {};
+    const movedOldIds = new Set<string>();
+    const oldToNewId = new Map<string, string>();
+
+    const isDestInLoadedSession = (destFilePath: string): boolean => {
+      const destDir = destFilePath.slice(0, Math.max(destFilePath.lastIndexOf('/'), destFilePath.lastIndexOf('\\')));
+      return currentState.directories.some((root) => (
+        currentState.includeSubfolders
+          ? isPathInsideRoot(destFilePath, root)
+          : normalizeFolder(destDir) === normalizeFolder(root)
+      ));
+    };
+
+    const nextVideos: Video[] = [];
+    for (const video of currentState.videos) {
+      const moveResult = succeededByPath.get(video.path);
+      if (!moveResult || !moveResult.newPath) {
+        nextVideos.push(video);
+        continue;
+      }
+      movedOldIds.add(video.id);
+      previousStatuses[video.id] = video.status;
+      movedFiles.push({
+        videoSnapshot: video,
+        fromPath: video.path,
+        toPath: moveResult.newPath,
+        newId: moveResult.newId ?? null,
+      });
+      if (isDestInLoadedSession(moveResult.newPath)) {
+        const nextId = moveResult.newId || video.id;
+        oldToNewId.set(video.id, nextId);
+        nextVideos.push({
+          ...video,
+          id: nextId,
+          path: moveResult.newPath,
+        });
+      }
+    }
+
+    const undoEntry: UndoEntry = {
+      label: `Move shoot to ${cleanedSubfolder} · ${movedFiles.length} photos`,
+      changes: [],
+      previousStatus: movedFiles[0]!.videoSnapshot.status,
+      previousIndex: currentState.reviewIndex,
+      previousStatuses,
+      movedFiles,
+    };
+
+    // Remove the moved group if all its photos moved, otherwise keep only unmoved photos
+    const nextShootGroups = currentState.shootGroups
+      .map((g) => {
+        if (g.id !== groupId) return g;
+        const remaining = g.photoIds.filter((id) => !movedOldIds.has(id));
+        return remaining.length > 0 ? { ...g, photoIds: remaining } : null;
+      })
+      .filter((g): g is ShootGroup => g !== null);
+
+    const stateAfter = { ...currentState, videos: nextVideos };
+    const filteredVideos = computeFiltered(stateAfter);
+
+    set({
+      videos: nextVideos,
+      filteredVideos,
+      stats: computeStats(nextVideos),
+      sidebarAggregates: computeSidebarAggregates(nextVideos),
+      undoStack: [...currentState.undoStack, undoEntry],
+      redoStack: [],
+      shootGroups: nextShootGroups,
+    });
+
+    get().pushToast({
+      title: `Moved ${movedFiles.length} photos to "${cleanedSubfolder}"`,
+      detail: failed.length > 0
+        ? `${failed.length} photo${failed.length === 1 ? '' : 's'} could not be moved (${failed[0]?.error}).`
+        : targetFolder,
       kind: failed.length > 0 ? 'warning' : 'success',
       actionLabel: 'Undo',
       action: () => get().undo(),

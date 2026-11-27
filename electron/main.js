@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net, Menu, nativeTheme, clipboard, powerSaveBlocker, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net, Menu, nativeTheme, nativeImage, clipboard, powerSaveBlocker, screen } = require('electron');
 const path = require('path');
 const fs = require('fs/promises');
 const { randomUUID } = require('crypto');
@@ -33,7 +33,9 @@ const perfMetrics = require('./perf-metrics');
 const log = require('./logger');
 const { getCacheLocationInfo } = require('./cache-location-info');
 const { openLegalFile, sourceCodeUrlForVersion } = require('./legal-files');
-const { checkMediaTools } = require('./media-tools');
+const { checkMediaTools, ffmpegPath } = require('./media-tools');
+const { getModelStatus: getShootModelStatus, downloadModel: downloadShootModel } = require('./shoot-model');
+const { createShootGroupingController, ShootGroupingCancelledError } = require('./shoot-grouping');
 const product = require('../product.json');
 const { getDistributionChannel, shouldEnableUpdates } = require('./distribution');
 const {
@@ -2791,6 +2793,106 @@ ipcMain.handle('cancel-duplicate-detection', async () => {
   activeDuplicateRun = null;
   sendToRenderer('duplicate-progress', { stage: 'Cancelled', current: 0, total: 0 });
   return true;
+});
+
+let shootGroupingController = null;
+let activeShootModelDownloadAbort = null;
+
+function getShootGroupingController() {
+  shootGroupingController ??= createShootGroupingController({
+    userDataDir: app.getPath('userData'),
+    getNativeImage: () => nativeImage,
+    getFfmpegPath: () => ffmpegPath,
+  });
+  return shootGroupingController;
+}
+
+ipcMain.handle('get-shoot-model-status', async () => {
+  return getShootModelStatus(app.getPath('userData'));
+});
+
+ipcMain.handle('download-shoot-model', () => powerManager.trackWork(async () => {
+  if (activeShootModelDownloadAbort) {
+    activeShootModelDownloadAbort.abort();
+    activeShootModelDownloadAbort = null;
+  }
+  const abortController = new AbortController();
+  activeShootModelDownloadAbort = abortController;
+  try {
+    sendToRenderer('shoot-grouping-progress', {
+      phase: 'downloading',
+      current: 0,
+      total: 100,
+      percent: 0,
+      message: 'Downloading DINOv2 vision model (~22 MB)...',
+    });
+    const status = await downloadShootModel(app.getPath('userData'), {
+      signal: abortController.signal,
+      onProgress: ({ downloadedBytes, totalBytes, percent }) => {
+        sendToRenderer('shoot-grouping-progress', {
+          phase: 'downloading',
+          current: downloadedBytes,
+          total: totalBytes,
+          percent,
+          message: `Downloading DINOv2 vision model (${percent}%)...`,
+        });
+      },
+    });
+    if (activeShootModelDownloadAbort === abortController) activeShootModelDownloadAbort = null;
+    return { status: 'ok', model: status };
+  } catch (err) {
+    if (activeShootModelDownloadAbort === abortController) activeShootModelDownloadAbort = null;
+    const cancelled = abortController.signal.aborted || err?.message === 'Download cancelled';
+    if (cancelled) return { status: 'cancelled' };
+    log.warn('[download-shoot-model] Failed:', err);
+    return { status: 'error', error: err?.message || String(err) };
+  }
+}));
+
+ipcMain.handle('group-photo-shoots', (_event, photos, options = {}) => powerManager.trackWork(async () => {
+  if (!Array.isArray(photos) || currentScanDirs.size === 0) {
+    return { status: 'error', error: 'No loaded photos to group.' };
+  }
+  const safePhotos = (await comparableVideos(photos)).filter((item) => isPhotoFile(item.path));
+  if (safePhotos.length < 2) {
+    return {
+      status: 'ok',
+      groups: [],
+      ungroupedIds: safePhotos.map((p) => p.id),
+      usedAiModel: false,
+      modelAvailable: (await getShootModelStatus(app.getPath('userData'))).available,
+      threshold: 0,
+      stats: { totalPhotos: safePhotos.length, cachedCount: 0, computedCount: 0, durationMs: 0 },
+    };
+  }
+  try {
+    return await getShootGroupingController().groupPhotoShoots(safePhotos, options, {
+      onProgress: (payload) => sendToRenderer('shoot-grouping-progress', payload),
+    });
+  } catch (err) {
+    if (err instanceof ShootGroupingCancelledError) {
+      return { status: 'cancelled' };
+    }
+    log.warn('[group-photo-shoots] Failed:', err);
+    return { status: 'error', error: err?.message || String(err) };
+  }
+}));
+
+ipcMain.handle('recluster-photo-shoots', async (_event, tightness) => {
+  return getShootGroupingController().reclusterPhotoShoots(tightness);
+});
+
+ipcMain.handle('cancel-shoot-grouping', async () => {
+  let cancelled = false;
+  if (activeShootModelDownloadAbort) {
+    activeShootModelDownloadAbort.abort();
+    activeShootModelDownloadAbort = null;
+    cancelled = true;
+  }
+  if (shootGroupingController?.cancelActive()) {
+    cancelled = true;
+  }
+  return cancelled;
 });
 
 ipcMain.handle('get-performance-stats', async () => {

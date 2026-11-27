@@ -62,6 +62,14 @@ const electronAPI = {
   cancelDuplicateDetection: () => ipcRenderer.invoke('cancel-duplicate-detection'),
   onDuplicateProgress: (callback) => subscribe('duplicate-progress', callback),
 
+  // Photo shoot grouping
+  getShootModelStatus: () => ipcRenderer.invoke('get-shoot-model-status'),
+  downloadShootModel: () => ipcRenderer.invoke('download-shoot-model'),
+  groupPhotoShoots: (photos, options) => ipcRenderer.invoke('group-photo-shoots', photos, options),
+  reclusterPhotoShoots: (tightness) => ipcRenderer.invoke('recluster-photo-shoots', tightness),
+  cancelShootGrouping: () => ipcRenderer.invoke('cancel-shoot-grouping'),
+  onShootGroupingProgress: (callback) => subscribe('shoot-grouping-progress', callback),
+
   // Cache & Config
   saveCache: (dirPath, videos) => ipcRenderer.invoke('save-cache', dirPath, videos),
   saveCacheAtomic: (dirPath, videos) => ipcRenderer.invoke('save-cache-atomic', dirPath, videos),
