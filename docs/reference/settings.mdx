@@ -45,6 +45,7 @@ These settings cover how the app looks, how it starts, and report export.
 | --- | --- | --- |
 | Theme | Switches the app chrome between Dark and Light mode while keeping video and thumbnail wells neutral. | Use Dark in dim environments and Light when the surrounding room or display is bright. |
 | Reopen the last session at startup | Opens the folders that were loaded when VideoCull closed. A session ended with **Close Session** is not reopened. | Turn it on when you usually continue where you left off. |
+| Remember window size and position | Restores the window's last size, position, and maximized state when VideoCull launches. | Leave it on to keep your preferred window layout, or turn it off to always open at the default size. |
 | Export report | Exports an HTML report for all loaded videos or the current filtered set, grouped by folder and review status. | Use it at the end of a pass or before a destructive cleanup. Export never changes statuses or files. |
 
 <Tabs>
@@ -219,6 +220,14 @@ Keyboard shortcuts are for review-mode and preview behavior, not for system-leve
 - **Reset defaults** restores the built-in review bindings.
 
 System shortcuts like `Ctrl+O`, `F5`, `Ctrl+Backspace`, and `Shift+Esc` are fixed and are not rebound here. If two configurable keybinds conflict, fix the conflict before saving.
+
+### Folder Hotkeys (1–9, 0)
+
+Assign any number key (`1`–`9`, `0`) to a destination folder and an optional short tag label (such as `Portraits` or `Selects`).
+
+- In **Review mode**, pressing a mapped number key (or clicking its pill at the bottom) immediately moves the current file into that folder and advances to the next item.
+- In **Grid mode**, pressing a mapped number key while items are selected batch-moves all selected files into that folder.
+- **Undo** (`Z` or `Ctrl+Z`) moves files back to their original folder and restores them in the session.
 
 ## Updates
 

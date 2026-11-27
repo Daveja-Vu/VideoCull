@@ -69,6 +69,8 @@ The in-app [Keyboard shortcuts](/reference/keyboard-shortcuts) page renders your
 
 ![VideoCull playing Big Buck Bunny footage with timeline controls, metadata, bookmarks, ratings, and Keep, Delete, and Skip actions](/screenshots/review-playback-dark.webp)
 
+For videos, clicking any individual frame in the thumbnail grid immediately starts playback from that frame's timestamp (for formats supported by the built-in player; unsupported formats open in your external player). For photos, Review mode displays the full-resolution image directly (falling back to the generated thumbnail for formats like HEIC or TIFF that Chromium does not decode natively).
+
 While the video is not playing, `Left` and `Right` navigate to the previous or next item. While it is playing, the same keys, and the player's `J` and `L`, seek backward or forward by the skip length. It is 5 seconds by default; choose 2, 5, 10, 15 or 30 seconds under **Settings > Grid & review > Skip length**.
 
 Use `[` and `]` to move through playback speeds from `0.5x` to `2x`. The selected speed carries into the next playback session. Use the player timeline for direct scrubbing and fullscreen control.
@@ -76,6 +78,14 @@ Use `[` and `]` to move through playback speeds from `0.5x` to `2x`. The selecte
 Playback controls auto-hide by default. Enable **Keep playback controls visible in Review** under **Settings > Grid & review** to keep the timeline and player controls on screen.
 
 Global mute applies to in-app playback and can be toggled with `M`. External playback uses the external player's settings.
+
+## Move files with folder hotkeys
+
+When you assign destination folders under **Settings > Keyboard shortcuts > Folder Hotkeys (1–9, 0)**, Review mode shows a row of labeled folder pills at the bottom of the screen.
+
+- Press a configured number key (`1`–`9` or `0`), or click its pill, to move the current photo or video immediately into that folder and advance to the next item in the queue.
+- Folder hotkeys work across drives and volumes, and take priority over the video player's `0`–`9` percent-seek shortcuts for any slot you have assigned.
+- Press `Z` (or click **Undo** on the confirmation toast) to move the file back to its original folder and restore its position in Review mode.
 
 ## Add metadata and bookmarks
 

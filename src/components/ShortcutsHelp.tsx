@@ -4,6 +4,7 @@ import useStore from '../store';
 import { ALL_SHORTCUTS, FIXED_SHORTCUTS, describeShortcut, formatKeybind, type ShortcutGroup } from '../keybinds';
 import type { Keybind } from '../keybinds';
 import { DEFAULT_KEYBINDS } from '../keybind-defaults';
+import { FOLDER_HOTKEY_SLOTS } from '../types';
 import './Dialog.css';
 
 interface Props {
@@ -15,6 +16,12 @@ const GROUPS: ShortcutGroup[] = ['Review mode', 'Global'];
 
 export default function ShortcutsHelp({ onClose, onOpenShortcutSettings }: Props) {
   const settings = useStore((s) => s.settings);
+  const configuredFolderHotkeys = FOLDER_HOTKEY_SLOTS.flatMap((slot) => {
+    const entry = settings.folderHotkeys?.[slot];
+    if (!entry?.folderPath) return [];
+    const fallbackName = entry.folderPath.split(/[/\\]/).filter(Boolean).slice(-1)[0] || entry.folderPath;
+    return [{ slot, label: entry.label?.trim() || fallbackName, folderPath: entry.folderPath }];
+  });
 
   return (
     <div className="dialog-overlay shortcuts-overlay" onClick={onClose}>
@@ -69,6 +76,21 @@ export default function ShortcutsHelp({ onClose, onOpenShortcutSettings }: Props
               </Fragment>
             );
           })}
+          {configuredFolderHotkeys.length > 0 && (
+            <div className="shortcuts-box">
+              <h3 className="shortcuts-box-title">Folder hotkeys</h3>
+              <div className="shortcuts-rows">
+                {configuredFolderHotkeys.map(({ slot, label, folderPath }) => (
+                  <div key={slot} className="shortcuts-row" title={folderPath}>
+                    <span className="shortcuts-desc">Move to {label}</span>
+                    <span className="shortcuts-keys">
+                      <kbd>{slot}</kbd>
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="shortcuts-footer">

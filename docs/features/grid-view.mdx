@@ -18,7 +18,9 @@ Grid view is the main workspace for large-library triage. Each card combines sam
 
 Search matches both the filename and full path. Press `Ctrl+F` to focus the search field, then press `Esc` to clear the query and return focus to the grid.
 
-All active filters combine. For example, **Pending**, **Favorites**, **2+ stars**, and a duration range shows only videos satisfying every condition. The counter at the top of Filters shows the visible count against the full loaded count. Use **Clear all** to remove every grid filter at once. The sidebar remembers which sections you collapsed, shows how much of the library is reviewed above the status tiles, and keeps **Delete** and **Review** pinned to the bottom with a summary of the marked videos.
+Use the **Media mode** selector (`Videos only`, `Photos only`, or `Both`) in the sidebar to control which media types are scanned and shown. When a folder contains both photos and videos, the grid toolbar and sidebar show separate counts (for example, `42 Photos, 18 Videos`).
+
+All active filters combine. For example, **Pending**, **Favorites**, **2+ stars**, and a duration range shows only videos satisfying every condition. The counter at the top of Filters shows the visible count against the full loaded count. Use **Clear all** to remove every grid filter at once. The sidebar remembers which sections you collapsed, shows how much of the library is reviewed above the status tiles, and keeps **Delete** and **Review** pinned to the bottom with a summary of the marked items.
 
 | Filter | Behavior |
 | --- | --- |
@@ -35,15 +37,15 @@ Filtering changes the current grid, Review button scope, filtered report scope, 
 
 ## Sort and group
 
-Sort videos by name, size, duration, date, rating, resolution, or FPS, in either direction. Name sorting is numeric-aware, so names such as `clip2` and `clip10` stay in a natural order.
+Sort videos by name, size, duration, date, rating, resolution, or FPS, in either direction. When photos are included, a separate **Photos** sort control lets you sort photos by name, size, resolution (pixel area), date, or rating in either direction. Name sorting is numeric-aware, so names such as `clip2` and `clip10` stay in a natural order.
 
-With **Group by folder** enabled, folders are ordered separately by folder name or total folder size. The selected video sort still controls the order inside each folder. Folder headers show total and currently visible counts and sizes, which makes an active filter visible at folder level.
+With **Group by folder** enabled, folders are ordered separately by folder name or total folder size. The selected sort still controls the order inside each folder. Folder headers show total and currently visible counts and sizes, which makes an active filter visible at folder level.
 
 Use the floating down-arrow when several folder groups are visible to jump to the next folder. Turn grouping off when you need one global sorted queue across every loaded root.
 
 ## Read and open cards
 
-Cards show the filename, file size, duration, thumbnail strip, and Keep/Delete controls. Depending on enabled features and available metadata, they also show rating, favorite, resolution, codec, FPS, duplicate, status, and compatibility information.
+Video cards show the filename, file size, duration, thumbnail strip, and Keep/Delete controls. Photo cards show a single EXIF-oriented thumbnail, dimensions (`width × height`), megapixel count (such as `12 MP`), and image format badge (`JPEG`, `PNG`, `WEBP`, `HEIC`, `AVIF`, `GIF`, `BMP`, or `TIFF`). Depending on enabled features and available metadata, cards also show rating, favorite, resolution, codec, FPS, duplicate, status, and compatibility information.
 
 - Click **Keep** or **Delete** again to toggle that status back to Pending.
 - Click the card body to open that exact video in Review without autoplay. The current filtered list becomes the navigation scope, and Review starts at the card you clicked.
@@ -85,6 +87,7 @@ Changing filters removes selected videos that are no longer visible. Press `Esc`
 | Reset status | Returns every selected video to Pending. Ratings, favorites, and bookmarks remain unchanged. |
 | Reset everything | Returns every selected video to Pending and clears its bookmarks, and its rating and favorite while those features are shown. Also in the right-click menu of a card and of a folder header. |
 | Thumbs | Clears and regenerates thumbnails and reads the file metadata again for the selected videos. It is unavailable during scanning or other thumbnail generation. |
+| Folder hotkey (`1`–`9`, `0`) | Press a configured number key while items are selected to move every selected file directly into the mapped folder. Undo restores the moved files to their original folders. |
 | Clear | Clears selection only. It does not alter videos. |
 
 Each batch change is undoable as one step, from the **Undo** button in the notice that follows it or with `Ctrl + Z`. The final sidebar Delete action is different: it acts on every loaded video marked Delete, including videos hidden by current filters. See [Delete and safety](/features/delete-and-safety) before committing a large batch.

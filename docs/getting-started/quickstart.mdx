@@ -89,7 +89,7 @@ This matters because VideoCull is fastest when you avoid clip-by-clip review on 
 
 <Steps>
   <Step title="Open a folder">
-    Press `Ctrl+O` to open the directory picker, or drag and drop a folder onto the app window. VideoCull accepts folders only.
+    Choose your **Media mode** (`Videos only`, `Photos only`, or `Both`) on the start screen or in the sidebar, then press `Ctrl+O` to open the directory picker or drag and drop a folder onto the app window. VideoCull accepts folders only.
 
     <Tabs>
       <Tab title="macOS">
@@ -98,37 +98,38 @@ This matters because VideoCull is fastest when you avoid clip-by-clip review on 
     </Tabs>
   </Step>
   <Step title="Wait for scanning and thumbnail generation">
-    VideoCull scans the folder to find video files, then starts generating thumbnail strips in the background with the bundled FFmpeg. You do not need to wait for all thumbnails to finish. You can start browsing immediately while the rest complete.
+    VideoCull scans the folder to find matching media files (videos, photos, or both), then starts generating thumbnails in the background with the bundled FFmpeg. You do not need to wait for all thumbnails to finish. You can start browsing immediately while the rest complete.
   </Step>
   <Step title="Browse the grid">
-    Every video appears as a card with thumbnail frames sampled from across the file. Use search, filters, grouping, and sorting to narrow the list.
+    Every video appears as a card with thumbnail frames sampled from across the file, and every photo appears as a single-frame card with dimensions, megapixel count, and format badge. Use search, filters, grouping, and sorting to narrow the list.
 
     - Press `Ctrl++` to make cards larger.
     - Press `Ctrl+-` to make cards smaller.
     - Filter by status, file size, duration, rating, or favorites.
-    - Sort by name, size, duration, date, rating, resolution, or FPS.
+    - Sort videos by name, size, duration, date, rating, resolution, or FPS, and sort photos by name, size, resolution, date, or rating.
 
-    When a filter or folder isolates several videos with the same outcome, `Shift`-click a card to start batch selection. Apply Keep, Delete, Skip, Reset, or thumbnail regeneration from the batch bar.
+    When a filter or folder isolates several items with the same outcome, `Shift`-click a card to start batch selection. Apply Keep, Delete, Skip, Reset, thumbnail regeneration, or a configured folder hotkey (`1`–`9`, `0`) to move the selected files.
   </Step>
   <Step title="Enter review mode">
-    When thumbnail strips are not enough to make a call, switch to review mode. This opens a fullscreen, one-at-a-time view with the full thumbnail strip, video metadata, and an in-app player you can scrub through.
+    When thumbnail strips are not enough to make a call, switch to review mode. This opens a fullscreen, one-at-a-time view with the full thumbnail strip (or full-resolution photo), file metadata, and an in-app player you can scrub through.
 
-    Press `Enter` to play the video in-app, or `Ctrl+Enter` to open it in your default system player.
+    Click any individual frame in a video's thumbnail grid to start playing from that timestamp, press `Enter` to play from the start, or press `Ctrl+Enter` to open the file in your default system player.
   </Step>
   <Step title="Run duplicate review when the problem is repetition">
-    If the library has many repeated clips, run duplicate review after the first scan or after narrowing the scope with filters. Treat the suggested keeper as a starting point, not an automatic answer.
+    If the library has many repeated clips or photos, run duplicate review after the first scan or after narrowing the scope with filters. Treat the suggested keeper as a starting point, not an automatic answer.
   </Step>
-  <Step title="Mark videos">
-    In review mode, use the keyboard to act on each video:
+  <Step title="Mark or sort items">
+    In review mode, use the keyboard to act on each item:
 
     | Key | Action |
     | --- | --- |
     | `K` | Mark as Keep |
     | `D` | Mark for deletion |
     | `S` | Skip |
-    | `Z` | Undo the last decision |
+    | `1`–`9`, `0` | Move immediately to a configured hotkey folder (when assigned in Settings) |
+    | `Z` | Undo the last decision or folder move |
 
-    After you mark a video, VideoCull automatically advances to the next one. Use `Left` and `Right` to move between videos when playback is paused, or to scrub by the skip length (5 seconds by default) while a video is playing.
+    After you mark or move an item, VideoCull automatically advances to the next one. Use `Left` and `Right` to move between items when playback is paused, or to scrub by the skip length (5 seconds by default) while a video is playing.
 
     Press `B` while a video is playing to drop a bookmark at the current position.
   </Step>

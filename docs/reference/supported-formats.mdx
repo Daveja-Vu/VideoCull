@@ -32,6 +32,21 @@ Legacy or unsupported formats such as the following should be opened in your def
 
 Those files can still be scanned, thumbnailed, filtered, rated, and marked for deletion inside VideoCull.
 
+## Supported photo formats
+
+When **Media mode** is set to **Photos only** or **Both**, VideoCull also scans, thumbnails, reviews, sorts, and detects duplicates for common image formats:
+
+- `.jpg` / `.jpeg`
+- `.png`
+- `.webp`
+- `.heic`
+- `.avif`
+- `.gif`
+- `.bmp`
+- `.tiff`
+
+Photos generate a single EXIF-oriented thumbnail, display megapixel and format badges, and open full-frame in Review mode (with automatic thumbnail fallback for formats such as `.heic` and `.tiff` that Chromium does not render natively).
+
 <Note>
   If a file should work in-app but does not, open it in your external player first to check whether the media itself is damaged or the issue is player compatibility.
 </Note>
