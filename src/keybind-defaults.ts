@@ -1,6 +1,6 @@
 import { kb } from './keybinds';
 import type { Keybind, KeybindSettingKey } from './keybinds';
-import type { AppSettings, FeatureSettings, FolderHotkeyConfig, FolderHotkeySlot } from './types';
+import type { AppSettings, FeatureSettings, FolderHotkeyConfig, FolderHotkeySlot, ShootGroupingSettings } from './types';
 import { FOLDER_HOTKEY_SLOTS } from './types';
 import type { DuplicateSettings } from './types';
 import { parseRecentSessions, parseSavedSession } from './sessions';
@@ -62,6 +62,14 @@ export const DEFAULT_KEYBINDS: Record<KeybindSettingKey, Keybind> = {
 // SYNC NOTE: These defaults are duplicated in electron/duplicate-utils.js (DEFAULT_DUPLICATE_SETTINGS).
 // The backend copy is used during duplicate detection. Keep both in sync when changing defaults.
 // The rankKeeperCandidates / chooseSuggestedKeeperId functions in src/store.ts mirror the backend versions.
+export const DEFAULT_SHOOT_GROUPING_SETTINGS: ShootGroupingSettings = {
+  defaultModelId: 'siglip2-base-384-q8',
+  hybridModels: ['siglip2-base-384-q8', 'dinov2-base-q8'],
+  defaultTightness: 0.55,
+  useExifDates: true,
+  useGpuAcceleration: false,
+};
+
 export const DEFAULT_DUPLICATE_SETTINGS: DuplicateSettings = {
   enabled: true,
   runAfterScan: false,
@@ -317,6 +325,47 @@ export function migrateSettings(raw: Record<string, unknown>): Partial<AppSettin
     }
   }
   result.folderHotkeys = normalizedFolderHotkeys;
+
+  const rawShoot = result.shootGrouping && typeof result.shootGrouping === 'object' && !Array.isArray(result.shootGrouping)
+    ? (result.shootGrouping as Record<string, unknown>)
+    : {};
+  const validSingleShootModels = new Set([
+    'dinov2-small-q8',
+    'dinov2-base-q8',
+    'dinov2-large-q8',
+    'siglip-base-384-q8',
+    'siglip2-base-384-q8',
+    'siglip2-so400m-384-q8',
+  ]);
+  const validShootModels = new Set([
+    ...validSingleShootModels,
+    'hybrid-siglip2-dinov2',
+    'color-exif-v1',
+  ]);
+  const defaultModelId = typeof rawShoot.defaultModelId === 'string' && validShootModels.has(rawShoot.defaultModelId)
+    ? rawShoot.defaultModelId
+    : DEFAULT_SHOOT_GROUPING_SETTINGS.defaultModelId;
+  let hybridModels: [string, string] = [...DEFAULT_SHOOT_GROUPING_SETTINGS.hybridModels];
+  if (Array.isArray(rawShoot.hybridModels) && rawShoot.hybridModels.length >= 2) {
+    const a = typeof rawShoot.hybridModels[0] === 'string' && validSingleShootModels.has(rawShoot.hybridModels[0])
+      ? rawShoot.hybridModels[0]
+      : DEFAULT_SHOOT_GROUPING_SETTINGS.hybridModels[0];
+    const b = typeof rawShoot.hybridModels[1] === 'string' && validSingleShootModels.has(rawShoot.hybridModels[1])
+      ? rawShoot.hybridModels[1]
+      : DEFAULT_SHOOT_GROUPING_SETTINGS.hybridModels[1];
+    if (a !== b) hybridModels = [a, b];
+  }
+  const rawTightness = Number(rawShoot.defaultTightness);
+  const defaultTightness = Number.isFinite(rawTightness)
+    ? Math.max(0, Math.min(1, rawTightness))
+    : DEFAULT_SHOOT_GROUPING_SETTINGS.defaultTightness;
+  const useExifDates = typeof rawShoot.useExifDates === 'boolean'
+    ? rawShoot.useExifDates
+    : DEFAULT_SHOOT_GROUPING_SETTINGS.useExifDates;
+  const useGpuAcceleration = typeof rawShoot.useGpuAcceleration === 'boolean'
+    ? rawShoot.useGpuAcceleration
+    : DEFAULT_SHOOT_GROUPING_SETTINGS.useGpuAcceleration;
+  result.shootGrouping = { defaultModelId, hybridModels, defaultTightness, useExifDates, useGpuAcceleration };
 
   return result as Partial<AppSettings>;
 }

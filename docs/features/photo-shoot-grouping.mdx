@@ -1,0 +1,60 @@
+---
+title: Photo shoot grouping
+description: Automatically cluster photos from the same shoot into sets using offline ONNX vision models, review each set normally, and move verified sets into subdirectories.
+---
+
+{/* in-app-meta
+{
+  "summary": "Cluster mixed photo folders into coherent shoot sets using local ONNX vision models (SigLIP 2, DINOv2, or a custom Hybrid ensemble), review one shoot at a time, and move verified sets into subdirectories.",
+  "actions": ["open-settings-shoots"]
+}
+*/}
+
+When a folder contains photos from multiple shoots with similar or randomized filenames—and possibly no EXIF metadata—**Group into Shoots** clusters visually related photos into sets so you can review and organize one shoot at a time.
+
+## How it works
+
+1. **Feature extraction (local & offline)**: VideoCull decodes each photo's cached thumbnail and runs an on-device **ONNX Runtime** vision model (plus a compact perceptual color/lighting histogram) to produce a dense embedding vector. Nothing is ever uploaded to the cloud.
+2. **SQLite embedding cache**: Extracted embeddings are stored per model in `<userData>/models/photo-embeddings.db` (keyed by file ID, size, and modification time). Re-opening a folder or switching back to a previously computed model is instant. Stale entries are automatically pruned when photos are moved, deleted, or when you run **Clear Cache** on a folder, and the database is capped at the 50,000 most recently used entries (with a manual **Clear Embedding Cache** button in **Settings > Photo Shoot Grouping**).
+3. **Folder mean-centering**: Before comparing photos, VideoCull subtracts a damped folder-average vector from each embedding to remove shared baseline similarity (anisotropy), sharply improving separation between shoots.
+4. **Mutual k-NN + centroid cohesion clustering**: Photos are grouped using a mutual nearest-neighbor graph with cubic-weighted label propagation and a centroid cohesion pass that ejects weakly bridged outliers into **Ungrouped / Singles**.
+5. **Optional EXIF timestamp boost**: When **Use EXIF capture timestamps** is enabled in **Settings > Photo Shoot Grouping**, pairs that both have genuine EXIF capture dates within the same time window receive a similarity boost, while photos without EXIF are never penalized.
+
+## Choosing a vision model
+
+Models download on demand from Hugging Face into `<userData>/models/` on first use and can be removed anytime under **Settings > Photo Shoot Grouping**.
+
+| Model | INT8 (CPU) | FP16 (GPU) | Input | Embedding | Best for |
+| --- | --- | --- | --- | --- | --- |
+| **SigLIP 2 Base 384** *(Recommended)* | ~91 MB | ~178 MB | 384×384 | 768-dim | Best all-around balance: combines semantic scene/outfit understanding with DINO-style local features |
+| **SigLIP 2 SO400M 384** *(Max Accuracy)* | ~414 MB | ~817 MB | 384×384 | 1152-dim | Highest single-model accuracy for subtle scene, outfit, and location separation |
+| **SigLIP Base 384** | ~95 MB | ~178 MB | 384×384 | 768-dim | Strong high-resolution semantic context matching across wide shots and close-ups |
+| **DINOv2 Large** | ~297 MB | ~581 MB | 224×224 | 1024-dim | 304M-parameter visual & lighting encoder; excels on fine-grained texture, studio lighting, and backdrop matching |
+| **DINOv2 Base** | ~87 MB | ~165 MB | 224×224 | 768-dim | Accurate lighting and backdrop clustering with faster indexing than DINOv2 Large |
+| **DINOv2 Small** | ~22 MB | ~42 MB | 224×224 | 384-dim | Fastest download and indexing; solid visual baseline |
+| **Hybrid Ensemble** *(Any 2 models)* | Combined | Combined | Both | Concatenated | Blends any two models (55% primary + 45% secondary), e.g., **SigLIP 2 Base + DINOv2 Base** or **SigLIP 2 SO400M + DINOv2 Large**, so semantic context and lighting/backdrop detail cover each other's blind spots |
+| **Color & EXIF only** | 0 MB | 0 MB | 224×224 | 48-dim | Instant offline fallback without downloading any AI model |
+
+## CPU (INT8) vs. GPU acceleration (WebGPU + FP16)
+
+- **Default (INT8 on CPU):** Compact downloads and multi-threaded `batch=4` CPU inference that works reliably on every machine without GPU requirements.
+- **GPU acceleration (`Settings > Photo Shoot Grouping > Use GPU acceleration`):** Downloads FP16 model variants (~2× larger) and runs them on your system GPU via cross-platform **WebGPU** (Metal, DirectX 12, or Vulkan) with automatic CPU fallback. On modern GPUs, FP16 + WebGPU is typically **2.5–3× faster** for large photo folders (especially with **SigLIP 2** and **DINOv2 Large**).
+- **Tips:**
+  - Leave GPU acceleration off if you want smaller model downloads or are on a CPU-only machine (FP16 runs slower than INT8 on CPU).
+  - You can manage or delete individual `INT8 · CPU` and `FP16 · GPU` model files anytime under **Settings > Photo Shoot Grouping**.
+
+### Model links (Hugging Face ONNX)
+
+- **SigLIP 2 Base 384**: [onnx-community/siglip2-base-patch16-384-ONNX](https://huggingface.co/onnx-community/siglip2-base-patch16-384-ONNX)
+- **SigLIP 2 SO400M 384**: [onnx-community/siglip2-so400m-patch14-384-ONNX](https://huggingface.co/onnx-community/siglip2-so400m-patch14-384-ONNX)
+- **SigLIP Base 384**: [Xenova/siglip-base-patch16-384](https://huggingface.co/Xenova/siglip-base-patch16-384)
+- **DINOv2 Large**: [Xenova/dinov2-large](https://huggingface.co/Xenova/dinov2-large)
+- **DINOv2 Base**: [Xenova/dinov2-base](https://huggingface.co/Xenova/dinov2-base)
+- **DINOv2 Small**: [Xenova/dinov2-small](https://huggingface.co/Xenova/dinov2-small)
+
+## Reviewing and organizing shoot sets
+
+- **Live Tightness slider (`Loose` ↔ `Strict`)**: Re-clusters immediately in memory without re-running the vision model.
+- **Manual adjustments**: Rename any shoot inline, **Merge into…** another set, remove a misgrouped photo (`×`) to Ungrouped, or move an individual photo to another set.
+- **Review Set**: Opens standard **Review Mode** scoped to just that shoot—so Keep/Delete/Skip, 100% focus-check Zoom & Pan, ratings, and `1`–`9` folder hotkeys work normally.
+- **Move to Subfolder**: Once a set looks accurate, click **Move to Subfolder**, confirm or edit the subdirectory name, and move all photos in the set into `<parentFolder>/<SubfolderName>`. Moving a set is fully integrated with **Undo**.

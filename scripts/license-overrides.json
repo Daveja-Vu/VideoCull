@@ -6,5 +6,13 @@
   "react-compiler-runtime": {
     "licenseFile": "build/licenses/react-compiler-runtime.txt",
     "reason": "Declares MIT but ships no license file; the text is the React repository license it is published from."
+  },
+  "onnxruntime-common": {
+    "licenseFile": "build/licenses/onnxruntime.txt",
+    "reason": "Declares MIT but ships no license file in its npm tarball; the text is the Microsoft ONNX Runtime repository MIT license."
+  },
+  "onnxruntime-node": {
+    "licenseFile": "build/licenses/onnxruntime.txt",
+    "reason": "Declares MIT but ships no license file in its npm tarball; the text is the Microsoft ONNX Runtime repository MIT license."
   }
 }

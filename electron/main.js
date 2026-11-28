@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net, Menu, nativeTheme, clipboard, powerSaveBlocker, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net, Menu, nativeTheme, nativeImage, clipboard, powerSaveBlocker, screen } = require('electron');
 const path = require('path');
 const fs = require('fs/promises');
 const { randomUUID } = require('crypto');
@@ -33,7 +33,15 @@ const perfMetrics = require('./perf-metrics');
 const log = require('./logger');
 const { getCacheLocationInfo } = require('./cache-location-info');
 const { openLegalFile, sourceCodeUrlForVersion } = require('./legal-files');
-const { checkMediaTools } = require('./media-tools');
+const { checkMediaTools, ffmpegPath } = require('./media-tools');
+const {
+  getAllModelStatuses: getAllShootModelStatuses,
+  getModelSpec: getShootModelSpec,
+  isHybridModelId: isHybridShootModelId,
+  downloadModel: downloadShootModel,
+  deleteModel: deleteShootModel,
+} = require('./shoot-model');
+const { createShootGroupingController, ShootGroupingCancelledError } = require('./shoot-grouping');
 const product = require('../product.json');
 const { getDistributionChannel, shouldEnableUpdates } = require('./distribution');
 const {
@@ -2793,6 +2801,150 @@ ipcMain.handle('cancel-duplicate-detection', async () => {
   return true;
 });
 
+let shootGroupingController = null;
+let activeShootModelDownloadAbort = null;
+
+function getShootGroupingController() {
+  shootGroupingController ??= createShootGroupingController({
+    userDataDir: app.getPath('userData'),
+    getNativeImage: () => nativeImage,
+    getFfmpegPath: () => ffmpegPath,
+  });
+  return shootGroupingController;
+}
+
+ipcMain.handle('get-shoot-model-status', async (_event, hybridModels, useGpuAcceleration = false) => {
+  const models = await getAllShootModelStatuses(app.getPath('userData'), { hybridModels, useGpuAcceleration });
+  const primary = models.find((m) => m.available) || models[0];
+  const embeddingCache = getShootGroupingController().getEmbeddingCacheStats();
+  return {
+    ...primary,
+    available: models.some((m) => m.available),
+    models,
+    embeddingCache,
+  };
+});
+
+ipcMain.handle('clear-shoot-embedding-cache', async () => {
+  try {
+    const removed = getShootGroupingController().clearEmbeddingCache();
+    const embeddingCache = getShootGroupingController().getEmbeddingCacheStats();
+    return { status: 'ok', removed, embeddingCache };
+  } catch (err) {
+    log.warn('[clear-shoot-embedding-cache] Failed:', err);
+    return { status: 'error', removed: 0, embeddingCache: { count: 0, sizeBytes: 0 }, error: err?.message || String(err) };
+  }
+});
+
+ipcMain.handle('download-shoot-model', (_event, modelId, hybridModels, useGpuAcceleration = false) => powerManager.trackWork(async () => {
+  if (activeShootModelDownloadAbort) {
+    activeShootModelDownloadAbort.abort();
+    activeShootModelDownloadAbort = null;
+  }
+  const abortController = new AbortController();
+  activeShootModelDownloadAbort = abortController;
+  const isHybrid = isHybridShootModelId(modelId);
+  const spec = isHybrid ? null : getShootModelSpec(modelId);
+  const targetId = isHybrid ? modelId : spec.id;
+  const precisionSuffix = useGpuAcceleration ? ' (FP16 GPU)' : '';
+  const displayLabel = isHybrid ? `Hybrid vision models${precisionSuffix}` : `${spec.shortLabel}${precisionSuffix}`;
+  try {
+    sendToRenderer('shoot-grouping-progress', {
+      phase: 'downloading',
+      current: 0,
+      total: 100,
+      percent: 0,
+      message: `Downloading ${displayLabel}...`,
+    });
+    const status = await downloadShootModel(app.getPath('userData'), {
+      modelId: targetId,
+      hybridModels,
+      useGpuAcceleration,
+      signal: abortController.signal,
+      onProgress: ({ downloadedBytes, totalBytes, percent, componentLabel }) => {
+        sendToRenderer('shoot-grouping-progress', {
+          phase: 'downloading',
+          current: downloadedBytes,
+          total: totalBytes,
+          percent,
+          message: `Downloading ${componentLabel ? `${componentLabel}${precisionSuffix}` : displayLabel} (${percent}%)...`,
+        });
+      },
+    });
+    if (activeShootModelDownloadAbort === abortController) activeShootModelDownloadAbort = null;
+    const models = await getAllShootModelStatuses(app.getPath('userData'), { hybridModels, useGpuAcceleration });
+    return { status: 'ok', model: { ...status, models } };
+  } catch (err) {
+    if (activeShootModelDownloadAbort === abortController) activeShootModelDownloadAbort = null;
+    const cancelled = abortController.signal.aborted || err?.message === 'Download cancelled';
+    if (cancelled) return { status: 'cancelled' };
+    log.warn('[download-shoot-model] Failed:', err);
+    return { status: 'error', error: err?.message || String(err) };
+  }
+}));
+
+ipcMain.handle('delete-shoot-model', async (_event, modelId, hybridModels, options = {}) => {
+  try {
+    const precision = options?.precision || 'all';
+    const useGpuAcceleration = Boolean(options?.useGpuAcceleration);
+    const deleted = await deleteShootModel(app.getPath('userData'), modelId, { precision });
+    const models = await getAllShootModelStatuses(app.getPath('userData'), { hybridModels, useGpuAcceleration });
+    return { status: 'ok', deleted, models };
+  } catch (err) {
+    log.warn('[delete-shoot-model] Failed:', err);
+    return { status: 'error', deleted: false, error: err?.message || String(err) };
+  }
+});
+
+ipcMain.handle('group-photo-shoots', (_event, photos, options = {}) => powerManager.trackWork(async () => {
+  if (!Array.isArray(photos) || currentScanDirs.size === 0) {
+    return { status: 'error', error: 'No loaded photos to group.' };
+  }
+  const safePhotos = (await comparableVideos(photos)).filter((item) => isPhotoFile(item.path));
+  if (safePhotos.length < 2) {
+    const models = await getAllShootModelStatuses(app.getPath('userData'));
+    return {
+      status: 'ok',
+      groups: [],
+      ungroupedIds: safePhotos.map((p) => p.id),
+      usedAiModel: false,
+      activeModelId: 'color-exif-v1',
+      modelAvailable: models.some((m) => m.available),
+      models,
+      threshold: 0,
+      stats: { totalPhotos: safePhotos.length, cachedCount: 0, computedCount: 0, durationMs: 0 },
+    };
+  }
+  try {
+    return await getShootGroupingController().groupPhotoShoots(safePhotos, options, {
+      onProgress: (payload) => sendToRenderer('shoot-grouping-progress', payload),
+    });
+  } catch (err) {
+    if (err instanceof ShootGroupingCancelledError) {
+      return { status: 'cancelled' };
+    }
+    log.warn('[group-photo-shoots] Failed:', err);
+    return { status: 'error', error: err?.message || String(err) };
+  }
+}));
+
+ipcMain.handle('recluster-photo-shoots', async (_event, tightness) => {
+  return getShootGroupingController().reclusterPhotoShoots(tightness);
+});
+
+ipcMain.handle('cancel-shoot-grouping', async () => {
+  let cancelled = false;
+  if (activeShootModelDownloadAbort) {
+    activeShootModelDownloadAbort.abort();
+    activeShootModelDownloadAbort = null;
+    cancelled = true;
+  }
+  if (shootGroupingController?.cancelActive()) {
+    cancelled = true;
+  }
+  return cancelled;
+});
+
 ipcMain.handle('get-performance-stats', async () => {
   return perfMetrics.getSnapshot();
 });
@@ -2975,6 +3127,11 @@ ipcMain.handle('clear-cache', async (event, dirPath) => {
   clearDuplicateSessionCache();
   await getDuplicateResultsStore().removeFolders([...currentScanDirs]).catch((error) => log.warn('[clear-cache] Could not clear duplicate results:', error?.message || error));
   await getPictureCheckStore().clear().catch((error) => log.warn('[clear-cache] Could not clear picture checks:', error?.message || error));
+  try {
+    getShootGroupingController().pruneFolder(dirPath);
+  } catch (error) {
+    log.warn('[clear-cache] Could not prune shoot embeddings:', error?.message || error);
+  }
 
   const cacheOptions = await getCacheOptions();
   const knownCacheFolders = await getKnownCacheFolders();
@@ -3061,6 +3218,11 @@ ipcMain.handle('batch-delete', async (_event, filePaths) => {
   });
   results.push(...trashResults);
 
+  const deletedPaths = trashResults.filter((r) => r.success).map((r) => r.path);
+  if (deletedPaths.length > 0) {
+    try { getShootGroupingController().pruneFilePaths(deletedPaths); } catch { /* ignore */ }
+  }
+
   return finalizeDeletedFiles(results, cacheTargets);
 });
 
@@ -3101,6 +3263,10 @@ ipcMain.handle('permanently-delete', async (_event, filePaths) => {
   });
 
   results.push(...permanentResults);
+  const deletedPaths = permanentResults.filter((r) => r.success).map((r) => r.path);
+  if (deletedPaths.length > 0) {
+    try { getShootGroupingController().pruneFilePaths(deletedPaths); } catch { /* ignore */ }
+  }
   return finalizeDeletedFiles(results, cacheTargets);
 });
 
@@ -3203,6 +3369,11 @@ ipcMain.handle('move-videos-to-folder', async (_event, filePaths, targetFolder) 
       knownVideoIdentitiesByPath.delete(filePath);
       sessionRealPathOwners.delete(pathKey(realPath));
       knownRealPathsByPath.delete(filePath);
+      try {
+        getShootGroupingController().pruneVideoIds([oldVideoId]);
+      } catch {
+        // ignore embedding prune error
+      }
 
       if (await isPathWithinAnyDir(destPath, currentScanDirs)) {
         knownVideoPaths.add(destPath);

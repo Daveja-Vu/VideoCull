@@ -66,6 +66,7 @@
           "features/grid-view",
           "features/review-mode",
           "features/duplicate-review",
+          "features/photo-shoot-grouping",
           "features/delete-and-safety"
         ]
       },

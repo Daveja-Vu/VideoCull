@@ -14,7 +14,7 @@ import RangeSlider from './RangeSlider';
 import { formatKeybind } from '../keybinds';
 import { DEFAULT_KEYBINDS } from '../keybind-defaults';
 import { runAppCommand } from '../appCommands';
-import { formatDeleteConfirmation, formatSize, formatRecentPath, modKeyName, trashName } from '../utils';
+import { formatDeleteConfirmation, formatSize, formatRecentPath, isPhotoPath, modKeyName, trashName } from '../utils';
 import { deleteWithPermanentReview } from '../deletion';
 import AppMenu, { type AppMenuItem } from './AppMenu';
 import ContextMenu from './ContextMenu';
@@ -41,6 +41,7 @@ interface SidebarProps {
   onCheckNearMisses: () => void;
   /** Reads the sound of every video once and finds videos that contain part of another. */
   onFindPartialClips: () => void;
+  onGroupPhotoShoots?: () => void;
   onOpenDuplicateSettings: () => void;
   /** Opens the dialog that marks the short videos of the current view for deletion. */
   onMarkShortVideos: () => void;
@@ -862,6 +863,7 @@ export default function Sidebar({
   onSwitchDuplicateMethod,
   onCheckNearMisses,
   onFindPartialClips,
+  onGroupPhotoShoots,
   onOpenDuplicateSettings,
   onMarkShortVideos,
   onOpenDocumentation,
@@ -898,6 +900,11 @@ export default function Sidebar({
   const setReviewMode = useStore((s) => s.setReviewMode);
   const setReviewIndex = useStore((s) => s.setReviewIndex);
   const duplicateGroupsMode = useStore((s) => s.duplicateGroupsMode);
+  const shootGroupsMode = useStore((s) => s.shootGroupsMode);
+  const setShootGroupsMode = useStore((s) => s.setShootGroupsMode);
+  const shootGroupCount = useStore((s) => s.shootGroups.length);
+  const isGroupingShoots = useStore((s) => s.isGroupingShoots);
+  const photoCount = useStore((s) => s.videos.reduce((count, v) => count + (isPhotoPath(v.path) ? 1 : 0), 0));
   const cardScale = useStore((s) => s.cardScale);
   const setCardScale = useStore((s) => s.setCardScale);
   const groupByFolder = useStore((s) => s.groupByFolder);
@@ -1223,6 +1230,27 @@ export default function Sidebar({
         onFindPartialClips={onFindPartialClips}
         onOpenDuplicateSettings={onOpenDuplicateSettings}
       />
+      {photoCount >= 2 && onGroupPhotoShoots && !duplicateGroupsMode && (
+        <section className="sidebar-section">
+          <button
+            className="btn btn-outline sidebar-wide-action"
+            onClick={onGroupPhotoShoots}
+            disabled={isScanning || isGroupingShoots}
+            title="Cluster photos from the same shoot together using visual similarity and optional EXIF metadata"
+          >
+            <Layers size={14} />
+            {isGroupingShoots ? 'Grouping shoots...' : 'Group into Shoots'}
+          </button>
+          {(shootGroupCount > 0 || shootGroupsMode) && (
+            <button
+              className={`btn btn-outline sidebar-wide-action ${shootGroupsMode ? 'btn-toggle-active' : ''}`}
+              onClick={() => setShootGroupsMode(!shootGroupsMode)}
+            >
+              {shootGroupsMode ? 'Back to Grid' : `Shoot Sets (${shootGroupCount})`}
+            </button>
+          )}
+        </section>
+      )}
       {recentContextMenu && (
         <ContextMenu
           x={recentContextMenu.x}

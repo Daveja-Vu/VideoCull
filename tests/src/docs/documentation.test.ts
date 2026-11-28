@@ -17,6 +17,7 @@ describe('documentation source adapter', () => {
       { id: 'grid-view', group: 'Workflows' },
       { id: 'review-mode', group: 'Workflows' },
       { id: 'duplicate-review', group: 'Workflows' },
+      { id: 'photo-shoot-grouping', group: 'Workflows' },
       { id: 'delete-safety', group: 'Workflows' },
       { id: 'settings', group: 'Reference' },
       { id: 'cache-processing', group: 'Reference' },

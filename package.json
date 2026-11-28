@@ -53,6 +53,7 @@
     "electron-log": "^5.4.4",
     "electron-updater": "^6.8.11",
     "lucide-react": "^1.77.0",
+    "onnxruntime-node": "^1.31.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-window": "^2.5.3",
@@ -87,7 +88,9 @@
       "artifacts/renderer/**/*",
       "electron/**/*",
       "product.json",
-      "node_modules/better-sqlite3/**/*"
+      "node_modules/better-sqlite3/**/*",
+      "node_modules/onnxruntime-node/**/*",
+      "node_modules/onnxruntime-common/**/*"
     ],
     "extraResources": [
       {
@@ -105,7 +108,8 @@
     ],
     "asarUnpack": [
       "**/*.{exe,dll,dylib,so,node}",
-      "node_modules/better-sqlite3/**/*"
+      "node_modules/better-sqlite3/**/*",
+      "node_modules/onnxruntime-node/**/*"
     ],
     "npmRebuild": false,
     "afterPack": "./scripts/electron-builder-hooks.js",
@@ -147,7 +151,8 @@
       },
       "artifactName": "VideoCull-${version}-${arch}.${ext}",
       "files": [
-        "!node_modules/better-sqlite3/prebuilds/{win32,linux,linuxmusl}-*.node"
+        "!node_modules/better-sqlite3/prebuilds/{win32,linux,linuxmusl}-*.node",
+        "!node_modules/onnxruntime-node/bin/napi-v6/{win32,linux}/**/*"
       ]
     },
     "linux": {
@@ -175,12 +180,12 @@
       "category": "AudioVideo",
       "maintainer": "StippieDot",
       "vendor": "StippieDot",
-    "extraResources": [
-      {
-        "from": "src/assets/videocull-icon.png",
-        "to": "videocull.png"
-      }
-    ],
+      "extraResources": [
+        {
+          "from": "src/assets/videocull-icon.png",
+          "to": "videocull.png"
+        }
+      ],
       "executableName": "videocull",
       "syncDesktopName": true,
       "artifactName": "VideoCull-${version}-${arch}.${ext}",

@@ -10,6 +10,7 @@ import EmptyState from './components/EmptyState';
 import SettingsModal, { type SettingsTab } from './components/SettingsModal';
 import DuplicateGroupsView from './components/DuplicateGroupsView';
 import PartialClipsView, { mergeClipsByDuplicateGroup } from './components/PartialClipsView';
+import ShootGroupsView from './components/ShootGroupsView';
 import ShortcutsHelp from './components/ShortcutsHelp';
 import ShortVideosDialog from './components/ShortVideosDialog';
 import DocumentationModal from './components/DocumentationModal';
@@ -120,6 +121,7 @@ export default function App() {
   const globalMuteKeybind = useStore((s) => s.settings.keyGlobalMute);
   const duplicateGroupsMode = useStore((s) => s.duplicateGroupsMode);
   const partialClipsMode = useStore((s) => s.partialClipsMode);
+  const shootGroupsMode = useStore((s) => s.shootGroupsMode);
   const isFindingDuplicates = useStore((s) => s.isFindingDuplicates);
   const isGenerating = useStore((s) => s.isGenerating);
   const genProgress = useStore((s) => s.genProgress);
@@ -1368,6 +1370,212 @@ export default function App() {
     useStore.getState().setReviewMode(true);
   }, [setFolderFilter]);
 
+  useEffect(() => {
+    const api = window.electronAPI;
+    if (!api?.onShootGroupingProgress) return;
+    const unsub = api.onShootGroupingProgress((progress) => {
+      useStore.getState().setShootGroupingProgress(progress);
+    });
+    const hybridModels = useStore.getState().settings.shootGrouping?.hybridModels;
+    const useGpuAcceleration = useStore.getState().settings.shootGrouping?.useGpuAcceleration ?? false;
+    void api.getShootModelStatus?.(hybridModels, useGpuAcceleration).then((status) => {
+      if (!status) return;
+      if (Array.isArray(status.models)) {
+        useStore.getState().setShootModels(status.models);
+      } else {
+        useStore.getState().setShootModelAvailable(status.available);
+      }
+    }).catch(() => {});
+    return () => { unsub(); };
+  }, []);
+
+  const handleGroupPhotoShoots = useCallback(async (options?: { useAiModel?: boolean; modelId?: string; skipAutoDownload?: boolean }) => {
+    const api = window.electronAPI;
+    if (!api?.groupPhotoShoots) return;
+    const state = useStore.getState();
+    const candidates = (state.filteredVideos.length > 0 ? state.filteredVideos : state.videos)
+      .filter((v) => isPhotoPath(v.path));
+    if (candidates.length < 2) {
+      pushToast({
+        title: 'Not enough photos to group',
+        detail: 'At least 2 photos in the current view are needed to group into shoots.',
+        kind: 'info',
+      });
+      return;
+    }
+
+    const requestedModelId = options?.modelId ?? (state.shootActiveModelId !== 'color-exif-v1' ? state.shootActiveModelId : undefined);
+    const useAiModel = options?.useAiModel ?? (state.shootActiveModelId !== 'color-exif-v1');
+    const useExifDates = state.settings.shootGrouping?.useExifDates ?? true;
+    const hybridModels = state.settings.shootGrouping?.hybridModels;
+    const useGpuAcceleration = state.settings.shootGrouping?.useGpuAcceleration ?? false;
+    state.setShootGroupsMode(true);
+
+    // Check fresh model availability for the active precision (FP16 when GPU acceleration is on, INT8 otherwise).
+    // If GPU acceleration is enabled (or the user explicitly chose a model) and that variant isn't downloaded yet,
+    // download it automatically instead of silently running a different model or falling back to INT8 CPU.
+    if (useAiModel && requestedModelId && !options?.skipAutoDownload && api.getShootModelStatus && api.downloadShootModel) {
+      try {
+        const status = await api.getShootModelStatus(hybridModels, useGpuAcceleration);
+        if (Array.isArray(status?.models)) {
+          useStore.getState().setShootModels(status.models);
+          const target = status.models.find((m) => m.modelId === requestedModelId);
+          const anyModelDownloaded = status.models.some((m) => !m.isHybrid && (m.q8Available || m.fp16Available || m.available));
+          if (target && !target.available && (useGpuAcceleration || anyModelDownloaded)) {
+            const precisionLabel = useGpuAcceleration ? ' (FP16 GPU)' : '';
+            const label = `${target.shortLabel || requestedModelId}${precisionLabel}`;
+            useStore.getState().setIsGroupingShoots(true);
+            useStore.getState().setShootGroupingProgress({
+              phase: 'downloading',
+              current: 0,
+              total: 100,
+              percent: 0,
+              message: `Downloading ${label}...`,
+            });
+            const dlRes = await api.downloadShootModel(requestedModelId, hybridModels, useGpuAcceleration);
+            if (dlRes.status === 'cancelled') {
+              useStore.getState().setIsGroupingShoots(false);
+              useStore.getState().setShootGroupingProgress(null);
+              return;
+            }
+            if (dlRes.status === 'error') {
+              pushToast({
+                title: 'Model download failed',
+                detail: dlRes.error || `Could not download ${label}.`,
+                kind: 'error',
+              });
+              useStore.getState().setIsGroupingShoots(false);
+              useStore.getState().setShootGroupingProgress(null);
+              return;
+            }
+            if (Array.isArray(dlRes.model?.models)) {
+              useStore.getState().setShootModels(dlRes.model.models);
+            }
+          }
+        }
+      } catch {
+        // Proceed with grouping; backend will handle fallback cleanly
+      }
+    }
+
+    useStore.getState().setIsGroupingShoots(true);
+    useStore.getState().setShootGroupingProgress({ phase: 'embedding', current: 0, total: candidates.length, message: 'Starting shoot analysis...' });
+    try {
+      const result = await api.groupPhotoShoots(candidates, {
+        tightness: useStore.getState().shootGroupingTightness,
+        useAiModel,
+        modelId: requestedModelId,
+        hybridModels,
+        useExifDates,
+        useGpuAcceleration,
+      });
+      if (result.status === 'ok') {
+        useStore.getState().applyShootGroupingResult(result, { openView: true });
+      } else if (result.status === 'error') {
+        pushToast({
+          title: 'Shoot grouping failed',
+          detail: result.error || 'Could not group photos into shoots.',
+          kind: 'error',
+        });
+      }
+    } catch (err) {
+      pushToast({
+        title: 'Shoot grouping failed',
+        detail: err instanceof Error ? err.message : 'Could not group photos into shoots.',
+        kind: 'error',
+      });
+    } finally {
+      useStore.getState().setIsGroupingShoots(false);
+      useStore.getState().setShootGroupingProgress(null);
+    }
+  }, [pushToast]);
+
+  const handleDownloadAndRunShootAi = useCallback(async (modelId = 'dinov2-small-q8') => {
+    const api = window.electronAPI;
+    if (!api?.downloadShootModel) return;
+    const state = useStore.getState();
+    const targetInfo = state.shootModels.find((m) => m.modelId === modelId);
+    const label = targetInfo?.shortLabel || modelId;
+    state.setIsGroupingShoots(true);
+    state.setShootGroupingProgress({
+      phase: 'downloading',
+      current: 0,
+      total: 100,
+      percent: 0,
+      message: `Downloading ${label}...`,
+    });
+    const hybridModels = state.settings.shootGrouping?.hybridModels;
+    const useGpuAcceleration = state.settings.shootGrouping?.useGpuAcceleration ?? false;
+    try {
+      const res = await api.downloadShootModel(modelId, hybridModels, useGpuAcceleration);
+      if (res.status === 'ok' && res.model?.available) {
+        if (Array.isArray(res.model.models)) {
+          useStore.getState().setShootModels(res.model.models);
+        } else {
+          useStore.getState().setShootModelAvailable(true);
+        }
+        useStore.getState().setShootActiveModelId(modelId);
+        pushToast({
+          title: `${label} ready`,
+          detail: `Re-grouping photos with ${label}...`,
+          kind: 'success',
+        });
+        await handleGroupPhotoShoots({ useAiModel: true, modelId, skipAutoDownload: true });
+      } else if (res.status === 'error') {
+        pushToast({
+          title: 'Model download failed',
+          detail: res.error || `Could not download ${label}.`,
+          kind: 'error',
+        });
+      }
+    } catch (err) {
+      pushToast({
+        title: 'Model download failed',
+        detail: err instanceof Error ? err.message : `Could not download ${label}.`,
+        kind: 'error',
+      });
+    } finally {
+      useStore.getState().setIsGroupingShoots(false);
+      useStore.getState().setShootGroupingProgress(null);
+    }
+  }, [handleGroupPhotoShoots, pushToast]);
+
+  const handleSelectShootModel = useCallback(async (modelId: string) => {
+    const state = useStore.getState();
+    if (modelId === 'color-exif-v1') {
+      state.setShootActiveModelId('color-exif-v1');
+      await handleGroupPhotoShoots({ useAiModel: false });
+      return;
+    }
+    const model = state.shootModels.find((m) => m.modelId === modelId);
+    if (model?.available) {
+      state.setShootActiveModelId(modelId);
+      await handleGroupPhotoShoots({ useAiModel: true, modelId });
+    } else {
+      await handleDownloadAndRunShootAi(modelId);
+    }
+  }, [handleDownloadAndRunShootAi, handleGroupPhotoShoots]);
+
+  const handleReclusterPhotoShoots = useCallback(async (tightness: number) => {
+    useStore.getState().setShootGroupingTightness(tightness);
+    const api = window.electronAPI;
+    if (!api?.reclusterPhotoShoots) return;
+    try {
+      const res = await api.reclusterPhotoShoots(tightness);
+      if (res.status === 'ok') {
+        useStore.getState().applyShootGroupingResult(res, { openView: false });
+      }
+    } catch {
+      // ignore transient recluster error
+    }
+  }, []);
+
+  const handleCancelShootGrouping = useCallback(async () => {
+    await window.electronAPI?.cancelShootGrouping?.();
+    useStore.getState().setIsGroupingShoots(false);
+    useStore.getState().setShootGroupingProgress(null);
+  }, []);
+
   const handleCloseSession = useCallback(() => {
     scanIdRef.current += 1;
     duplicateRunIdRef.current += 1;
@@ -1474,6 +1682,7 @@ export default function App() {
             onSwitchDuplicateMethod={handleSwitchDuplicateMethod}
             onCheckNearMisses={() => void handleFindDuplicates({ checkAllNearMisses: true })}
             onFindPartialClips={() => void handleFindPartialClips()}
+            onGroupPhotoShoots={() => void handleGroupPhotoShoots()}
             onOpenDuplicateSettings={() => openSettings('duplicates')}
             onMarkShortVideos={() => setShowShortVideos(true)}
             onRequestPermanentDelete={requestPermanentDelete}
@@ -1512,7 +1721,27 @@ export default function App() {
               </div>
             </Profiler>
           )}
-          {directory && videoCount > 0 && !duplicateGroupsMode && (
+          {directory && videoCount > 0 && shootGroupsMode && !duplicateGroupsMode && (
+            <div
+              style={{
+                display: 'flex',
+                flex: 1,
+                minHeight: 0,
+                visibility: reviewMode ? 'hidden' : 'visible',
+                pointerEvents: reviewMode ? 'none' : 'auto',
+              }}
+              aria-hidden={reviewMode}
+            >
+              <ShootGroupsView
+                onRunShootGrouping={(opts) => void handleGroupPhotoShoots(opts)}
+                onDownloadAndRunAi={(modelId) => void handleDownloadAndRunShootAi(modelId)}
+                onSelectModel={(modelId) => void handleSelectShootModel(modelId)}
+                onRecluster={(val) => void handleReclusterPhotoShoots(val)}
+                onCancelShootGrouping={() => void handleCancelShootGrouping()}
+              />
+            </div>
+          )}
+          {directory && videoCount > 0 && !duplicateGroupsMode && !shootGroupsMode && (
             <div
               style={{
                 display: 'flex',

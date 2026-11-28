@@ -1,9 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import useStore from '../store';
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, X, RotateCcw, RefreshCw, FileDown, Database, Code2, ExternalLink, HeartHandshake, FolderOpen, Copy, Trash2, FileText } from 'lucide-react';
-import { FOLDER_HOTKEY_SLOTS, type AppSettings, type CacheLocationInfo, type DistributionInfo, type FolderHotkeySlot, type LegacyInstallStatus, type LegalFileName, type ToastInput, type UpdateInfo } from '../types';
+import { FOLDER_HOTKEY_SLOTS, type AppSettings, type CacheLocationInfo, type DistributionInfo, type FolderHotkeySlot, type LegacyInstallStatus, type LegalFileName, type ShootGroupingSettings, type ToastInput, type UpdateInfo } from '../types';
 import { ALL_SHORTCUTS, describeShortcut, findConflict, type KeybindSettingKey, type ShortcutGroup } from '../keybinds';
-import { DEFAULT_DUPLICATE_SETTINGS, DEFAULT_KEYBINDS, KEEPER_RULE_LABELS, OPTIONAL_FEATURE_KEYS, SEEK_STEP_PRESETS } from '../keybind-defaults';
+import { DEFAULT_DUPLICATE_SETTINGS, DEFAULT_KEYBINDS, DEFAULT_SHOOT_GROUPING_SETTINGS, KEEPER_RULE_LABELS, OPTIONAL_FEATURE_KEYS, SEEK_STEP_PRESETS } from '../keybind-defaults';
 import type { Keybind } from '../keybinds';
 import { isWindows as isWindowsPlatform, modKeyName } from '../utils';
 import videoCullIcon from '../assets/videocull-icon.png';
@@ -15,15 +15,25 @@ import './SettingsModal.css';
 
 const KEYBIND_GROUPS: ShortcutGroup[] = ['Review mode', 'Global'];
 
-export type SettingsTab = 'general' | 'view' | 'library' | 'duplicates' | 'processing' | 'shortcuts' | 'updates' | 'about';
+export type SettingsTab = 'general' | 'view' | 'library' | 'duplicates' | 'shoots' | 'processing' | 'shortcuts' | 'updates' | 'about';
 
 const SETTINGS_TABS: ReadonlyArray<{ id: Exclude<SettingsTab, 'updates' | 'about'>; label: string }> = [
   { id: 'general', label: 'General' },
   { id: 'view', label: 'Grid & review' },
   { id: 'library', label: 'Library & cache' },
   { id: 'duplicates', label: 'Duplicates' },
+  { id: 'shoots', label: 'Photo Shoot Grouping' },
   { id: 'processing', label: 'Processing' },
   { id: 'shortcuts', label: 'Keyboard shortcuts' },
+];
+
+const SINGLE_SHOOT_MODELS: ReadonlyArray<{ id: string; label: string }> = [
+  { id: 'siglip2-base-384-q8', label: 'SigLIP 2 Base 384 (Recommended, ~91 MB)' },
+  { id: 'siglip2-so400m-384-q8', label: 'SigLIP 2 SO400M 384 (Max Accuracy, ~414 MB)' },
+  { id: 'siglip-base-384-q8', label: 'SigLIP Base 384 (~95 MB)' },
+  { id: 'dinov2-large-q8', label: 'DINOv2 Large (High Visual Detail, ~297 MB)' },
+  { id: 'dinov2-base-q8', label: 'DINOv2 Base (Accurate, ~87 MB)' },
+  { id: 'dinov2-small-q8', label: 'DINOv2 Small (Fast, ~22 MB)' },
 ];
 
 const ABOUT_LINKS = {
@@ -108,6 +118,13 @@ export default function SettingsModal({ initialTab = 'general', tabRequestId = 0
   const [distributionInfo, setDistributionInfo] = useState<DistributionInfo | null>(null);
   const [cacheLocationInfo, setCacheLocationInfo] = useState<CacheLocationInfo | null>(null);
   const [legacyInstall, setLegacyInstall] = useState<LegacyInstallStatus | null>(null);
+  const shootModels = useStore((s) => s.shootModels);
+  const setShootModels = useStore((s) => s.setShootModels);
+  const setShootActiveModelId = useStore((s) => s.setShootActiveModelId);
+  const setShootGroupingTightness = useStore((s) => s.setShootGroupingTightness);
+  const [deletingShootModelId, setDeletingShootModelId] = useState<string | null>(null);
+  const [shootEmbeddingCache, setShootEmbeddingCache] = useState<{ count: number; sizeBytes: number } | null>(null);
+  const [clearingShootEmbeddings, setClearingShootEmbeddings] = useState(false);
   const appVersionLabel = __APP_VERSION__ || appVersion || '...';
 
   const openExternal = (url: string) => {
@@ -157,6 +174,19 @@ export default function SettingsModal({ initialTab = 'general', tabRequestId = 0
     const unsub = window.electronAPI.onUpdateStatus((info) => setUpdateInfo(info));
     return unsub;
   }, []);
+
+  const shootGrouping = localSettings.shootGrouping ?? DEFAULT_SHOOT_GROUPING_SETTINGS;
+
+  useEffect(() => {
+    if (!isOpen || activeTab !== 'shoots' || !window.electronAPI?.getShootModelStatus) return;
+    void window.electronAPI.getShootModelStatus(
+      shootGrouping.hybridModels,
+      shootGrouping.useGpuAcceleration,
+    ).then((status) => {
+      if (Array.isArray(status?.models)) setShootModels(status.models);
+      if (status?.embeddingCache) setShootEmbeddingCache(status.embeddingCache);
+    }).catch(() => {});
+  }, [isOpen, activeTab, shootGrouping.hybridModels, shootGrouping.useGpuAcceleration, setShootModels]);
 
   if (!isOpen) return null;
 
@@ -284,6 +314,81 @@ export default function SettingsModal({ initialTab = 'general', tabRequestId = 0
 
   const handleKeybind = (id: KeybindSettingKey, bind: Keybind) => {
     setLocalSettings((prev) => ({ ...prev, [id]: bind }));
+  };
+
+  const handleShootGroupingChange = <K extends keyof ShootGroupingSettings>(key: K, value: ShootGroupingSettings[K]) => {
+    const nextShootGrouping: ShootGroupingSettings = {
+      ...(localSettings.shootGrouping ?? DEFAULT_SHOOT_GROUPING_SETTINGS),
+      [key]: value,
+    };
+    setLocalSettings((prev) => ({
+      ...prev,
+      shootGrouping: nextShootGrouping,
+    }));
+    if (key === 'defaultModelId') {
+      setShootActiveModelId(value as string);
+    } else if (key === 'defaultTightness') {
+      setShootGroupingTightness(value as number);
+    } else if ((key === 'hybridModels' || key === 'useGpuAcceleration') && window.electronAPI?.getShootModelStatus) {
+      void window.electronAPI.getShootModelStatus(
+        nextShootGrouping.hybridModels,
+        nextShootGrouping.useGpuAcceleration,
+      ).then((status) => {
+        if (Array.isArray(status?.models)) setShootModels(status.models);
+      }).catch(() => {});
+    }
+  };
+
+  const handleHybridModelSlotChange = (slot: 0 | 1, modelId: string) => {
+    const current = shootGrouping.hybridModels ?? DEFAULT_SHOOT_GROUPING_SETTINGS.hybridModels;
+    const otherSlot: 0 | 1 = slot === 0 ? 1 : 0;
+    const next: [string, string] = [current[0], current[1]];
+    next[slot] = modelId;
+    if (next[otherSlot] === modelId) {
+      const swap = SINGLE_SHOOT_MODELS.find((m) => m.id !== modelId)?.id ?? current[slot];
+      next[otherSlot] = swap;
+    }
+    handleShootGroupingChange('hybridModels', next);
+  };
+
+  const handleDeleteShootModel = async (modelId: string, label: string, precision: 'q8' | 'fp16' | 'all' = 'all') => {
+    if (!window.electronAPI?.deleteShootModel) return;
+    const key = `${modelId}:${precision}`;
+    setDeletingShootModelId(key);
+    try {
+      const res = await window.electronAPI.deleteShootModel(modelId, shootGrouping.hybridModels, {
+        precision,
+        useGpuAcceleration: shootGrouping.useGpuAcceleration,
+      });
+      if (res.status === 'ok' && Array.isArray(res.models)) {
+        setShootModels(res.models);
+        pushToast({
+          title: `Removed ${label}`,
+          detail: 'You can re-download it anytime from Photo Shoot Sets.',
+          kind: 'info',
+        });
+      }
+    } finally {
+      setDeletingShootModelId(null);
+    }
+  };
+
+  const handleClearShootEmbeddingCache = async () => {
+    if (!window.electronAPI?.clearShootEmbeddingCache) return;
+    setClearingShootEmbeddings(true);
+    try {
+      const res = await window.electronAPI.clearShootEmbeddingCache();
+      if (res.status === 'ok') {
+        setShootEmbeddingCache(res.embeddingCache);
+        pushToast({
+          title: 'Cleared shoot embedding cache',
+          detail: res.removed > 0 ? `Removed ${res.removed.toLocaleString()} cached embeddings.` : 'Embedding cache was already empty.',
+          kind: 'info',
+        });
+      }
+    } finally {
+      setClearingShootEmbeddings(false);
+    }
   };
 
   const resetKeybinds = () => {
@@ -1137,6 +1242,205 @@ export default function SettingsModal({ initialTab = 'general', tabRequestId = 0
                     </section>
                   </>
                 )}
+              </div>
+            )}
+
+            {activeTab === 'shoots' && (
+              <div className="settings-form duplicates-settings">
+                <DuplicateSection
+                  title="Vision model & clustering"
+                  note="Controls how Group into Shoots clusters photos from the same session into sets."
+                >
+                  <div className="settings-card">
+                    <SettingRow
+                      label="Default vision model"
+                      help="Choose which offline ONNX vision model is selected by default when grouping photos. Models download on demand on first use."
+                    >
+                      {(id) => (
+                        <select
+                          id={id}
+                          value={shootGrouping.defaultModelId}
+                          onChange={(e) => handleShootGroupingChange('defaultModelId', e.target.value)}
+                        >
+                          {SINGLE_SHOOT_MODELS.map((m) => (
+                            <option key={m.id} value={m.id}>{m.label}</option>
+                          ))}
+                          <option value="hybrid-siglip2-dinov2">Hybrid Ensemble (Combine any two models)</option>
+                          <option value="color-exif-v1">Color &amp; EXIF only (No AI)</option>
+                        </select>
+                      )}
+                    </SettingRow>
+                    <SettingRow
+                      label="Default grouping tightness"
+                      help="Higher values require stronger visual similarity and split shoots more strictly. You can also adjust this live in Photo Shoot Sets."
+                    >
+                      {(id) => (
+                        <div className="range-input-row" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                          <input
+                            id={id}
+                            type="range"
+                            min={0}
+                            max={100}
+                            step={5}
+                            value={Math.round(shootGrouping.defaultTightness * 100)}
+                            onChange={(e) => handleShootGroupingChange('defaultTightness', Number(e.target.value) / 100)}
+                          />
+                          <span style={{ minWidth: 36, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+                            {Math.round(shootGrouping.defaultTightness * 100)}%
+                          </span>
+                        </div>
+                      )}
+                    </SettingRow>
+                    <SwitchRow
+                      label="Use EXIF capture timestamps when available"
+                      help="Photos taken within the same time window get a similarity boost. Turn off if your files have unreliable or modified camera dates."
+                      checked={shootGrouping.useExifDates}
+                      onChange={(checked) => handleShootGroupingChange('useExifDates', checked)}
+                    />
+                    <SwitchRow
+                      label="Use GPU acceleration (WebGPU + FP16)"
+                      help="Runs FP16 vision models on your GPU via cross-platform WebGPU (Metal on macOS, DirectX 12 on Windows, Vulkan on Linux) with automatic CPU fallback. Roughly 2.5–3× faster for large folders, at ~2× larger model download size."
+                      checked={Boolean(shootGrouping.useGpuAcceleration)}
+                      onChange={(checked) => handleShootGroupingChange('useGpuAcceleration', checked)}
+                    />
+                  </div>
+                </DuplicateSection>
+
+                <DuplicateSection
+                  title="Hybrid ensemble pair"
+                  note="Choose any two models to blend (55% primary + 45% secondary) when Hybrid mode is selected. Each model caches its own embeddings separately."
+                >
+                  <div className="settings-card">
+                    <SettingRow
+                      label="Primary model (55% weight)"
+                      help="Tip: Pair a semantic model (SigLIP 2 Base or SO400M) with a visual/lighting model (DINOv2 Base or Large) for the best balance."
+                    >
+                      {(id) => (
+                        <select
+                          id={id}
+                          value={(shootGrouping.hybridModels ?? DEFAULT_SHOOT_GROUPING_SETTINGS.hybridModels)[0]}
+                          onChange={(e) => handleHybridModelSlotChange(0, e.target.value)}
+                        >
+                          {SINGLE_SHOOT_MODELS.map((m) => (
+                            <option key={m.id} value={m.id}>{m.label}</option>
+                          ))}
+                        </select>
+                      )}
+                    </SettingRow>
+                    <SettingRow
+                      label="Secondary model (45% weight)"
+                      help="Blended with the primary model's embedding before mean-centered clustering."
+                    >
+                      {(id) => (
+                        <select
+                          id={id}
+                          value={(shootGrouping.hybridModels ?? DEFAULT_SHOOT_GROUPING_SETTINGS.hybridModels)[1]}
+                          onChange={(e) => handleHybridModelSlotChange(1, e.target.value)}
+                        >
+                          {SINGLE_SHOOT_MODELS.map((m) => (
+                            <option key={m.id} value={m.id}>{m.label}</option>
+                          ))}
+                        </select>
+                      )}
+                    </SettingRow>
+                  </div>
+                </DuplicateSection>
+
+                <DuplicateSection
+                  title="Downloaded AI vision models"
+                  note="Models are stored locally in your VideoCull data folder and run completely offline via ONNX Runtime."
+                >
+                  <div className="settings-card">
+                    {shootModels.some((m) => !m.isHybrid && (m.q8Available || m.fp16Available || m.available)) ? (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        {shootModels
+                          .filter((m) => !m.isHybrid)
+                          .flatMap((model) => {
+                            const rows: Array<{ key: string; label: string; badge: string; sizeMb: number; precision: 'q8' | 'fp16' }> = [];
+                            if (model.q8Available || (!model.fp16Available && model.available)) {
+                              const bytes = model.q8SizeBytes || model.sizeBytes;
+                              rows.push({
+                                key: `${model.modelId}:q8`,
+                                label: model.label || model.modelId,
+                                badge: 'INT8 · CPU',
+                                sizeMb: Math.round(bytes / (1024 * 1024)),
+                                precision: 'q8',
+                              });
+                            }
+                            if (model.fp16Available) {
+                              rows.push({
+                                key: `${model.modelId}:fp16`,
+                                label: model.label || model.modelId,
+                                badge: 'FP16 · GPU',
+                                sizeMb: Math.round((model.fp16SizeBytes || 0) / (1024 * 1024)),
+                                precision: 'fp16',
+                              });
+                            }
+                            return rows.map((row) => (
+                              <div
+                                key={row.key}
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'space-between',
+                                  gap: 8,
+                                  padding: '6px 10px',
+                                  borderRadius: 6,
+                                  background: 'var(--bg-card)',
+                                  border: '1px solid var(--border)',
+                                }}
+                              >
+                                <span style={{ fontSize: 12.5 }}>
+                                  <strong>{row.label}</strong>{' '}
+                                  <span className="help-text">[{row.badge} · {row.sizeMb} MB]</span>
+                                </span>
+                                <button
+                                  type="button"
+                                  className="duplicates-clear-btn"
+                                  disabled={deletingShootModelId === row.key}
+                                  onClick={() => void handleDeleteShootModel(model.modelId, `${model.shortLabel || model.modelId} (${row.badge})`, row.precision)}
+                                >
+                                  <Trash2 size={12} /> {deletingShootModelId === row.key ? 'Removing...' : 'Delete'}
+                                </button>
+                              </div>
+                            ));
+                          })}
+                      </div>
+                    ) : (
+                      <span className="help-text">No AI vision models downloaded yet. Open Photo Shoot Sets to download a model on demand.</span>
+                    )}
+                  </div>
+                </DuplicateSection>
+
+                <DuplicateSection
+                  title="Embedding cache"
+                  note="Cached photo vectors are automatically pruned when photos are moved, deleted, or when you clear a folder's cache (capped at 50,000 entries)."
+                >
+                  <div className="settings-card">
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 12,
+                      }}
+                    >
+                      <span style={{ fontSize: 12.5 }}>
+                        {shootEmbeddingCache
+                          ? `${(shootEmbeddingCache.sizeBytes / (1024 * 1024)).toFixed(1)} MB · ${shootEmbeddingCache.count.toLocaleString()} cached embeddings`
+                          : 'Loading cache stats...'}
+                      </span>
+                      <button
+                        type="button"
+                        className="duplicates-clear-btn"
+                        disabled={clearingShootEmbeddings || (shootEmbeddingCache?.count ?? 0) === 0}
+                        onClick={() => void handleClearShootEmbeddingCache()}
+                      >
+                        <Trash2 size={12} /> {clearingShootEmbeddings ? 'Clearing...' : 'Clear Embedding Cache'}
+                      </button>
+                    </div>
+                  </div>
+                </DuplicateSection>
               </div>
             )}
 

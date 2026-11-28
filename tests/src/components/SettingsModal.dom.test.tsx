@@ -291,7 +291,7 @@ describe('SettingsModal integration behavior', () => {
     render(<SettingsModal initialTab="general" />);
 
     const tabs = Array.from(document.querySelectorAll('.settings-sidebar .tab-btn')).map((tab) => tab.textContent);
-    expect(tabs).toEqual(['General', 'Grid & review', 'Library & cache', 'Duplicates', 'Processing', 'Keyboard shortcuts', 'Updates', 'About']);
+    expect(tabs).toEqual(['General', 'Grid & review', 'Library & cache', 'Duplicates', 'Photo Shoot Grouping', 'Processing', 'Keyboard shortcuts', 'Updates', 'About']);
 
     await userEvent.click(screen.getByRole('button', { name: 'Library & cache' }));
     expect(screen.getAllByRole('heading', { level: 3 }).map((heading) => heading.textContent))

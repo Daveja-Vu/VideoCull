@@ -524,6 +524,14 @@ import type { Keybind } from './keybinds';
 
 export type ColorTheme = 'dark' | 'light';
 
+export interface ShootGroupingSettings {
+  defaultModelId: string;
+  hybridModels: [string, string];
+  defaultTightness: number;
+  useExifDates: boolean;
+  useGpuAcceleration: boolean;
+}
+
 export interface AppSettings {
   theme: ColorTheme;
   cacheLocation: CacheLocationMode;
@@ -557,6 +565,7 @@ export interface AppSettings {
   globalMute: boolean;
   features: FeatureSettings;
   duplicates: DuplicateSettings;
+  shootGrouping: ShootGroupingSettings;
   folderHotkeys: Partial<Record<FolderHotkeySlot, FolderHotkeyConfig>>;
   // Review mode — context-independent
   keyKeep: Keybind;
@@ -693,6 +702,18 @@ export interface VideoStore {
   /** `folderKey`s of recent-session folders found unreachable at startup or when opened. */
   unreachableFolders: ReadonlySet<string>;
 
+  // Photo shoot grouping
+  shootGroupsMode: boolean;
+  shootGroups: ShootGroup[];
+  shootUngroupedIds: string[];
+  shootGroupingTightness: number;
+  shootGroupingUsedAiModel: boolean;
+  shootActiveModelId: string;
+  shootModelAvailable: boolean;
+  shootModels: ShootModelStatus[];
+  isGroupingShoots: boolean;
+  shootGroupingProgress: ShootGroupingProgress | null;
+
   // Actions
   setDirectory: (dir: string | null) => Promise<void>;
   addDirectory: (dir: string) => void;
@@ -781,6 +802,20 @@ export interface VideoStore {
   requestDuplicateGroupJump: (index: number) => void;
   setLastDuplicateMethod: (method: DuplicateComparisonMode) => void;
   clearDuplicateListFilters: () => void;
+  setShootGroupsMode: (val: boolean) => void;
+  setIsGroupingShoots: (val: boolean) => void;
+  setShootGroupingProgress: (progress: ShootGroupingProgress | null) => void;
+  setShootModelAvailable: (available: boolean) => void;
+  setShootModels: (models: ShootModelStatus[]) => void;
+  setShootActiveModelId: (modelId: string) => void;
+  setShootGroupingTightness: (tightness: number) => void;
+  applyShootGroupingResult: (result: Pick<ShootGroupingResult, 'groups' | 'ungroupedIds' | 'usedAiModel' | 'activeModelId' | 'modelAvailable' | 'models'>, options?: { openView?: boolean }) => void;
+  renameShootGroup: (groupId: string, name: string) => void;
+  mergeShootGroups: (sourceGroupId: string, targetGroupId: string) => void;
+  removePhotoFromShootGroup: (groupId: string, photoId: string) => void;
+  movePhotoToShootGroup: (photoId: string, targetGroupId: string) => void;
+  reviewShootGroup: (groupId: string, startPhotoId?: string) => void;
+  moveShootGroupToSubdirectory: (groupId: string, subfolderName: string) => Promise<boolean>;
   setGridSelectionIds: (ids: Set<string> | ((prev: Set<string>) => Set<string>)) => void;
   setGridSelectionAnchorId: (videoId: string | null) => void;
   clearGridSelection: () => void;
@@ -947,6 +982,75 @@ export interface IdleDiagnosticsSnapshot {
 }
 
 /** Bundled legal documents the About panel can open. */
+export interface ShootGroup {
+  id: string;
+  name: string;
+  suggestedFolderName: string;
+  photoIds: string[];
+  avgSimilarity: number;
+  dateRange: { start: number; end: number } | null;
+}
+
+export interface ShootEmbeddingCacheStats {
+  count: number;
+  sizeBytes: number;
+}
+
+export interface ShootModelStatus {
+  available: boolean;
+  modelId: string;
+  label?: string;
+  shortLabel?: string;
+  description?: string;
+  sizeBytes: number;
+  expectedSizeMb: number;
+  precision?: 'q8' | 'fp16';
+  q8Available?: boolean;
+  q8SizeBytes?: number;
+  fp16Available?: boolean;
+  fp16SizeBytes?: number;
+  path?: string;
+  isHybrid?: boolean;
+  componentModelIds?: string[];
+  models?: ShootModelStatus[];
+  embeddingCache?: ShootEmbeddingCacheStats;
+}
+
+export interface ShootGroupingProgress {
+  phase: 'downloading' | 'embedding' | 'clustering';
+  current: number;
+  total: number;
+  percent?: number;
+  message?: string;
+}
+
+export interface ShootGroupingResult {
+  status: 'ok' | 'cancelled' | 'error';
+  groups?: ShootGroup[];
+  ungroupedIds?: string[];
+  usedAiModel?: boolean;
+  activeModelId?: string;
+  modelAvailable?: boolean;
+  models?: ShootModelStatus[];
+  threshold?: number;
+  stats?: {
+    totalPhotos: number;
+    cachedCount: number;
+    computedCount: number;
+    durationMs: number;
+  };
+  error?: string;
+}
+
+export interface ReclusterShootResult {
+  status: 'ok';
+  groups: ShootGroup[];
+  ungroupedIds: string[];
+  usedAiModel: boolean;
+  activeModelId?: string;
+  threshold: number;
+}
+
 export type LegalFileName = 'license' | 'notices';
 
 // ── Electron API (exposed via preload) ─────────────────────────────
@@ -987,6 +1091,14 @@ export interface ElectronAPI {
   findPartialClips: (videos: Video[], options?: { settings?: Partial<DuplicateSettings>; skipPairKeys?: string[]; skipPairsSettingsKey?: string }) => Promise<PartialClipResult>;
   cancelDuplicateDetection: () => Promise<boolean>;
   onDuplicateProgress: (callback: (data: DuplicateProgress) => void) => () => void;
+  getShootModelStatus: (hybridModels?: [string, string], useGpuAcceleration?: boolean) => Promise<ShootModelStatus>;
+  downloadShootModel: (modelId?: string, hybridModels?: [string, string], useGpuAcceleration?: boolean) => Promise<{ status: 'ok' | 'cancelled' | 'error'; model?: ShootModelStatus; error?: string }>;
+  deleteShootModel: (modelId: string, hybridModels?: [string, string], options?: { precision?: 'q8' | 'fp16' | 'all'; useGpuAcceleration?: boolean }) => Promise<{ status: 'ok' | 'error'; deleted: boolean; models?: ShootModelStatus[]; error?: string }>;
+  clearShootEmbeddingCache: () => Promise<{ status: 'ok' | 'error'; removed: number; embeddingCache: ShootEmbeddingCacheStats; error?: string }>;
+  groupPhotoShoots: (photos: Video[], options?: { tightness?: number; useAiModel?: boolean; modelId?: string; hybridModels?: [string, string]; useExifDates?: boolean; useGpuAcceleration?: boolean }) => Promise<ShootGroupingResult>;
+  reclusterPhotoShoots: (tightness: number) => Promise<ReclusterShootResult>;
+  cancelShootGrouping: () => Promise<boolean>;
+  onShootGroupingProgress: (callback: (data: ShootGroupingProgress) => void) => () => void;
   onMenuAction: (callback: (action: MenuAction) => void) => () => void;
   saveCache: (dirPath: string, videos: Video[]) => Promise<boolean>;
   saveCacheAtomic: (dirPath: string, videos: Video[]) => Promise<boolean>;
