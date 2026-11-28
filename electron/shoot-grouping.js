@@ -9,11 +9,12 @@ const {
   getModelsDir,
   resolveBestAvailableModel,
 } = require('./shoot-model');
-const { extractPhotoFeatures, l2Normalize } = require('./shoot-embeddings');
+const { extractPhotoFeaturesBatch, l2Normalize } = require('./shoot-embeddings');
 const { clusterPhotosIntoShoots } = require('./shoot-clustering');
 const { createShootEmbeddingStore } = require('./shoot-embedding-store');
 
 const COLOR_ONLY_MODEL_ID = 'color-exif-v1';
+const INFERENCE_BATCH_SIZE = 4;
 
 class ShootGroupingCancelledError extends Error {
   constructor() {
@@ -87,27 +88,46 @@ function createShootGroupingController({ userDataDir, getNativeImage, getFfmpegP
       message,
     });
 
-    for (let i = 0; i < list.length; i++) {
-      if (isCancelled()) throw new ShootGroupingCancelledError();
-      const photo = list[i];
-      const cached = cachedMap.get(photo.id);
-      let embedding = null;
-      let colorHist = null;
+    const uncached = [];
+    let processedCount = 0;
 
+    for (const photo of list) {
+      const cached = cachedMap.get(photo.id);
       if (cached && (!modelPath || cached.embedding)) {
-        embedding = cached.embedding;
-        colorHist = cached.colorHist;
+        if (cached.embedding) embeddingsById.set(photo.id, cached.embedding);
+        if (cached.colorHist) colorById.set(photo.id, cached.colorHist);
         cachedCount += 1;
+        processedCount += 1;
       } else {
-        const extracted = await extractPhotoFeatures(photo, {
-          modelPath,
-          modelId,
-          nativeImage,
-          ffmpegPath,
-        });
-        embedding = extracted.embedding;
-        colorHist = extracted.colorHist;
+        uncached.push(photo);
+      }
+    }
+
+    if (cachedCount > 0) {
+      onProgress?.({
+        phase: 'embedding',
+        current: progressOffset + processedCount,
+        total: progressTotal,
+        message,
+      });
+    }
+
+    for (let i = 0; i < uncached.length; i += INFERENCE_BATCH_SIZE) {
+      if (isCancelled()) throw new ShootGroupingCancelledError();
+      const batch = uncached.slice(i, i + INFERENCE_BATCH_SIZE);
+      const extractedBatch = await extractPhotoFeaturesBatch(batch, {
+        modelPath,
+        modelId,
+        nativeImage,
+        ffmpegPath,
+      });
+
+      for (let b = 0; b < batch.length; b++) {
+        const photo = batch[b];
+        const { embedding, colorHist } = extractedBatch[b] || { embedding: null, colorHist: null };
+        if (embedding) embeddingsById.set(photo.id, embedding);
         if (colorHist) {
+          colorById.set(photo.id, colorHist);
           computedCount += 1;
           newlyComputed.push({
             id: photo.id,
@@ -117,19 +137,15 @@ function createShootGroupingController({ userDataDir, getNativeImage, getFfmpegP
             colorHist,
           });
         }
+        processedCount += 1;
       }
 
-      if (embedding) embeddingsById.set(photo.id, embedding);
-      if (colorHist) colorById.set(photo.id, colorHist);
-
-      if ((i + 1) % 5 === 0 || i + 1 === list.length) {
-        onProgress?.({
-          phase: 'embedding',
-          current: progressOffset + i + 1,
-          total: progressTotal,
-          message,
-        });
-      }
+      onProgress?.({
+        phase: 'embedding',
+        current: progressOffset + processedCount,
+        total: progressTotal,
+        message,
+      });
     }
 
     if (store && newlyComputed.length > 0) {

@@ -212,30 +212,15 @@ function rgb224ToChwFloat32(rgb224) {
 }
 
 /**
- * Run a vision ONNX model (DINOv2 or SigLIP) on RGB pixels and return an L2-normalized Float32Array.
+ * Extract one L2-normalized embedding vector for batch index `batchIdx` from ONNX output tensor.
  */
-async function computeVisionEmbedding(rgb, modelPath, modelSpec = null) {
-  const ort = getOrt();
-  if (!ort || !modelPath) return null;
-  const session = await getInferenceSession(modelPath);
-  if (!session) return null;
-
-  const spec = modelSpec || getModelSpec();
-  const size = spec.inputSize || INPUT_SIZE;
-  const mean = spec.mean || IMAGENET_MEAN;
-  const std = spec.std || IMAGENET_STD;
-  const pooling = spec.pooling || 'cls+mean';
-
-  const inputName = session.inputNames[0] || 'pixel_values';
-  const inputData = rgbToChwFloat32(rgb, size, mean, std);
-  const inputTensor = new ort.Tensor('float32', inputData, [1, 3, size, size]);
-  const outputs = await session.run({ [inputName]: inputTensor });
-
-  // SigLIP exposes `pooler_output` ([1, 768]) directly; prefer it when requested and available.
+function extractEmbeddingFromOutput(outputs, session, pooling, batchIdx, batchSize) {
   if (pooling === 'pooler' && outputs.pooler_output?.data) {
     const data = outputs.pooler_output.data;
-    const vec = new Float32Array(data.length);
-    for (let i = 0; i < data.length; i++) vec[i] = data[i];
+    const hiddenSize = Math.floor(data.length / batchSize);
+    const offset = batchIdx * hiddenSize;
+    const vec = new Float32Array(hiddenSize);
+    for (let i = 0; i < hiddenSize; i++) vec[i] = data[offset + i];
     return l2Normalize(vec);
   }
 
@@ -245,7 +230,7 @@ async function computeVisionEmbedding(rgb, modelPath, modelSpec = null) {
 
   const dims = output.dims || [];
   const data = output.data;
-  let hiddenSize = data.length;
+  let hiddenSize = Math.floor(data.length / batchSize);
   let numTokens = 1;
   if (dims.length === 3) {
     numTokens = dims[1];
@@ -254,32 +239,77 @@ async function computeVisionEmbedding(rgb, modelPath, modelSpec = null) {
     hiddenSize = dims[1];
   }
 
+  const baseOffset = batchIdx * numTokens * hiddenSize;
   const vec = new Float32Array(hiddenSize);
   if (numTokens > 1 && pooling === 'cls+mean') {
     const patchCount = numTokens - 1;
     for (let d = 0; d < hiddenSize; d++) {
       let patchSum = 0;
       for (let t = 1; t < numTokens; t++) {
-        patchSum += data[t * hiddenSize + d];
+        patchSum += data[baseOffset + t * hiddenSize + d];
       }
       // 60% CLS token + 40% mean patch tokens
-      vec[d] = data[d] * 0.6 + (patchSum / patchCount) * 0.4;
+      vec[d] = data[baseOffset + d] * 0.6 + (patchSum / patchCount) * 0.4;
     }
   } else if (numTokens > 1) {
     for (let d = 0; d < hiddenSize; d++) {
       let sum = 0;
       for (let t = 0; t < numTokens; t++) {
-        sum += data[t * hiddenSize + d];
+        sum += data[baseOffset + t * hiddenSize + d];
       }
       vec[d] = sum / numTokens;
     }
   } else {
     for (let d = 0; d < hiddenSize; d++) {
-      vec[d] = data[d];
+      vec[d] = data[baseOffset + d];
     }
   }
 
   return l2Normalize(vec);
+}
+
+/**
+ * Run a vision ONNX model (DINOv2 or SigLIP) on a batch of RGB buffers [B, 3, size, size]
+ * and return an array of L2-normalized Float32Arrays.
+ */
+async function computeVisionEmbeddingsBatch(rgbList, modelPath, modelSpec = null) {
+  const ort = getOrt();
+  if (!ort || !modelPath || !Array.isArray(rgbList) || rgbList.length === 0) {
+    return rgbList.map(() => null);
+  }
+  const session = await getInferenceSession(modelPath);
+  if (!session) return rgbList.map(() => null);
+
+  const spec = modelSpec || getModelSpec();
+  const size = spec.inputSize || INPUT_SIZE;
+  const mean = spec.mean || IMAGENET_MEAN;
+  const std = spec.std || IMAGENET_STD;
+  const pooling = spec.pooling || 'cls+mean';
+  const batchSize = rgbList.length;
+  const perImageLen = 3 * size * size;
+
+  const batchData = new Float32Array(batchSize * perImageLen);
+  for (let b = 0; b < batchSize; b++) {
+    batchData.set(rgbToChwFloat32(rgbList[b], size, mean, std), b * perImageLen);
+  }
+
+  const inputName = session.inputNames[0] || 'pixel_values';
+  const inputTensor = new ort.Tensor('float32', batchData, [batchSize, 3, size, size]);
+  const outputs = await session.run({ [inputName]: inputTensor });
+
+  const results = new Array(batchSize);
+  for (let b = 0; b < batchSize; b++) {
+    results[b] = extractEmbeddingFromOutput(outputs, session, pooling, b, batchSize);
+  }
+  return results;
+}
+
+/**
+ * Run a vision ONNX model (DINOv2 or SigLIP) on RGB pixels and return an L2-normalized Float32Array.
+ */
+async function computeVisionEmbedding(rgb, modelPath, modelSpec = null) {
+  const [embedding] = await computeVisionEmbeddingsBatch([rgb], modelPath, modelSpec);
+  return embedding ?? null;
 }
 
 async function resolvePhotoSourcePath(photo) {
@@ -315,6 +345,51 @@ async function extractPhotoFeatures(photo, { modelPath = null, modelId = null, n
   return { embedding, colorHist };
 }
 
+async function extractPhotoFeaturesBatch(photos, { modelPath = null, modelId = null, nativeImage = null, ffmpegPath = null } = {}) {
+  const spec = modelPath ? getModelSpec(modelId) : null;
+  const size = spec?.inputSize || INPUT_SIZE;
+
+  const decoded = await Promise.all(photos.map(async (photo) => {
+    const sourcePath = await resolvePhotoSourcePath(photo);
+    const rgb = await decodeImageToRgb(sourcePath, size, { nativeImage, ffmpegPath });
+    const colorHist = rgb ? computeColorHistogram(rgb, size) : null;
+    return { photo, rgb, colorHist };
+  }));
+
+  const validIndices = [];
+  const validRgbs = [];
+  for (let i = 0; i < decoded.length; i++) {
+    if (decoded[i].rgb) {
+      validIndices.push(i);
+      validRgbs.push(decoded[i].rgb);
+    }
+  }
+
+  const embeddings = new Array(photos.length).fill(null);
+  if (modelPath && validRgbs.length > 0) {
+    try {
+      const batchEmbeddings = await computeVisionEmbeddingsBatch(validRgbs, modelPath, spec);
+      for (let j = 0; j < validIndices.length; j++) {
+        embeddings[validIndices[j]] = batchEmbeddings[j] ?? null;
+      }
+    } catch (err) {
+      log.warn('[shoot-embeddings] Batch inference failed, retrying per photo:', err?.message || err);
+      for (let j = 0; j < validIndices.length; j++) {
+        try {
+          embeddings[validIndices[j]] = await computeVisionEmbedding(validRgbs[j], modelPath, spec);
+        } catch (singleErr) {
+          log.warn(`[shoot-embeddings] Inference failed for ${decoded[validIndices[j]].photo.filename || decoded[validIndices[j]].photo.path}:`, singleErr?.message || singleErr);
+        }
+      }
+    }
+  }
+
+  return decoded.map((entry, idx) => ({
+    embedding: embeddings[idx],
+    colorHist: entry.colorHist,
+  }));
+}
+
 function float32ToBuffer(vec) {
   if (!vec) return null;
   return Buffer.from(vec.buffer, vec.byteOffset, vec.byteLength);
@@ -339,7 +414,9 @@ module.exports = {
   decodeImageToRgb,
   decodeImageToRgb224,
   computeVisionEmbedding,
+  computeVisionEmbeddingsBatch,
   extractPhotoFeatures,
+  extractPhotoFeaturesBatch,
   float32ToBuffer,
   bufferToFloat32,
 };
