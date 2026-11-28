@@ -227,17 +227,6 @@ async function resolveBestAvailableModel(userDataDir, preferredModelId = null, {
     const status = await getModelStatus(userDataDir, id, { useGpuAcceleration });
     if (status.available) return status;
   }
-  // If GPU mode is enabled but no FP16 model is downloaded yet, fall back to any downloaded q8 model
-  if (useGpuAcceleration) {
-    if (preferredModelId && (isHybridModelId(preferredModelId) || SHOOT_MODELS[preferredModelId])) {
-      const q8Pref = await getModelStatus(userDataDir, preferredModelId, { hybridModels, useGpuAcceleration: false });
-      if (q8Pref.available) return q8Pref;
-    }
-    for (const id of MODEL_PRIORITY) {
-      const q8Status = await getModelStatus(userDataDir, id, { useGpuAcceleration: false });
-      if (q8Status.available) return q8Status;
-    }
-  }
   return getModelStatus(userDataDir, preferredModelId || DEFAULT_MODEL_ID, { hybridModels, useGpuAcceleration });
 }
 

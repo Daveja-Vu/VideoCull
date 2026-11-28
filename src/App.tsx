@@ -1389,7 +1389,7 @@ export default function App() {
     return () => { unsub(); };
   }, []);
 
-  const handleGroupPhotoShoots = useCallback(async (options?: { useAiModel?: boolean; modelId?: string }) => {
+  const handleGroupPhotoShoots = useCallback(async (options?: { useAiModel?: boolean; modelId?: string; skipAutoDownload?: boolean }) => {
     const api = window.electronAPI;
     if (!api?.groupPhotoShoots) return;
     const state = useStore.getState();
@@ -1410,11 +1410,59 @@ export default function App() {
     const hybridModels = state.settings.shootGrouping?.hybridModels;
     const useGpuAcceleration = state.settings.shootGrouping?.useGpuAcceleration ?? false;
     state.setShootGroupsMode(true);
-    state.setIsGroupingShoots(true);
-    state.setShootGroupingProgress({ phase: 'embedding', current: 0, total: candidates.length, message: 'Starting shoot analysis...' });
+
+    // Check fresh model availability for the active precision (FP16 when GPU acceleration is on, INT8 otherwise).
+    // If GPU acceleration is enabled (or the user explicitly chose a model) and that variant isn't downloaded yet,
+    // download it automatically instead of silently running a different model or falling back to INT8 CPU.
+    if (useAiModel && requestedModelId && !options?.skipAutoDownload && api.getShootModelStatus && api.downloadShootModel) {
+      try {
+        const status = await api.getShootModelStatus(hybridModels, useGpuAcceleration);
+        if (Array.isArray(status?.models)) {
+          useStore.getState().setShootModels(status.models);
+          const target = status.models.find((m) => m.modelId === requestedModelId);
+          const anyModelDownloaded = status.models.some((m) => !m.isHybrid && (m.q8Available || m.fp16Available || m.available));
+          if (target && !target.available && (useGpuAcceleration || anyModelDownloaded)) {
+            const precisionLabel = useGpuAcceleration ? ' (FP16 GPU)' : '';
+            const label = `${target.shortLabel || requestedModelId}${precisionLabel}`;
+            useStore.getState().setIsGroupingShoots(true);
+            useStore.getState().setShootGroupingProgress({
+              phase: 'downloading',
+              current: 0,
+              total: 100,
+              percent: 0,
+              message: `Downloading ${label}...`,
+            });
+            const dlRes = await api.downloadShootModel(requestedModelId, hybridModels, useGpuAcceleration);
+            if (dlRes.status === 'cancelled') {
+              useStore.getState().setIsGroupingShoots(false);
+              useStore.getState().setShootGroupingProgress(null);
+              return;
+            }
+            if (dlRes.status === 'error') {
+              pushToast({
+                title: 'Model download failed',
+                detail: dlRes.error || `Could not download ${label}.`,
+                kind: 'error',
+              });
+              useStore.getState().setIsGroupingShoots(false);
+              useStore.getState().setShootGroupingProgress(null);
+              return;
+            }
+            if (Array.isArray(dlRes.model?.models)) {
+              useStore.getState().setShootModels(dlRes.model.models);
+            }
+          }
+        }
+      } catch {
+        // Proceed with grouping; backend will handle fallback cleanly
+      }
+    }
+
+    useStore.getState().setIsGroupingShoots(true);
+    useStore.getState().setShootGroupingProgress({ phase: 'embedding', current: 0, total: candidates.length, message: 'Starting shoot analysis...' });
     try {
       const result = await api.groupPhotoShoots(candidates, {
-        tightness: state.shootGroupingTightness,
+        tightness: useStore.getState().shootGroupingTightness,
         useAiModel,
         modelId: requestedModelId,
         hybridModels,
@@ -1472,7 +1520,7 @@ export default function App() {
           detail: `Re-grouping photos with ${label}...`,
           kind: 'success',
         });
-        await handleGroupPhotoShoots({ useAiModel: true, modelId });
+        await handleGroupPhotoShoots({ useAiModel: true, modelId, skipAutoDownload: true });
       } else if (res.status === 'error') {
         pushToast({
           title: 'Model download failed',

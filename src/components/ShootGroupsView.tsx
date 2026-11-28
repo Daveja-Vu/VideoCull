@@ -52,6 +52,7 @@ export default function ShootGroupsView({
   const activeModelId = useStore((s) => s.shootActiveModelId);
   const modelAvailable = useStore((s) => s.shootModelAvailable);
   const shootModels = useStore((s) => s.shootModels);
+  const useGpuAcceleration = useStore((s) => Boolean(s.settings.shootGrouping?.useGpuAcceleration));
   const isGrouping = useStore((s) => s.isGroupingShoots);
   const progress = useStore((s) => s.shootGroupingProgress);
   const setShootGroupsMode = useStore((s) => s.setShootGroupsMode);
@@ -154,7 +155,10 @@ export default function ShootGroupsView({
               >
                 {shootModels.map((model) => (
                   <option key={model.modelId} value={model.modelId}>
-                    {model.label || model.modelId} {model.available ? '✓' : `(~${model.expectedSizeMb} MB)`}
+                    {model.label || model.modelId}{' '}
+                    {model.available
+                      ? (useGpuAcceleration ? '✓ FP16 GPU' : '✓')
+                      : `(~${model.expectedSizeMb} MB${useGpuAcceleration ? ' FP16' : ''})`}
                   </option>
                 ))}
                 <option value="color-exif-v1">Color &amp; EXIF only (No AI)</option>
@@ -163,7 +167,7 @@ export default function ShootGroupsView({
           ) : (
             <span className={`shoot-engine-badge ${usedAiModel ? 'is-ai' : ''}`}>
               <Sparkles size={12} />
-              {usedAiModel ? 'AI Vision (DINOv2)' : 'Color & EXIF'}
+              {usedAiModel ? (useGpuAcceleration ? 'AI Vision (GPU · FP16)' : 'AI Vision (CPU · INT8)') : 'Color & EXIF'}
             </span>
           )}
         </div>
