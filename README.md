@@ -25,6 +25,9 @@
 
 </div>
 
+> [!NOTE]
+> **Fork & Proof of Concept:** This repository is a proof-of-concept fork exploring photo culling, photo shoot grouping, and related workflow enhancements in VideoCull. Huge thanks to the original author, [StippieDot](https://github.com/StippieDot), for creating and maintaining the upstream [VideoCull](https://github.com/StippieDot/VideoCull) project!
+
 VideoCull is a free, open-source app for Windows, macOS and Linux for local video and photo collections that are too large or messy to review file by file: downloaded videos, photo libraries, old archives and backups, external drives, screen recordings, and camera footage. It samples several frames from every video (and EXIF-oriented thumbnails for every photo) and lays them out in a grid, so you can identify items without opening each one.
 
 Make Keep, Delete, and Skip decisions from the grid or work through a focused keyboard queue. Play and scrub uncertain clips inside the app, view full-resolution photos, move files directly into mapped folders with `1`–`9`/`0` hotkeys, add ratings or favorites, and find exact copies and visually similar videos or photos as separate comparison groups.
