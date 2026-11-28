@@ -24,7 +24,7 @@ import {
   FolderOpen, Folder, RefreshCw, Play, Trash2, Filter,
   ArrowUpDown, X, Maximize2, Settings, ChevronDown,
   Heart, Star, AlertTriangle, Volume2, VolumeX, CopyCheck, Grid3X3, List, CircleHelp, Moon, Sun, History, FolderPlus, FolderMinus, ArrowLeft,
-  Search, SlidersHorizontal, ListChecks, Film, Image, Layers
+  Search, SlidersHorizontal, ListChecks, Film, Image, Layers, Check, Copy, FolderInput
 } from 'lucide-react';
 import './Sidebar.css';
 
@@ -916,6 +916,9 @@ export default function Sidebar({
 
   const isDeleting = useStore((s) => s.isDeleting);
   const setIsDeleting = useStore((s) => s.setIsDeleting);
+  const moveKeptVideosToFolder = useStore((s) => s.moveKeptVideosToFolder);
+  const copyKeptVideosToFolder = useStore((s) => s.copyKeptVideosToFolder);
+  const [isTransferringKept, setIsTransferringKept] = useState<'move' | 'copy' | null>(null);
   const [showRecents, setShowRecents] = useState(false);
   const switcherRef = useRef<HTMLButtonElement>(null);
   const [switcherAt, setSwitcherAt] = useState<{ x: number; y: number } | null>(null);
@@ -1050,6 +1053,55 @@ export default function Sidebar({
   ];
   const reviewedPercent = stats.total > 0 ? Math.round(((stats.total - stats.pending) / stats.total) * 100) : 0;
   const showReview = filteredVideoCount > 0 && !duplicateGroupsMode;
+  const handleKeepTransfer = async (mode: 'move' | 'copy') => {
+    if (isTransferringKept || isScanning || isDeleting || stats.keep === 0) return;
+    const targetFolder = await window.electronAPI?.selectDirectory();
+    if (!targetFolder) return;
+    setIsTransferringKept(mode);
+    try {
+      if (mode === 'move') {
+        await moveKeptVideosToFolder(targetFolder);
+      } else {
+        await copyKeptVideosToFolder(targetFolder);
+      }
+    } finally {
+      setIsTransferringKept(null);
+    }
+  };
+
+  const keepCard = stats.total > 0 && stats.keep > 0 ? (
+    <div className="sidebar-keep-card">
+      <Check size={15} aria-hidden="true" />
+      <span className="sidebar-keep-summary">
+        <span className="sidebar-keep-count">{stats.keep.toLocaleString()} kept</span>
+      </span>
+      <div className="sidebar-keep-actions">
+        <button
+          type="button"
+          className="sidebar-keep-btn"
+          onClick={() => void handleKeepTransfer('move')}
+          disabled={isTransferringKept !== null || isScanning || isDeleting}
+          title="Move all Keep-marked files to a chosen folder (can be undone)"
+          aria-label={`Move ${stats.keep} kept files to folder`}
+        >
+          <FolderInput size={12} aria-hidden="true" />
+          {isTransferringKept === 'move' ? 'Moving...' : 'Move'}
+        </button>
+        <button
+          type="button"
+          className="sidebar-keep-btn"
+          onClick={() => void handleKeepTransfer('copy')}
+          disabled={isTransferringKept !== null || isScanning || isDeleting}
+          title="Copy all Keep-marked files to a chosen folder"
+          aria-label={`Copy ${stats.keep} kept files to folder`}
+        >
+          <Copy size={12} aria-hidden="true" />
+          {isTransferringKept === 'copy' ? 'Copying...' : 'Copy'}
+        </button>
+      </div>
+    </div>
+  ) : null;
+
   const deleteCard = stats.total > 0 && stats.delete > 0 ? (
     <div className="sidebar-delete-card">
       <Trash2 size={16} aria-hidden="true" />
@@ -1486,6 +1538,7 @@ export default function Sidebar({
       )}
 
       <div className="sidebar-footer">
+        {keepCard}
         {showReview && deleteCard}
 
         <div className="sidebar-footer-row">

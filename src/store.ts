@@ -2711,6 +2711,164 @@ const useStore = create<VideoStore>((set, get) => ({
     return true;
   },
 
+  moveKeptVideosToFolder: async (targetFolder: string) => {
+    const stateBefore = get();
+    const trimmedTarget = targetFolder.trim();
+    if (!trimmedTarget || !window.electronAPI?.moveVideosToFolder) return false;
+
+    const keptVideos = stateBefore.videos.filter((v) => v.status === 'keep');
+    if (keptVideos.length === 0) return false;
+
+    const displayLabel = folderLabel(trimmedTarget);
+    let results: Awaited<ReturnType<NonNullable<typeof window.electronAPI>['moveVideosToFolder']>>;
+    try {
+      results = await window.electronAPI.moveVideosToFolder(
+        keptVideos.map((v) => v.path),
+        trimmedTarget,
+      );
+    } catch (err) {
+      get().pushToast({
+        title: `Could not move kept files to ${displayLabel}`,
+        detail: err instanceof Error ? err.message : 'File move failed.',
+        kind: 'error',
+      });
+      return false;
+    }
+
+    const succeededByPath = new Map(
+      results
+        .filter((r) => r.success && r.newPath)
+        .map((r) => [r.path, r]),
+    );
+    const failed = results.filter((r) => !r.success);
+
+    if (succeededByPath.size === 0) {
+      get().pushToast({
+        title: `Could not move kept files to ${displayLabel}`,
+        detail: failed[0]?.error || 'File move failed.',
+        kind: 'error',
+      });
+      return false;
+    }
+
+    const currentState = get();
+    const movedFiles: NonNullable<UndoEntry['movedFiles']> = [];
+    const previousStatuses: Record<string, VideoStatus> = {};
+    const movedOldIds = new Set<string>();
+
+    const isDestInLoadedSession = (destFilePath: string): boolean => {
+      const destDir = destFilePath.slice(0, Math.max(destFilePath.lastIndexOf('/'), destFilePath.lastIndexOf('\\')));
+      return currentState.directories.some((root) => (
+        currentState.includeSubfolders
+          ? isPathInsideRoot(destFilePath, root)
+          : normalizeFolder(destDir) === normalizeFolder(root)
+      ));
+    };
+
+    const nextVideos: Video[] = [];
+    for (const video of currentState.videos) {
+      const moveResult = succeededByPath.get(video.path);
+      if (!moveResult || !moveResult.newPath) {
+        nextVideos.push(video);
+        continue;
+      }
+      movedOldIds.add(video.id);
+      previousStatuses[video.id] = video.status;
+      movedFiles.push({
+        videoSnapshot: video,
+        fromPath: video.path,
+        toPath: moveResult.newPath,
+        newId: moveResult.newId ?? null,
+      });
+      if (isDestInLoadedSession(moveResult.newPath)) {
+        nextVideos.push({
+          ...video,
+          id: moveResult.newId || video.id,
+          path: moveResult.newPath,
+        });
+      }
+    }
+
+    const undoEntry: UndoEntry = {
+      label: `Move kept to ${displayLabel} · ${movedFiles.length} ${movedFiles.length === 1 ? 'file' : 'files'}`,
+      changes: [],
+      previousStatus: 'keep',
+      previousIndex: currentState.reviewIndex,
+      previousStatuses,
+      movedFiles,
+    };
+
+    const stateAfter = { ...currentState, videos: nextVideos };
+    const filteredVideos = computeFiltered(stateAfter);
+
+    set({
+      videos: nextVideos,
+      filteredVideos,
+      stats: computeStats(nextVideos),
+      sidebarAggregates: computeSidebarAggregates(nextVideos),
+      undoStack: [...currentState.undoStack, undoEntry],
+      redoStack: [],
+      gridSelectionIds: new Set(Array.from(currentState.gridSelectionIds).filter((id) => !movedOldIds.has(id))),
+    });
+
+    get().pushToast({
+      title: `Moved ${movedFiles.length} kept ${movedFiles.length === 1 ? 'file' : 'files'} to "${displayLabel}"`,
+      detail: failed.length > 0
+        ? `${failed.length} failed (${failed[0]?.error})`
+        : trimmedTarget,
+      kind: failed.length > 0 ? 'warning' : 'success',
+      actionLabel: 'Undo',
+      action: () => get().undo(),
+    });
+    return true;
+  },
+
+  copyKeptVideosToFolder: async (targetFolder: string) => {
+    const stateBefore = get();
+    const trimmedTarget = targetFolder.trim();
+    if (!trimmedTarget || !window.electronAPI?.copyVideosToFolder) return false;
+
+    const keptVideos = stateBefore.videos.filter((v) => v.status === 'keep');
+    if (keptVideos.length === 0) return false;
+
+    const displayLabel = folderLabel(trimmedTarget);
+    let results: Awaited<ReturnType<NonNullable<typeof window.electronAPI>['copyVideosToFolder']>>;
+    try {
+      results = await window.electronAPI.copyVideosToFolder(
+        keptVideos.map((v) => v.path),
+        trimmedTarget,
+      );
+    } catch (err) {
+      get().pushToast({
+        title: `Could not copy kept files to ${displayLabel}`,
+        detail: err instanceof Error ? err.message : 'File copy failed.',
+        kind: 'error',
+      });
+      return false;
+    }
+
+    const succeeded = results.filter((r) => r.success);
+    const failed = results.filter((r) => !r.success);
+
+    if (succeeded.length === 0) {
+      get().pushToast({
+        title: `Could not copy kept files to ${displayLabel}`,
+        detail: failed[0]?.error || 'File copy failed.',
+        kind: 'error',
+      });
+      return false;
+    }
+
+    get().pushToast({
+      title: `Copied ${succeeded.length} kept ${succeeded.length === 1 ? 'file' : 'files'} to "${displayLabel}"`,
+      detail: failed.length > 0
+        ? `${failed.length} skipped or failed (${failed[0]?.error})`
+        : trimmedTarget,
+      kind: failed.length > 0 ? 'warning' : 'success',
+    });
+    return true;
+  },
+
   addBookmark: (videoId, time) => {
     const rounded = Math.round(time * 10) / 10;
     const existing = get().videos.find((v) => v.id === videoId)?.bookmarks ?? [];

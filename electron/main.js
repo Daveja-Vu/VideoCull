@@ -3401,6 +3401,90 @@ ipcMain.handle('move-videos-to-folder', async (_event, filePaths, targetFolder) 
   return results;
 });
 
+ipcMain.handle('copy-videos-to-folder', async (_event, filePaths, targetFolder) => {
+  const results = [];
+  if (!targetFolder || typeof targetFolder !== 'string' || !targetFolder.trim()) {
+    return (Array.isArray(filePaths) ? filePaths : []).map((filePath) => ({
+      path: String(filePath || ''),
+      success: false,
+      error: 'No destination folder specified.',
+    }));
+  }
+  const resolvedTargetFolder = path.resolve(targetFolder.trim());
+  try {
+    await fs.mkdir(resolvedTargetFolder, { recursive: true });
+  } catch (err) {
+    return (Array.isArray(filePaths) ? filePaths : []).map((filePath) => ({
+      path: String(filePath || ''),
+      success: false,
+      error: `Cannot create destination folder: ${err?.message || String(err)}`,
+    }));
+  }
+
+  const validPaths = await filterLoadedDeletionPaths({
+    filePaths,
+    isValidLoadedPath,
+    onReject: (filePath) => {
+      log.warn(`[copy-videos-to-folder] Rejected path outside loaded directory: ${filePath}`);
+      results.push({ path: filePath, success: false, error: 'Path is outside the loaded directory scope.' });
+    },
+  });
+
+  for (const filePath of validPaths) {
+    const realPath = knownRealPathsByPath.get(filePath) ?? filePath;
+    const expectedIdentity = knownVideoIdentitiesByPath.get(filePath);
+    const identityMatches = await matchesFileIdentityAtPath({
+      filePath: realPath,
+      expectedIdentity,
+      statPath: fs.stat,
+    });
+    if (!identityMatches) {
+      results.push({
+        path: filePath,
+        success: false,
+        error: 'File changed since it was scanned. Scan again before copying.',
+      });
+      continue;
+    }
+
+    const destPath = path.join(resolvedTargetFolder, path.basename(filePath));
+    if (path.resolve(destPath) === path.resolve(realPath)) {
+      results.push({
+        path: filePath,
+        success: false,
+        error: 'Source and destination paths are the same.',
+      });
+      continue;
+    }
+
+    if (await pathExists(destPath)) {
+      results.push({
+        path: filePath,
+        success: false,
+        error: 'A file with that name already exists in the destination folder.',
+      });
+      continue;
+    }
+
+    try {
+      await fs.copyFile(realPath, destPath);
+      results.push({
+        path: filePath,
+        newPath: destPath,
+        success: true,
+      });
+    } catch (err) {
+      results.push({
+        path: filePath,
+        success: false,
+        error: err?.message || String(err),
+      });
+    }
+  }
+
+  return results;
+});
+
 ipcMain.handle('restore-moved-videos', async (_event, moves) => {
   const results = [];
   for (const move of Array.isArray(moves) ? moves : []) {

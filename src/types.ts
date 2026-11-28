@@ -175,6 +175,13 @@ export interface MoveVideoResult {
   error?: string;
 }
 
+export interface CopyVideoResult {
+  path: string;
+  newPath?: string;
+  success: boolean;
+  error?: string;
+}
+
 export interface RestoreMovedVideoResult {
   path: string;
   fromPath: string;
@@ -816,6 +823,8 @@ export interface VideoStore {
   movePhotoToShootGroup: (photoId: string, targetGroupId: string) => void;
   reviewShootGroup: (groupId: string, startPhotoId?: string) => void;
   moveShootGroupToSubdirectory: (groupId: string, subfolderName: string) => Promise<boolean>;
+  moveKeptVideosToFolder: (targetFolder: string) => Promise<boolean>;
+  copyKeptVideosToFolder: (targetFolder: string) => Promise<boolean>;
   setGridSelectionIds: (ids: Set<string> | ((prev: Set<string>) => Set<string>)) => void;
   setGridSelectionAnchorId: (videoId: string | null) => void;
   clearGridSelection: () => void;
@@ -1110,6 +1119,7 @@ export interface ElectronAPI {
   batchDelete: (filePaths: string[]) => Promise<DeleteResult[]>;
   permanentlyDelete: (filePaths: string[]) => Promise<DeleteResult[]>;
   moveVideosToFolder: (filePaths: string[], targetFolder: string) => Promise<MoveVideoResult[]>;
+  copyVideosToFolder: (filePaths: string[], targetFolder: string) => Promise<CopyVideoResult[]>;
   restoreMovedVideos: (moves: Array<{ fromPath: string; toPath: string }>) => Promise<RestoreMovedVideoResult[]>;
   exportReport: (videos: Video[], dirPaths: string[]) => Promise<'saved' | 'cancelled' | 'error'>;
   chooseReportScope: () => Promise<'all' | 'filtered' | null>;

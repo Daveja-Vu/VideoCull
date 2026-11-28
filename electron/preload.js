@@ -111,6 +111,7 @@ const electronAPI = {
   batchDelete: (filePaths) => ipcRenderer.invoke('batch-delete', filePaths),
   permanentlyDelete: (filePaths) => ipcRenderer.invoke('permanently-delete', filePaths),
   moveVideosToFolder: (filePaths, targetFolder) => ipcRenderer.invoke('move-videos-to-folder', filePaths, targetFolder),
+  copyVideosToFolder: (filePaths, targetFolder) => ipcRenderer.invoke('copy-videos-to-folder', filePaths, targetFolder),
   restoreMovedVideos: (moves) => ipcRenderer.invoke('restore-moved-videos', moves),
   exportReport: (videos, dirPaths) => ipcRenderer.invoke('export-report', videos, dirPaths),
   chooseReportScope: () => ipcRenderer.invoke('choose-report-scope'),
