@@ -67,6 +67,7 @@ export const DEFAULT_SHOOT_GROUPING_SETTINGS: ShootGroupingSettings = {
   hybridModels: ['siglip2-base-384-q8', 'dinov2-base-q8'],
   defaultTightness: 0.55,
   useExifDates: true,
+  useGpuAcceleration: false,
 };
 
 export const DEFAULT_DUPLICATE_SETTINGS: DuplicateSettings = {
@@ -361,7 +362,10 @@ export function migrateSettings(raw: Record<string, unknown>): Partial<AppSettin
   const useExifDates = typeof rawShoot.useExifDates === 'boolean'
     ? rawShoot.useExifDates
     : DEFAULT_SHOOT_GROUPING_SETTINGS.useExifDates;
-  result.shootGrouping = { defaultModelId, hybridModels, defaultTightness, useExifDates };
+  const useGpuAcceleration = typeof rawShoot.useGpuAcceleration === 'boolean'
+    ? rawShoot.useGpuAcceleration
+    : DEFAULT_SHOOT_GROUPING_SETTINGS.useGpuAcceleration;
+  result.shootGrouping = { defaultModelId, hybridModels, defaultTightness, useExifDates, useGpuAcceleration };
 
   return result as Partial<AppSettings>;
 }

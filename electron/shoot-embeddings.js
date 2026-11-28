@@ -10,7 +10,7 @@ const IMAGENET_STD = [0.229, 0.224, 0.225];
 
 let cachedOrt = null;
 let cachedSession = null;
-let cachedSessionPath = null;
+let cachedSessionKey = null;
 
 function getOrt() {
   if (cachedOrt === false) return null;
@@ -25,10 +25,11 @@ function getOrt() {
   }
 }
 
-async function getInferenceSession(modelPath) {
+async function getInferenceSession(modelPath, { useGpu = false } = {}) {
   const ort = getOrt();
   if (!ort) return null;
-  if (cachedSession && cachedSessionPath === modelPath) return cachedSession;
+  const sessionKey = `${modelPath}|${useGpu ? 'webgpu' : 'cpu'}`;
+  if (cachedSession && cachedSessionKey === sessionKey) return cachedSession;
 
   if (cachedSession) {
     try {
@@ -37,15 +38,28 @@ async function getInferenceSession(modelPath) {
       // ignore release error
     }
     cachedSession = null;
-    cachedSessionPath = null;
+    cachedSessionKey = null;
   }
 
-  const session = await ort.InferenceSession.create(modelPath, {
-    executionProviders: ['cpu'],
-    graphOptimizationLevel: 'all',
-  });
+  let session = null;
+  if (useGpu) {
+    try {
+      session = await ort.InferenceSession.create(modelPath, {
+        executionProviders: ['webgpu', 'cpu'],
+        graphOptimizationLevel: 'all',
+      });
+    } catch (err) {
+      log.warn('[shoot-embeddings] WebGPU session creation failed, falling back to CPU:', err?.message || err);
+    }
+  }
+  if (!session) {
+    session = await ort.InferenceSession.create(modelPath, {
+      executionProviders: ['cpu'],
+      graphOptimizationLevel: 'all',
+    });
+  }
   cachedSession = session;
-  cachedSessionPath = modelPath;
+  cachedSessionKey = sessionKey;
   return session;
 }
 
@@ -272,12 +286,12 @@ function extractEmbeddingFromOutput(outputs, session, pooling, batchIdx, batchSi
  * Run a vision ONNX model (DINOv2 or SigLIP) on a batch of RGB buffers [B, 3, size, size]
  * and return an array of L2-normalized Float32Arrays.
  */
-async function computeVisionEmbeddingsBatch(rgbList, modelPath, modelSpec = null) {
+async function computeVisionEmbeddingsBatch(rgbList, modelPath, modelSpec = null, { useGpu = false } = {}) {
   const ort = getOrt();
   if (!ort || !modelPath || !Array.isArray(rgbList) || rgbList.length === 0) {
     return rgbList.map(() => null);
   }
-  const session = await getInferenceSession(modelPath);
+  const session = await getInferenceSession(modelPath, { useGpu });
   if (!session) return rgbList.map(() => null);
 
   const spec = modelSpec || getModelSpec();
@@ -307,8 +321,8 @@ async function computeVisionEmbeddingsBatch(rgbList, modelPath, modelSpec = null
 /**
  * Run a vision ONNX model (DINOv2 or SigLIP) on RGB pixels and return an L2-normalized Float32Array.
  */
-async function computeVisionEmbedding(rgb, modelPath, modelSpec = null) {
-  const [embedding] = await computeVisionEmbeddingsBatch([rgb], modelPath, modelSpec);
+async function computeVisionEmbedding(rgb, modelPath, modelSpec = null, options = {}) {
+  const [embedding] = await computeVisionEmbeddingsBatch([rgb], modelPath, modelSpec, options);
   return embedding ?? null;
 }
 
@@ -325,7 +339,7 @@ async function resolvePhotoSourcePath(photo) {
   return photo.path;
 }
 
-async function extractPhotoFeatures(photo, { modelPath = null, modelId = null, nativeImage = null, ffmpegPath = null } = {}) {
+async function extractPhotoFeatures(photo, { modelPath = null, modelId = null, useGpu = false, nativeImage = null, ffmpegPath = null } = {}) {
   const spec = modelPath ? getModelSpec(modelId) : null;
   const size = spec?.inputSize || INPUT_SIZE;
   const sourcePath = await resolvePhotoSourcePath(photo);
@@ -337,7 +351,7 @@ async function extractPhotoFeatures(photo, { modelPath = null, modelId = null, n
   let embedding = null;
   if (modelPath) {
     try {
-      embedding = await computeVisionEmbedding(rgb, modelPath, spec);
+      embedding = await computeVisionEmbedding(rgb, modelPath, spec, { useGpu });
     } catch (err) {
       log.warn(`[shoot-embeddings] Inference failed for ${photo.filename || photo.path}:`, err?.message || err);
     }
@@ -345,7 +359,7 @@ async function extractPhotoFeatures(photo, { modelPath = null, modelId = null, n
   return { embedding, colorHist };
 }
 
-async function extractPhotoFeaturesBatch(photos, { modelPath = null, modelId = null, nativeImage = null, ffmpegPath = null } = {}) {
+async function extractPhotoFeaturesBatch(photos, { modelPath = null, modelId = null, useGpu = false, nativeImage = null, ffmpegPath = null } = {}) {
   const spec = modelPath ? getModelSpec(modelId) : null;
   const size = spec?.inputSize || INPUT_SIZE;
 
@@ -368,7 +382,7 @@ async function extractPhotoFeaturesBatch(photos, { modelPath = null, modelId = n
   const embeddings = new Array(photos.length).fill(null);
   if (modelPath && validRgbs.length > 0) {
     try {
-      const batchEmbeddings = await computeVisionEmbeddingsBatch(validRgbs, modelPath, spec);
+      const batchEmbeddings = await computeVisionEmbeddingsBatch(validRgbs, modelPath, spec, { useGpu });
       for (let j = 0; j < validIndices.length; j++) {
         embeddings[validIndices[j]] = batchEmbeddings[j] ?? null;
       }
@@ -376,7 +390,7 @@ async function extractPhotoFeaturesBatch(photos, { modelPath = null, modelId = n
       log.warn('[shoot-embeddings] Batch inference failed, retrying per photo:', err?.message || err);
       for (let j = 0; j < validIndices.length; j++) {
         try {
-          embeddings[validIndices[j]] = await computeVisionEmbedding(validRgbs[j], modelPath, spec);
+          embeddings[validIndices[j]] = await computeVisionEmbedding(validRgbs[j], modelPath, spec, { useGpu });
         } catch (singleErr) {
           log.warn(`[shoot-embeddings] Inference failed for ${decoded[validIndices[j]].photo.filename || decoded[validIndices[j]].photo.path}:`, singleErr?.message || singleErr);
         }

@@ -19,6 +19,9 @@ const SHOOT_MODELS = {
     filename: 'dinov2-small-q8.onnx',
     url: 'https://huggingface.co/Xenova/dinov2-small/resolve/main/onnx/model_quantized.onnx',
     expectedSizeMb: 22,
+    fp16Filename: 'dinov2-small-fp16.onnx',
+    fp16Url: 'https://huggingface.co/Xenova/dinov2-small/resolve/main/onnx/model_fp16.onnx',
+    fp16SizeMb: 42,
     inputSize: 224,
     mean: [0.485, 0.456, 0.406],
     std: [0.229, 0.224, 0.225],
@@ -32,6 +35,9 @@ const SHOOT_MODELS = {
     filename: 'dinov2-base-q8.onnx',
     url: 'https://huggingface.co/Xenova/dinov2-base/resolve/main/onnx/model_quantized.onnx',
     expectedSizeMb: 87,
+    fp16Filename: 'dinov2-base-fp16.onnx',
+    fp16Url: 'https://huggingface.co/Xenova/dinov2-base/resolve/main/onnx/model_fp16.onnx',
+    fp16SizeMb: 165,
     inputSize: 224,
     mean: [0.485, 0.456, 0.406],
     std: [0.229, 0.224, 0.225],
@@ -45,6 +51,9 @@ const SHOOT_MODELS = {
     filename: 'dinov2-large-q8.onnx',
     url: 'https://huggingface.co/Xenova/dinov2-large/resolve/main/onnx/model_quantized.onnx',
     expectedSizeMb: 297,
+    fp16Filename: 'dinov2-large-fp16.onnx',
+    fp16Url: 'https://huggingface.co/Xenova/dinov2-large/resolve/main/onnx/model_fp16.onnx',
+    fp16SizeMb: 581,
     inputSize: 224,
     mean: [0.485, 0.456, 0.406],
     std: [0.229, 0.224, 0.225],
@@ -58,6 +67,9 @@ const SHOOT_MODELS = {
     filename: 'siglip-base-384-q8.onnx',
     url: 'https://huggingface.co/Xenova/siglip-base-patch16-384/resolve/main/onnx/vision_model_quantized.onnx',
     expectedSizeMb: 95,
+    fp16Filename: 'siglip-base-384-fp16.onnx',
+    fp16Url: 'https://huggingface.co/Xenova/siglip-base-patch16-384/resolve/main/onnx/vision_model_fp16.onnx',
+    fp16SizeMb: 178,
     inputSize: 384,
     mean: [0.5, 0.5, 0.5],
     std: [0.5, 0.5, 0.5],
@@ -71,6 +83,9 @@ const SHOOT_MODELS = {
     filename: 'siglip2-base-384-q8.onnx',
     url: 'https://huggingface.co/onnx-community/siglip2-base-patch16-384-ONNX/resolve/main/onnx/vision_model_quantized.onnx',
     expectedSizeMb: 91,
+    fp16Filename: 'siglip2-base-384-fp16.onnx',
+    fp16Url: 'https://huggingface.co/onnx-community/siglip2-base-patch16-384-ONNX/resolve/main/onnx/vision_model_fp16.onnx',
+    fp16SizeMb: 178,
     inputSize: 384,
     mean: [0.5, 0.5, 0.5],
     std: [0.5, 0.5, 0.5],
@@ -84,6 +99,9 @@ const SHOOT_MODELS = {
     filename: 'siglip2-so400m-384-q8.onnx',
     url: 'https://huggingface.co/onnx-community/siglip2-so400m-patch14-384-ONNX/resolve/main/onnx/vision_model_quantized.onnx',
     expectedSizeMb: 414,
+    fp16Filename: 'siglip2-so400m-384-fp16.onnx',
+    fp16Url: 'https://huggingface.co/onnx-community/siglip2-so400m-patch14-384-ONNX/resolve/main/onnx/vision_model_fp16.onnx',
+    fp16SizeMb: 817,
     inputSize: 384,
     mean: [0.5, 0.5, 0.5],
     std: [0.5, 0.5, 0.5],
@@ -123,15 +141,30 @@ function getModelsDir(userDataDir) {
   return path.join(userDataDir, 'models');
 }
 
-function getModelPath(userDataDir, modelId = DEFAULT_MODEL_ID) {
+function getModelPath(userDataDir, modelId = DEFAULT_MODEL_ID, { precision = 'q8' } = {}) {
   const spec = getModelSpec(modelId);
-  return path.join(getModelsDir(userDataDir), spec.filename);
+  const filename = precision === 'fp16' && spec.fp16Filename ? spec.fp16Filename : spec.filename;
+  return path.join(getModelsDir(userDataDir), filename);
 }
 
-async function getModelStatus(userDataDir, modelId = DEFAULT_MODEL_ID, { hybridModels } = {}) {
+async function statModelFile(filePath) {
+  try {
+    const stat = await fs.stat(filePath);
+    if (stat.isFile() && stat.size > 1024 * 1024) {
+      return stat.size;
+    }
+  } catch {
+    // not present
+  }
+  return 0;
+}
+
+async function getModelStatus(userDataDir, modelId = DEFAULT_MODEL_ID, { hybridModels, useGpuAcceleration = false } = {}) {
+  const precision = useGpuAcceleration ? 'fp16' : 'q8';
+
   if (isHybridModelId(modelId)) {
     const components = resolveHybridComponents(hybridModels);
-    const parts = await Promise.all(components.map((id) => getModelStatus(userDataDir, id)));
+    const parts = await Promise.all(components.map((id) => getModelStatus(userDataDir, id, { useGpuAcceleration })));
     const available = parts.every((p) => p.available);
     const totalBytes = parts.reduce((sum, p) => sum + p.sizeBytes, 0);
     const missingMb = parts.reduce((sum, p) => sum + (p.available ? 0 : p.expectedSizeMb), 0);
@@ -145,58 +178,67 @@ async function getModelStatus(userDataDir, modelId = DEFAULT_MODEL_ID, { hybridM
       description: `Blends ${labelA} (55%) with ${labelB} (45%) into a combined embedding`,
       sizeBytes: totalBytes,
       expectedSizeMb: missingMb || parts.reduce((sum, p) => sum + p.expectedSizeMb, 0),
+      precision,
       isHybrid: true,
       componentModelIds: components,
     };
   }
 
   const spec = getModelSpec(modelId);
-  const modelPath = getModelPath(userDataDir, spec.id);
-  try {
-    const stat = await fs.stat(modelPath);
-    if (stat.isFile() && stat.size > 1024 * 1024) {
-      return {
-        available: true,
-        modelId: spec.id,
-        label: spec.label,
-        shortLabel: spec.shortLabel,
-        description: spec.description,
-        sizeBytes: stat.size,
-        expectedSizeMb: spec.expectedSizeMb,
-        path: modelPath,
-      };
-    }
-  } catch {
-    // Model not downloaded yet
-  }
+  const q8Path = getModelPath(userDataDir, spec.id, { precision: 'q8' });
+  const fp16Path = getModelPath(userDataDir, spec.id, { precision: 'fp16' });
+  const [q8Bytes, fp16Bytes] = await Promise.all([statModelFile(q8Path), statModelFile(fp16Path)]);
+
+  const activeBytes = precision === 'fp16' ? fp16Bytes : q8Bytes;
+  const activePath = precision === 'fp16' ? fp16Path : q8Path;
+  const expectedSizeMb = precision === 'fp16' ? spec.fp16SizeMb : spec.expectedSizeMb;
+
   return {
-    available: false,
+    available: activeBytes > 0,
     modelId: spec.id,
     label: spec.label,
     shortLabel: spec.shortLabel,
     description: spec.description,
-    sizeBytes: 0,
-    expectedSizeMb: spec.expectedSizeMb,
-    path: modelPath,
+    sizeBytes: activeBytes,
+    expectedSizeMb,
+    precision,
+    q8Available: q8Bytes > 0,
+    q8SizeBytes: q8Bytes,
+    fp16Available: fp16Bytes > 0,
+    fp16SizeBytes: fp16Bytes,
+    path: activePath,
   };
 }
 
-async function getAllModelStatuses(userDataDir, { hybridModels } = {}) {
-  const singleStatuses = await Promise.all(Object.keys(SHOOT_MODELS).map((id) => getModelStatus(userDataDir, id)));
-  const hybridStatus = await getModelStatus(userDataDir, HYBRID_MODEL_ID, { hybridModels });
+async function getAllModelStatuses(userDataDir, { hybridModels, useGpuAcceleration = false } = {}) {
+  const singleStatuses = await Promise.all(
+    Object.keys(SHOOT_MODELS).map((id) => getModelStatus(userDataDir, id, { useGpuAcceleration })),
+  );
+  const hybridStatus = await getModelStatus(userDataDir, HYBRID_MODEL_ID, { hybridModels, useGpuAcceleration });
   return [...singleStatuses, hybridStatus];
 }
 
-async function resolveBestAvailableModel(userDataDir, preferredModelId = null, { hybridModels } = {}) {
+async function resolveBestAvailableModel(userDataDir, preferredModelId = null, { hybridModels, useGpuAcceleration = false } = {}) {
   if (preferredModelId && (isHybridModelId(preferredModelId) || SHOOT_MODELS[preferredModelId])) {
-    const status = await getModelStatus(userDataDir, preferredModelId, { hybridModels });
+    const status = await getModelStatus(userDataDir, preferredModelId, { hybridModels, useGpuAcceleration });
     if (status.available) return status;
   }
   for (const id of MODEL_PRIORITY) {
-    const status = await getModelStatus(userDataDir, id);
+    const status = await getModelStatus(userDataDir, id, { useGpuAcceleration });
     if (status.available) return status;
   }
-  return getModelStatus(userDataDir, preferredModelId || DEFAULT_MODEL_ID, { hybridModels });
+  // If GPU mode is enabled but no FP16 model is downloaded yet, fall back to any downloaded q8 model
+  if (useGpuAcceleration) {
+    if (preferredModelId && (isHybridModelId(preferredModelId) || SHOOT_MODELS[preferredModelId])) {
+      const q8Pref = await getModelStatus(userDataDir, preferredModelId, { hybridModels, useGpuAcceleration: false });
+      if (q8Pref.available) return q8Pref;
+    }
+    for (const id of MODEL_PRIORITY) {
+      const q8Status = await getModelStatus(userDataDir, id, { useGpuAcceleration: false });
+      if (q8Status.available) return q8Status;
+    }
+  }
+  return getModelStatus(userDataDir, preferredModelId || DEFAULT_MODEL_ID, { hybridModels, useGpuAcceleration });
 }
 
 function fetchWithRedirects(urlString, signal, redirectsLeft = MAX_REDIRECTS) {
@@ -249,16 +291,19 @@ function fetchWithRedirects(urlString, signal, redirectsLeft = MAX_REDIRECTS) {
   });
 }
 
-async function downloadSingleModel(userDataDir, { modelId = DEFAULT_MODEL_ID, onProgress, signal, url } = {}) {
+async function downloadSingleModel(userDataDir, { modelId = DEFAULT_MODEL_ID, useGpuAcceleration = false, onProgress, signal, url } = {}) {
   const spec = getModelSpec(modelId);
+  const precision = useGpuAcceleration ? 'fp16' : 'q8';
   const modelsDir = getModelsDir(userDataDir);
   await fs.mkdir(modelsDir, { recursive: true });
-  const finalPath = getModelPath(userDataDir, spec.id);
+  const finalPath = getModelPath(userDataDir, spec.id, { precision });
   const partPath = `${finalPath}.part`;
+  const downloadUrl = url || (precision === 'fp16' ? spec.fp16Url : spec.url);
+  const expectedMb = precision === 'fp16' ? spec.fp16SizeMb : spec.expectedSizeMb;
 
   try {
-    const res = await fetchWithRedirects(url || spec.url, signal);
-    const totalBytes = Number(res.headers['content-length']) || spec.expectedSizeMb * 1024 * 1024;
+    const res = await fetchWithRedirects(downloadUrl, signal);
+    const totalBytes = Number(res.headers['content-length']) || expectedMb * 1024 * 1024;
     let downloadedBytes = 0;
     let lastReportAt = 0;
 
@@ -310,25 +355,26 @@ async function downloadSingleModel(userDataDir, { modelId = DEFAULT_MODEL_ID, on
 
     await fs.rename(partPath, finalPath);
     onProgress?.({ downloadedBytes: stat.size, totalBytes: stat.size, percent: 100 });
-    return getModelStatus(userDataDir, spec.id);
+    return getModelStatus(userDataDir, spec.id, { useGpuAcceleration });
   } catch (err) {
     await fs.unlink(partPath).catch(() => {});
     throw err;
   }
 }
 
-async function downloadModel(userDataDir, { modelId = DEFAULT_MODEL_ID, hybridModels, onProgress, signal, url } = {}) {
+async function downloadModel(userDataDir, { modelId = DEFAULT_MODEL_ID, hybridModels, useGpuAcceleration = false, onProgress, signal, url } = {}) {
   if (!isHybridModelId(modelId)) {
-    return downloadSingleModel(userDataDir, { modelId, onProgress, signal, url });
+    return downloadSingleModel(userDataDir, { modelId, useGpuAcceleration, onProgress, signal, url });
   }
 
   const components = resolveHybridComponents(hybridModels);
-  const statuses = await Promise.all(components.map((id) => getModelStatus(userDataDir, id)));
+  const statuses = await Promise.all(components.map((id) => getModelStatus(userDataDir, id, { useGpuAcceleration })));
   const missing = statuses.filter((s) => !s.available);
   for (let i = 0; i < missing.length; i++) {
     const comp = missing[i];
     await downloadSingleModel(userDataDir, {
       modelId: comp.modelId,
+      useGpuAcceleration,
       signal,
       onProgress: ({ downloadedBytes, totalBytes, percent }) => {
         const overallPercent = Math.round(((i + percent / 100) / missing.length) * 100);
@@ -341,21 +387,25 @@ async function downloadModel(userDataDir, { modelId = DEFAULT_MODEL_ID, hybridMo
       },
     });
   }
-  return getModelStatus(userDataDir, HYBRID_MODEL_ID, { hybridModels: components });
+  return getModelStatus(userDataDir, HYBRID_MODEL_ID, { hybridModels: components, useGpuAcceleration });
 }
 
-async function deleteModel(userDataDir, modelId) {
+async function deleteModel(userDataDir, modelId, { precision = 'all' } = {}) {
   if (!modelId || isHybridModelId(modelId) || !SHOOT_MODELS[modelId]) {
     return false;
   }
-  const modelPath = getModelPath(userDataDir, modelId);
-  try {
-    await fs.unlink(modelPath);
-    return true;
-  } catch (err) {
-    if (err?.code === 'ENOENT') return false;
-    throw err;
+  const targets = precision === 'all' ? ['q8', 'fp16'] : [precision];
+  let removedAny = false;
+  for (const p of targets) {
+    const modelPath = getModelPath(userDataDir, modelId, { precision: p });
+    try {
+      await fs.unlink(modelPath);
+      removedAny = true;
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
+    }
   }
+  return removedAny;
 }
 
 module.exports = {

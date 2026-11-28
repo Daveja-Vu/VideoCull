@@ -2813,8 +2813,8 @@ function getShootGroupingController() {
   return shootGroupingController;
 }
 
-ipcMain.handle('get-shoot-model-status', async (_event, hybridModels) => {
-  const models = await getAllShootModelStatuses(app.getPath('userData'), { hybridModels });
+ipcMain.handle('get-shoot-model-status', async (_event, hybridModels, useGpuAcceleration = false) => {
+  const models = await getAllShootModelStatuses(app.getPath('userData'), { hybridModels, useGpuAcceleration });
   const primary = models.find((m) => m.available) || models[0];
   return {
     ...primary,
@@ -2823,7 +2823,7 @@ ipcMain.handle('get-shoot-model-status', async (_event, hybridModels) => {
   };
 });
 
-ipcMain.handle('download-shoot-model', (_event, modelId, hybridModels) => powerManager.trackWork(async () => {
+ipcMain.handle('download-shoot-model', (_event, modelId, hybridModels, useGpuAcceleration = false) => powerManager.trackWork(async () => {
   if (activeShootModelDownloadAbort) {
     activeShootModelDownloadAbort.abort();
     activeShootModelDownloadAbort = null;
@@ -2833,7 +2833,8 @@ ipcMain.handle('download-shoot-model', (_event, modelId, hybridModels) => powerM
   const isHybrid = isHybridShootModelId(modelId);
   const spec = isHybrid ? null : getShootModelSpec(modelId);
   const targetId = isHybrid ? modelId : spec.id;
-  const displayLabel = isHybrid ? 'Hybrid vision models' : spec.shortLabel;
+  const precisionSuffix = useGpuAcceleration ? ' (FP16 GPU)' : '';
+  const displayLabel = isHybrid ? `Hybrid vision models${precisionSuffix}` : `${spec.shortLabel}${precisionSuffix}`;
   try {
     sendToRenderer('shoot-grouping-progress', {
       phase: 'downloading',
@@ -2845,6 +2846,7 @@ ipcMain.handle('download-shoot-model', (_event, modelId, hybridModels) => powerM
     const status = await downloadShootModel(app.getPath('userData'), {
       modelId: targetId,
       hybridModels,
+      useGpuAcceleration,
       signal: abortController.signal,
       onProgress: ({ downloadedBytes, totalBytes, percent, componentLabel }) => {
         sendToRenderer('shoot-grouping-progress', {
@@ -2852,12 +2854,12 @@ ipcMain.handle('download-shoot-model', (_event, modelId, hybridModels) => powerM
           current: downloadedBytes,
           total: totalBytes,
           percent,
-          message: `Downloading ${componentLabel || displayLabel} (${percent}%)...`,
+          message: `Downloading ${componentLabel ? `${componentLabel}${precisionSuffix}` : displayLabel} (${percent}%)...`,
         });
       },
     });
     if (activeShootModelDownloadAbort === abortController) activeShootModelDownloadAbort = null;
-    const models = await getAllShootModelStatuses(app.getPath('userData'), { hybridModels });
+    const models = await getAllShootModelStatuses(app.getPath('userData'), { hybridModels, useGpuAcceleration });
     return { status: 'ok', model: { ...status, models } };
   } catch (err) {
     if (activeShootModelDownloadAbort === abortController) activeShootModelDownloadAbort = null;
@@ -2868,10 +2870,12 @@ ipcMain.handle('download-shoot-model', (_event, modelId, hybridModels) => powerM
   }
 }));
 
-ipcMain.handle('delete-shoot-model', async (_event, modelId, hybridModels) => {
+ipcMain.handle('delete-shoot-model', async (_event, modelId, hybridModels, options = {}) => {
   try {
-    const deleted = await deleteShootModel(app.getPath('userData'), modelId);
-    const models = await getAllShootModelStatuses(app.getPath('userData'), { hybridModels });
+    const precision = options?.precision || 'all';
+    const useGpuAcceleration = Boolean(options?.useGpuAcceleration);
+    const deleted = await deleteShootModel(app.getPath('userData'), modelId, { precision });
+    const models = await getAllShootModelStatuses(app.getPath('userData'), { hybridModels, useGpuAcceleration });
     return { status: 'ok', deleted, models };
   } catch (err) {
     log.warn('[delete-shoot-model] Failed:', err);

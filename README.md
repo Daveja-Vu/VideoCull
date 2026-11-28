@@ -132,7 +132,7 @@ Frames are compared at matching points in each file, so duplicate groups do not 
 
 Cluster mixed photo folders into coherent shoot sets—even when filenames are randomized or EXIF metadata is missing—then review each shoot normally and move verified sets into subdirectories.
 
-- **Local ONNX Runtime inference**: Runs quantized vision transformers locally via `onnxruntime-node` on cached thumbnails (nothing is uploaded). Extracted embeddings are cached per model in SQLite (`<userData>/models/photo-embeddings.db`) so re-opening folders or switching models is instant.
+- **Local ONNX Runtime inference**: Runs quantized (`INT8` on CPU with `batch=4`) or optional GPU-accelerated (`FP16` via cross-platform **WebGPU** — Metal on macOS, DirectX 12 on Windows, Vulkan on Linux, with automatic CPU fallback) vision transformers locally via `onnxruntime-node` on cached thumbnails (nothing is uploaded). Extracted embeddings are cached per model in SQLite (`<userData>/models/photo-embeddings.db`) so re-opening folders or switching models is instant.
 - **Smart clustering**: Applies folder mean-centering (removing shared baseline similarity), mutual k-NN graph construction with cubic-weighted label propagation, and centroid cohesion refinement to prevent bridge-photo chaining, plus an optional EXIF capture-time affinity boost.
 - **Selectable on-demand vision models** (configured under **Settings > Photo Shoot Grouping** or live in the Shoot Sets header):
   - **SigLIP 2 Base 384** *(Recommended, ~91 MB)* — [onnx-community/siglip2-base-patch16-384-ONNX](https://huggingface.co/onnx-community/siglip2-base-patch16-384-ONNX)

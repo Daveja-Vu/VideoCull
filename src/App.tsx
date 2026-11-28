@@ -1377,7 +1377,8 @@ export default function App() {
       useStore.getState().setShootGroupingProgress(progress);
     });
     const hybridModels = useStore.getState().settings.shootGrouping?.hybridModels;
-    void api.getShootModelStatus?.(hybridModels).then((status) => {
+    const useGpuAcceleration = useStore.getState().settings.shootGrouping?.useGpuAcceleration ?? false;
+    void api.getShootModelStatus?.(hybridModels, useGpuAcceleration).then((status) => {
       if (!status) return;
       if (Array.isArray(status.models)) {
         useStore.getState().setShootModels(status.models);
@@ -1407,6 +1408,7 @@ export default function App() {
     const useAiModel = options?.useAiModel ?? (state.shootActiveModelId !== 'color-exif-v1');
     const useExifDates = state.settings.shootGrouping?.useExifDates ?? true;
     const hybridModels = state.settings.shootGrouping?.hybridModels;
+    const useGpuAcceleration = state.settings.shootGrouping?.useGpuAcceleration ?? false;
     state.setShootGroupsMode(true);
     state.setIsGroupingShoots(true);
     state.setShootGroupingProgress({ phase: 'embedding', current: 0, total: candidates.length, message: 'Starting shoot analysis...' });
@@ -1417,6 +1419,7 @@ export default function App() {
         modelId: requestedModelId,
         hybridModels,
         useExifDates,
+        useGpuAcceleration,
       });
       if (result.status === 'ok') {
         useStore.getState().applyShootGroupingResult(result, { openView: true });
@@ -1454,8 +1457,9 @@ export default function App() {
       message: `Downloading ${label}...`,
     });
     const hybridModels = state.settings.shootGrouping?.hybridModels;
+    const useGpuAcceleration = state.settings.shootGrouping?.useGpuAcceleration ?? false;
     try {
-      const res = await api.downloadShootModel(modelId, hybridModels);
+      const res = await api.downloadShootModel(modelId, hybridModels, useGpuAcceleration);
       if (res.status === 'ok' && res.model?.available) {
         if (Array.isArray(res.model.models)) {
           useStore.getState().setShootModels(res.model.models);

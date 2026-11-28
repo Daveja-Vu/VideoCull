@@ -24,16 +24,24 @@ When a folder contains photos from multiple shoots with similar or randomized fi
 
 Models download on demand from Hugging Face into `<userData>/models/` on first use and can be removed anytime under **Settings > Photo Shoot Grouping**.
 
-| Model | Size | Input | Embedding | Best for |
-| --- | --- | --- | --- | --- |
-| **SigLIP 2 Base 384** *(Recommended)* | ~91 MB | 384×384 | 768-dim | Best all-around balance: combines semantic scene/outfit understanding with DINO-style local features |
-| **SigLIP 2 SO400M 384** *(Max Accuracy)* | ~414 MB | 384×384 | 1152-dim | Highest single-model accuracy for subtle scene, outfit, and location separation (slower first-time scan) |
-| **SigLIP Base 384** | ~95 MB | 384×384 | 768-dim | Strong high-resolution semantic context matching across wide shots and close-ups |
-| **DINOv2 Large** | ~297 MB | 224×224 | 1024-dim | 304M-parameter visual & lighting encoder; excels on fine-grained texture, studio lighting, and backdrop matching |
-| **DINOv2 Base** | ~87 MB | 224×224 | 768-dim | Accurate lighting and backdrop clustering with faster indexing than DINOv2 Large |
-| **DINOv2 Small** | ~22 MB | 224×224 | 384-dim | Fastest download and indexing; solid visual baseline |
-| **Hybrid Ensemble** *(Any 2 models)* | Combined | Both | Concatenated | Blends any two models (55% primary + 45% secondary), e.g., **SigLIP 2 Base + DINOv2 Base** or **SigLIP 2 SO400M + DINOv2 Large**, so semantic context and lighting/backdrop detail cover each other's blind spots |
-| **Color & EXIF only** | 0 MB | 224×224 | 48-dim | Instant offline fallback without downloading any AI model |
+| Model | INT8 (CPU) | FP16 (GPU) | Input | Embedding | Best for |
+| --- | --- | --- | --- | --- | --- |
+| **SigLIP 2 Base 384** *(Recommended)* | ~91 MB | ~178 MB | 384×384 | 768-dim | Best all-around balance: combines semantic scene/outfit understanding with DINO-style local features |
+| **SigLIP 2 SO400M 384** *(Max Accuracy)* | ~414 MB | ~817 MB | 384×384 | 1152-dim | Highest single-model accuracy for subtle scene, outfit, and location separation |
+| **SigLIP Base 384** | ~95 MB | ~178 MB | 384×384 | 768-dim | Strong high-resolution semantic context matching across wide shots and close-ups |
+| **DINOv2 Large** | ~297 MB | ~581 MB | 224×224 | 1024-dim | 304M-parameter visual & lighting encoder; excels on fine-grained texture, studio lighting, and backdrop matching |
+| **DINOv2 Base** | ~87 MB | ~165 MB | 224×224 | 768-dim | Accurate lighting and backdrop clustering with faster indexing than DINOv2 Large |
+| **DINOv2 Small** | ~22 MB | ~42 MB | 224×224 | 384-dim | Fastest download and indexing; solid visual baseline |
+| **Hybrid Ensemble** *(Any 2 models)* | Combined | Combined | Both | Concatenated | Blends any two models (55% primary + 45% secondary), e.g., **SigLIP 2 Base + DINOv2 Base** or **SigLIP 2 SO400M + DINOv2 Large**, so semantic context and lighting/backdrop detail cover each other's blind spots |
+| **Color & EXIF only** | 0 MB | 0 MB | 224×224 | 48-dim | Instant offline fallback without downloading any AI model |
+
+## CPU (INT8) vs. GPU acceleration (WebGPU + FP16)
+
+- **Default (INT8 on CPU):** Compact downloads and multi-threaded `batch=4` CPU inference that works reliably on every machine without GPU requirements.
+- **GPU acceleration (`Settings > Photo Shoot Grouping > Use GPU acceleration`):** Downloads FP16 model variants (~2× larger) and runs them on your system GPU via cross-platform **WebGPU** (Metal, DirectX 12, or Vulkan) with automatic CPU fallback. On modern GPUs, FP16 + WebGPU is typically **2.5–3× faster** for large photo folders (especially with **SigLIP 2** and **DINOv2 Large**).
+- **Tips:**
+  - Leave GPU acceleration off if you want smaller model downloads or are on a CPU-only machine (FP16 runs slower than INT8 on CPU).
+  - You can manage or delete individual `INT8 · CPU` and `FP16 · GPU` model files anytime under **Settings > Photo Shoot Grouping**.
 
 ### Model links (Hugging Face ONNX)
 

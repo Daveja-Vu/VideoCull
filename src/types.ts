@@ -529,6 +529,7 @@ export interface ShootGroupingSettings {
   hybridModels: [string, string];
   defaultTightness: number;
   useExifDates: boolean;
+  useGpuAcceleration: boolean;
 }
 
 export interface AppSettings {
@@ -998,6 +999,11 @@ export interface ShootModelStatus {
   description?: string;
   sizeBytes: number;
   expectedSizeMb: number;
+  precision?: 'q8' | 'fp16';
+  q8Available?: boolean;
+  q8SizeBytes?: number;
+  fp16Available?: boolean;
+  fp16SizeBytes?: number;
   path?: string;
   isHybrid?: boolean;
   componentModelIds?: string[];
@@ -1079,10 +1085,10 @@ export interface ElectronAPI {
   findPartialClips: (videos: Video[], options?: { settings?: Partial<DuplicateSettings>; skipPairKeys?: string[]; skipPairsSettingsKey?: string }) => Promise<PartialClipResult>;
   cancelDuplicateDetection: () => Promise<boolean>;
   onDuplicateProgress: (callback: (data: DuplicateProgress) => void) => () => void;
-  getShootModelStatus: (hybridModels?: [string, string]) => Promise<ShootModelStatus>;
-  downloadShootModel: (modelId?: string, hybridModels?: [string, string]) => Promise<{ status: 'ok' | 'cancelled' | 'error'; model?: ShootModelStatus; error?: string }>;
-  deleteShootModel: (modelId: string, hybridModels?: [string, string]) => Promise<{ status: 'ok' | 'error'; deleted: boolean; models?: ShootModelStatus[]; error?: string }>;
-  groupPhotoShoots: (photos: Video[], options?: { tightness?: number; useAiModel?: boolean; modelId?: string; hybridModels?: [string, string]; useExifDates?: boolean }) => Promise<ShootGroupingResult>;
+  getShootModelStatus: (hybridModels?: [string, string], useGpuAcceleration?: boolean) => Promise<ShootModelStatus>;
+  downloadShootModel: (modelId?: string, hybridModels?: [string, string], useGpuAcceleration?: boolean) => Promise<{ status: 'ok' | 'cancelled' | 'error'; model?: ShootModelStatus; error?: string }>;
+  deleteShootModel: (modelId: string, hybridModels?: [string, string], options?: { precision?: 'q8' | 'fp16' | 'all'; useGpuAcceleration?: boolean }) => Promise<{ status: 'ok' | 'error'; deleted: boolean; models?: ShootModelStatus[]; error?: string }>;
+  groupPhotoShoots: (photos: Video[], options?: { tightness?: number; useAiModel?: boolean; modelId?: string; hybridModels?: [string, string]; useExifDates?: boolean; useGpuAcceleration?: boolean }) => Promise<ShootGroupingResult>;
   reclusterPhotoShoots: (tightness: number) => Promise<ReclusterShootResult>;
   cancelShootGrouping: () => Promise<boolean>;
   onShootGroupingProgress: (callback: (data: ShootGroupingProgress) => void) => () => void;

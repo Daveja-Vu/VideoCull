@@ -316,8 +316,11 @@ export default function SettingsModal({ initialTab = 'general', tabRequestId = 0
       setShootActiveModelId(value as string);
     } else if (key === 'defaultTightness') {
       setShootGroupingTightness(value as number);
-    } else if (key === 'hybridModels' && window.electronAPI?.getShootModelStatus) {
-      void window.electronAPI.getShootModelStatus(value as [string, string]).then((status) => {
+    } else if ((key === 'hybridModels' || key === 'useGpuAcceleration') && window.electronAPI?.getShootModelStatus) {
+      void window.electronAPI.getShootModelStatus(
+        nextShootGrouping.hybridModels,
+        nextShootGrouping.useGpuAcceleration,
+      ).then((status) => {
         if (Array.isArray(status?.models)) setShootModels(status.models);
       }).catch(() => {});
     }
@@ -335,11 +338,15 @@ export default function SettingsModal({ initialTab = 'general', tabRequestId = 0
     handleShootGroupingChange('hybridModels', next);
   };
 
-  const handleDeleteShootModel = async (modelId: string, label: string) => {
+  const handleDeleteShootModel = async (modelId: string, label: string, precision: 'q8' | 'fp16' | 'all' = 'all') => {
     if (!window.electronAPI?.deleteShootModel) return;
-    setDeletingShootModelId(modelId);
+    const key = `${modelId}:${precision}`;
+    setDeletingShootModelId(key);
     try {
-      const res = await window.electronAPI.deleteShootModel(modelId, shootGrouping.hybridModels);
+      const res = await window.electronAPI.deleteShootModel(modelId, shootGrouping.hybridModels, {
+        precision,
+        useGpuAcceleration: shootGrouping.useGpuAcceleration,
+      });
       if (res.status === 'ok' && Array.isArray(res.models)) {
         setShootModels(res.models);
         pushToast({
@@ -1259,6 +1266,12 @@ export default function SettingsModal({ initialTab = 'general', tabRequestId = 0
                       checked={shootGrouping.useExifDates}
                       onChange={(checked) => handleShootGroupingChange('useExifDates', checked)}
                     />
+                    <SwitchRow
+                      label="Use GPU acceleration (WebGPU + FP16)"
+                      help="Runs FP16 vision models on your GPU via cross-platform WebGPU (Metal on macOS, DirectX 12 on Windows, Vulkan on Linux) with automatic CPU fallback. Roughly 2.5–3× faster for large folders, at ~2× larger model download size."
+                      checked={Boolean(shootGrouping.useGpuAcceleration)}
+                      onChange={(checked) => handleShootGroupingChange('useGpuAcceleration', checked)}
+                    />
                   </div>
                 </DuplicateSection>
 
@@ -1307,38 +1320,60 @@ export default function SettingsModal({ initialTab = 'general', tabRequestId = 0
                   note="Models are stored locally in your VideoCull data folder and run completely offline via ONNX Runtime."
                 >
                   <div className="settings-card">
-                    {shootModels.some((m) => !m.isHybrid && m.available) ? (
+                    {shootModels.some((m) => !m.isHybrid && (m.q8Available || m.fp16Available || m.available)) ? (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                         {shootModels
-                          .filter((m) => !m.isHybrid && m.available)
-                          .map((model) => (
-                            <div
-                              key={model.modelId}
-                              style={{
-                                display: 'flex',
-                                alignItems: 'center',
-                                justifyContent: 'space-between',
-                                gap: 8,
-                                padding: '6px 10px',
-                                borderRadius: 6,
-                                background: 'var(--bg-card)',
-                                border: '1px solid var(--border)',
-                              }}
-                            >
-                              <span style={{ fontSize: 12.5 }}>
-                                <strong>{model.label || model.modelId}</strong>{' '}
-                                <span className="help-text">({Math.round(model.sizeBytes / (1024 * 1024))} MB)</span>
-                              </span>
-                              <button
-                                type="button"
-                                className="duplicates-clear-btn"
-                                disabled={deletingShootModelId === model.modelId}
-                                onClick={() => void handleDeleteShootModel(model.modelId, model.shortLabel || model.modelId)}
+                          .filter((m) => !m.isHybrid)
+                          .flatMap((model) => {
+                            const rows: Array<{ key: string; label: string; badge: string; sizeMb: number; precision: 'q8' | 'fp16' }> = [];
+                            if (model.q8Available || (!model.fp16Available && model.available)) {
+                              const bytes = model.q8SizeBytes || model.sizeBytes;
+                              rows.push({
+                                key: `${model.modelId}:q8`,
+                                label: model.label || model.modelId,
+                                badge: 'INT8 · CPU',
+                                sizeMb: Math.round(bytes / (1024 * 1024)),
+                                precision: 'q8',
+                              });
+                            }
+                            if (model.fp16Available) {
+                              rows.push({
+                                key: `${model.modelId}:fp16`,
+                                label: model.label || model.modelId,
+                                badge: 'FP16 · GPU',
+                                sizeMb: Math.round((model.fp16SizeBytes || 0) / (1024 * 1024)),
+                                precision: 'fp16',
+                              });
+                            }
+                            return rows.map((row) => (
+                              <div
+                                key={row.key}
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'space-between',
+                                  gap: 8,
+                                  padding: '6px 10px',
+                                  borderRadius: 6,
+                                  background: 'var(--bg-card)',
+                                  border: '1px solid var(--border)',
+                                }}
                               >
-                                <Trash2 size={12} /> {deletingShootModelId === model.modelId ? 'Removing...' : 'Delete'}
-                              </button>
-                            </div>
-                          ))}
+                                <span style={{ fontSize: 12.5 }}>
+                                  <strong>{row.label}</strong>{' '}
+                                  <span className="help-text">[{row.badge} · {row.sizeMb} MB]</span>
+                                </span>
+                                <button
+                                  type="button"
+                                  className="duplicates-clear-btn"
+                                  disabled={deletingShootModelId === row.key}
+                                  onClick={() => void handleDeleteShootModel(model.modelId, `${model.shortLabel || model.modelId} (${row.badge})`, row.precision)}
+                                >
+                                  <Trash2 size={12} /> {deletingShootModelId === row.key ? 'Removing...' : 'Delete'}
+                                </button>
+                              </div>
+                            ));
+                          })}
                       </div>
                     ) : (
                       <span className="help-text">No AI vision models downloaded yet. Open Photo Shoot Sets to download a model on demand.</span>

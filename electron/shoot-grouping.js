@@ -64,6 +64,8 @@ function createShootGroupingController({ userDataDir, getNativeImage, getFfmpegP
 
   async function ensureModelFeaturesForList(list, modelId, modelPath, label, {
     store,
+    useGpu = false,
+    cacheModelKey = modelId,
     nativeImage,
     ffmpegPath,
     isCancelled,
@@ -71,14 +73,14 @@ function createShootGroupingController({ userDataDir, getNativeImage, getFfmpegP
     progressOffset = 0,
     progressTotal = list.length,
   }) {
-    const cachedMap = store ? store.loadMany(modelId, list) : new Map();
+    const cachedMap = store ? store.loadMany(cacheModelKey, list) : new Map();
     const embeddingsById = new Map();
     const colorById = new Map();
     const newlyComputed = [];
     let cachedCount = 0;
     let computedCount = 0;
     const message = modelPath
-      ? `Analyzing photos with ${label}...`
+      ? `Analyzing photos with ${label}${useGpu ? ' (GPU)' : ''}...`
       : 'Analyzing photo colors & metadata...';
 
     onProgress?.({
@@ -118,6 +120,7 @@ function createShootGroupingController({ userDataDir, getNativeImage, getFfmpegP
       const extractedBatch = await extractPhotoFeaturesBatch(batch, {
         modelPath,
         modelId,
+        useGpu,
         nativeImage,
         ffmpegPath,
       });
@@ -149,7 +152,7 @@ function createShootGroupingController({ userDataDir, getNativeImage, getFfmpegP
     }
 
     if (store && newlyComputed.length > 0) {
-      store.saveMany(modelId, newlyComputed);
+      store.saveMany(cacheModelKey, newlyComputed);
     }
 
     return { embeddingsById, colorById, cachedCount, computedCount };
@@ -163,14 +166,18 @@ function createShootGroupingController({ userDataDir, getNativeImage, getFfmpegP
     const list = Array.isArray(photos) ? photos : [];
     const tightness = typeof options.tightness === 'number' ? options.tightness : 0.5;
     const useExifDates = options.useExifDates !== false;
+    const useGpuAcceleration = Boolean(options.useGpuAcceleration);
     const hybridComponents = resolveHybridComponents(options.hybridModels);
-    const allModels = userDataDir ? await getAllModelStatuses(userDataDir, { hybridModels: hybridComponents }) : [];
+    const allModels = userDataDir
+      ? await getAllModelStatuses(userDataDir, { hybridModels: hybridComponents, useGpuAcceleration })
+      : [];
     const chosenModel = userDataDir
-      ? await resolveBestAvailableModel(userDataDir, options.modelId || null, { hybridModels: hybridComponents })
-      : { available: false, modelId: COLOR_ONLY_MODEL_ID, shortLabel: 'Color & EXIF', path: null };
+      ? await resolveBestAvailableModel(userDataDir, options.modelId || null, { hybridModels: hybridComponents, useGpuAcceleration })
+      : { available: false, modelId: COLOR_ONLY_MODEL_ID, shortLabel: 'Color & EXIF', path: null, precision: 'q8' };
 
     const useAiModel = options.useAiModel !== false && chosenModel.available;
     const activeModelId = useAiModel ? chosenModel.modelId : COLOR_ONLY_MODEL_ID;
+    const runningOnGpu = Boolean(useAiModel && useGpuAcceleration && chosenModel.precision === 'fp16');
 
     if (list.length < 2) {
       lastSessionItems = [];
@@ -201,13 +208,18 @@ function createShootGroupingController({ userDataDir, getNativeImage, getFfmpegP
     const prepared = [];
 
     if (useAiModel && isHybridModelId(activeModelId)) {
-      const compStatuses = await Promise.all(hybridComponents.map((id) => getModelStatus(userDataDir, id)));
+      const compStatuses = await Promise.all(
+        hybridComponents.map((id) => getModelStatus(userDataDir, id, { useGpuAcceleration: runningOnGpu })),
+      );
       const totalSteps = list.length * compStatuses.length;
       const compResults = [];
       for (let c = 0; c < compStatuses.length; c++) {
         const comp = compStatuses[c];
+        const compUseGpu = Boolean(runningOnGpu && comp.precision === 'fp16');
         const res = await ensureModelFeaturesForList(list, comp.modelId, comp.path, comp.shortLabel, {
           store,
+          useGpu: compUseGpu,
+          cacheModelKey: compUseGpu ? `${comp.modelId}:fp16` : comp.modelId,
           nativeImage,
           ffmpegPath,
           isCancelled: () => cancelled,
@@ -240,6 +252,8 @@ function createShootGroupingController({ userDataDir, getNativeImage, getFfmpegP
       const modelPath = useAiModel ? chosenModel.path : null;
       const res = await ensureModelFeaturesForList(list, activeModelId, modelPath, chosenModel.shortLabel, {
         store,
+        useGpu: runningOnGpu,
+        cacheModelKey: runningOnGpu ? `${activeModelId}:fp16` : activeModelId,
         nativeImage,
         ffmpegPath,
         isCancelled: () => cancelled,
