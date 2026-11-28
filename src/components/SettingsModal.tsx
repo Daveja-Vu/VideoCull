@@ -175,6 +175,19 @@ export default function SettingsModal({ initialTab = 'general', tabRequestId = 0
     return unsub;
   }, []);
 
+  const shootGrouping = localSettings.shootGrouping ?? DEFAULT_SHOOT_GROUPING_SETTINGS;
+
+  useEffect(() => {
+    if (!isOpen || activeTab !== 'shoots' || !window.electronAPI?.getShootModelStatus) return;
+    void window.electronAPI.getShootModelStatus(
+      shootGrouping.hybridModels,
+      shootGrouping.useGpuAcceleration,
+    ).then((status) => {
+      if (Array.isArray(status?.models)) setShootModels(status.models);
+      if (status?.embeddingCache) setShootEmbeddingCache(status.embeddingCache);
+    }).catch(() => {});
+  }, [isOpen, activeTab, shootGrouping.hybridModels, shootGrouping.useGpuAcceleration, setShootModels]);
+
   if (!isOpen) return null;
 
   const ignoredDuplicatePairCount = localSettings.duplicates.ignoredDuplicatePairs?.length ?? 0;
@@ -303,8 +316,6 @@ export default function SettingsModal({ initialTab = 'general', tabRequestId = 0
     setLocalSettings((prev) => ({ ...prev, [id]: bind }));
   };
 
-  const shootGrouping = localSettings.shootGrouping ?? DEFAULT_SHOOT_GROUPING_SETTINGS;
-
   const handleShootGroupingChange = <K extends keyof ShootGroupingSettings>(key: K, value: ShootGroupingSettings[K]) => {
     const nextShootGrouping: ShootGroupingSettings = {
       ...(localSettings.shootGrouping ?? DEFAULT_SHOOT_GROUPING_SETTINGS),
@@ -361,17 +372,6 @@ export default function SettingsModal({ initialTab = 'general', tabRequestId = 0
       setDeletingShootModelId(null);
     }
   };
-
-  useEffect(() => {
-    if (!isOpen || activeTab !== 'shoots' || !window.electronAPI?.getShootModelStatus) return;
-    void window.electronAPI.getShootModelStatus(
-      shootGrouping.hybridModels,
-      shootGrouping.useGpuAcceleration,
-    ).then((status) => {
-      if (Array.isArray(status?.models)) setShootModels(status.models);
-      if (status?.embeddingCache) setShootEmbeddingCache(status.embeddingCache);
-    }).catch(() => {});
-  }, [isOpen, activeTab, shootGrouping.hybridModels, shootGrouping.useGpuAcceleration, setShootModels]);
 
   const handleClearShootEmbeddingCache = async () => {
     if (!window.electronAPI?.clearShootEmbeddingCache) return;
