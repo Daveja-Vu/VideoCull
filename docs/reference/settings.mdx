@@ -185,6 +185,20 @@ Folded away by default; open it with **Advanced** at the bottom of the tab.
 | Retry failed fingerprints | Reads videos that could not be read in an earlier search again. | Turn it on when a previous run hit processing failures. |
 | Checkpoint interval | How often a long search saves its progress, so a cancel or crash keeps it. `0` saves only at the end. | Change it only for very large duplicate passes. |
 
+## Photo Shoot Grouping
+
+Photo Shoot Grouping settings configure the offline ONNX vision models and defaults used by **Group into Shoots**.
+
+| Setting | What it does | Suggested default use |
+| --- | --- | --- |
+| Default vision model | Picks which offline ONNX vision model (or Hybrid Ensemble) runs by default when grouping photos into shoots. | Start with **SigLIP 2 Base 384** for a strong balance of speed and accuracy, or **Hybrid Ensemble** for mixed lighting/scene folders. |
+| Default grouping tightness | Sets the initial position of the `Loose` ↔ `Strict` clustering slider (`0%`–`100%`). | Leave around `55%` and adjust live in Photo Shoot Sets as needed. |
+| Use EXIF capture timestamps | Gives a similarity boost to photos taken within the same capture window (only when both photos have EXIF dates). | Leave on unless your folder has unreliable or modified camera clocks. |
+| Use GPU acceleration (WebGPU + FP16) | Downloads FP16 model variants (~2× larger) and runs them on your system GPU via cross-platform WebGPU with automatic CPU fallback. | Turn on if you have a modern GPU and frequently group large folders; leave off on CPU-only machines or to save disk space. |
+| Hybrid ensemble pair | Chooses any two single vision models to blend (`55%` primary + `45%` secondary) when Hybrid mode is selected. | Pair a semantic model (**SigLIP 2 Base** or **SO400M**) with a visual/lighting model (**DINOv2 Base** or **Large**). |
+| Downloaded AI vision models | Lists each downloaded `INT8 · CPU` and `FP16 · GPU` model file and its disk size, with a **Delete** button. | Remove models you no longer use to reclaim disk space. |
+| Embedding cache | Shows the size and entry count of `photo-embeddings.db` (auto-pruned on move, delete, and Clear Cache, capped at 50,000 entries) with a **Clear Embedding Cache** button. | Clear manually anytime if you want to free space immediately. |
+
 ## Processing
 
 Processing settings affect future scans, thumbnail runs, and metadata work. They do not retroactively rebuild current thumbnails until you rescan or regenerate them.
