@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import useStore from '../store';
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, X, RotateCcw, RefreshCw, FileDown, Database, Code2, ExternalLink, HeartHandshake, FolderOpen, Copy, Trash2, FileText } from 'lucide-react';
 import { FOLDER_HOTKEY_SLOTS, type AppSettings, type CacheLocationInfo, type DistributionInfo, type FolderHotkeySlot, type LegacyInstallStatus, type LegalFileName, type ShootGroupingSettings, type ToastInput, type UpdateInfo } from '../types';
-import { ALL_SHORTCUTS, describeShortcut, findConflict, type KeybindSettingKey, type ShortcutGroup } from '../keybinds';
+import { ALL_SHORTCUTS, describeShortcut, findConflict, formatKeybind, type KeybindSettingKey, type ShortcutGroup } from '../keybinds';
 import { DEFAULT_DUPLICATE_SETTINGS, DEFAULT_KEYBINDS, DEFAULT_SHOOT_GROUPING_SETTINGS, KEEPER_RULE_LABELS, OPTIONAL_FEATURE_KEYS, SEEK_STEP_PRESETS } from '../keybind-defaults';
 import type { Keybind } from '../keybinds';
 import { isWindows as isWindowsPlatform, modKeyName } from '../utils';
@@ -772,7 +772,10 @@ export default function SettingsModal({ initialTab = 'general', tabRequestId = 0
                         </select>
                       )}
                     </SettingRow>
-                    <SettingRow label="Photo Spacebar action" help="What Space does when viewing a photo in Review mode. You can always open the external viewer with O.">
+                    <SettingRow
+                      label="Photo Spacebar action"
+                      help={`What Space does when viewing a photo in Review mode. You can always open the external viewer with ${formatKeybind(localSettings.keyExternalPlayer)}.`}
+                    >
                       {(id) => (
                         <select
                           id={id}
