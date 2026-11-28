@@ -772,6 +772,18 @@ export default function SettingsModal({ initialTab = 'general', tabRequestId = 0
                         </select>
                       )}
                     </SettingRow>
+                    <SettingRow label="Photo Spacebar action" help="What Space does when viewing a photo in Review mode. You can always open the external viewer with O.">
+                      {(id) => (
+                        <select
+                          id={id}
+                          value={localSettings.photoSpacebarAction ?? 'fullscreen'}
+                          onChange={(e) => handleChange('photoSpacebarAction', e.target.value)}
+                        >
+                          <option value="fullscreen">Built-in fullscreen viewer</option>
+                          <option value="external">External viewer</option>
+                        </select>
+                      )}
+                    </SettingRow>
                   </div>
                 </section>
 

@@ -8,7 +8,7 @@ import {
   ChevronLeft, ChevronRight, HardDrive, Clock, Calendar, Bookmark, RotateCcw, Heart, Star,
   LayoutGrid,
   Pause,
-  ZoomIn, ZoomOut,
+  ZoomIn, ZoomOut, Maximize2, Minimize2,
 } from 'lucide-react';
 import '@videojs/react/video/neutral-skin.css';
 import { NeutralVideoSkin, Video, VideoPlayer as VideoJsPlayer } from '@videojs/react/video';
@@ -270,6 +270,7 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
   const globalMute = useStore((s) => s.settings.globalMute);
   const skipIntroDelaySecs = useStore((s) => s.settings.skipIntroDelaySecs);
   const keepReviewControlsVisible = useStore((s) => s.settings.keepReviewControlsVisible);
+  const photoSpacebarAction = useStore((s) => s.settings.photoSpacebarAction ?? 'fullscreen');
   const keyReset = useStore((s) => s.settings.keyReset);
   const keyUndo = useStore((s) => s.settings.keyUndo);
   const keyDelete = useStore((s) => s.settings.keyDelete);
@@ -323,6 +324,8 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
   const [photoZoom, setPhotoZoom] = useState(PHOTO_MIN_ZOOM);
   const [photoPan, setPhotoPan] = useState({ x: 0, y: 0 });
   const [isPanningPhoto, setIsPanningPhoto] = useState(false);
+  const [isPhotoFullscreen, setIsPhotoFullscreen] = useState(false);
+  const isPhotoFullscreenRef = useRef(false);
   const photoFrameRef = useRef<HTMLDivElement>(null);
   const photoImgRef = useRef<HTMLImageElement>(null);
   const photoDragRef = useRef<{
@@ -489,6 +492,32 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
     photoDragRef.current = null;
   }, []);
 
+  const setPhotoFullscreen = useCallback((next: boolean) => {
+    if (isPhotoFullscreenRef.current === next) return;
+    isPhotoFullscreenRef.current = next;
+    setIsPhotoFullscreen(next);
+    resetPhotoZoom();
+    setPhotoMetricsVersion((v) => v + 1);
+    void window.electronAPI?.setPhotoFullscreen?.(next);
+  }, [resetPhotoZoom]);
+
+  const togglePhotoFullscreen = useCallback(() => {
+    setPhotoFullscreen(!isPhotoFullscreenRef.current);
+  }, [setPhotoFullscreen]);
+
+  useEffect(() => {
+    if (isPhotoFullscreen && (!video || !isPhoto)) {
+      setPhotoFullscreen(false);
+    }
+  }, [isPhoto, isPhotoFullscreen, setPhotoFullscreen, video]);
+
+  useEffect(() => () => {
+    if (isPhotoFullscreenRef.current) {
+      isPhotoFullscreenRef.current = false;
+      void window.electronAPI?.setPhotoFullscreen?.(false);
+    }
+  }, []);
+
   const [photoMetricsVersion, setPhotoMetricsVersion] = useState(0);
 
   const getPhotoZoomMetrics = useCallback((frameWidthOverride?: number, frameHeightOverride?: number): PhotoZoomMetrics => {
@@ -503,9 +532,9 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
 
   const photoZoomMetrics = useMemo(
     () => getPhotoZoomMetrics(),
-    // Recompute when image finishes loading, zoom changes, photo changes, or viewport resizes
+    // Recompute when image finishes loading, zoom/fullscreen changes, photo changes, or viewport resizes
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [getPhotoZoomMetrics, photoMetricsVersion, photoZoom, viewportSize.width, viewportSize.height, video?.id],
+    [getPhotoZoomMetrics, photoMetricsVersion, photoZoom, isPhotoFullscreen, viewportSize.width, viewportSize.height, video?.id],
   );
 
   const getFocusCheckZoom = useCallback((): number => {
@@ -783,6 +812,14 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
 
   const handlePlay = useCallback(() => {
     if (!video) return;
+    if (isPhoto) {
+      if (photoSpacebarAction === 'external') {
+        if (window.electronAPI) openVideoExternally(video.path);
+      } else {
+        togglePhotoFullscreen();
+      }
+      return;
+    }
     if (!canPlayInReview) {
       if (window.electronAPI) openVideoExternally(video.path);
       return;
@@ -799,7 +836,7 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
     } else {
       el.pause();
     }
-  }, [video, canPlayInReview, isPlaying]);
+  }, [video, isPhoto, photoSpacebarAction, togglePhotoFullscreen, canPlayInReview, isPlaying]);
 
   const close = useCallback(() => {
     beginDevInteraction('review.exit');
@@ -859,6 +896,7 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
         e.preventDefault();
         if (isPlaying) setIsPlaying(false);
         else if (isPhoto && photoZoom > PHOTO_MIN_ZOOM) resetPhotoZoom();
+        else if (isPhoto && isPhotoFullscreen) setPhotoFullscreen(false);
         else close();
         return;
       }
@@ -965,7 +1003,7 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
     // cannot be consumed by the player's own keyboard bindings first.
     window.addEventListener('keydown', handler, true);
     return () => window.removeEventListener('keydown', handler, true);
-  }, [markKeep, markDelete, skip, resetStatus, handleUndo, close, goBack, advance, handlePlay, isPlaying, isPhoto, photoZoom, resetPhotoZoom, video, addBookmarkNow, jumpToNextUndecided, shortcutsBlocked, toggleFavorite, setVideoRating, moveVideosToHotkeyFolder]);
+  }, [markKeep, markDelete, skip, resetStatus, handleUndo, close, goBack, advance, handlePlay, isPlaying, isPhoto, isPhotoFullscreen, setPhotoFullscreen, photoZoom, resetPhotoZoom, video, addBookmarkNow, jumpToNextUndecided, shortcutsBlocked, toggleFavorite, setVideoRating, moveVideosToHotkeyFolder]);
 
   if (!video) {
     return (
@@ -1030,7 +1068,7 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
 
   return (
     <div
-      className={`review-mode ${isPlaying ? 'review-playing' : 'review-preview'} ${statusClass} ${isPlaying && keepReviewControlsVisible ? 'review-controls-persistent' : ''}`}
+      className={`review-mode ${isPlaying ? 'review-playing' : 'review-preview'} ${statusClass} ${isPlaying && keepReviewControlsVisible ? 'review-controls-persistent' : ''} ${isPhoto && isPhotoFullscreen ? 'is-photo-fullscreen' : ''}`}
       style={{ '--review-media-width': `${reviewMediaWidth}px`, '--review-player-width': `${reviewPlayerWidth}px` } as CSSProperties}
     >
       <button className="review-close" onClick={close} title="Close (Esc)">
@@ -1090,6 +1128,23 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
                   alt={video.filename}
                   draggable={false}
                 />
+                {isPhotoFullscreen && (
+                  <button
+                    type="button"
+                    className="review-photo-fullscreen-exit"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setPhotoFullscreen(false);
+                    }}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    title="Exit fullscreen (Esc)"
+                    aria-label="Exit fullscreen"
+                  >
+                    <Minimize2 size={14} />
+                    <span>Exit Fullscreen</span>
+                    <kbd>Esc</kbd>
+                  </button>
+                )}
                 <div
                   className="review-photo-zoom-controls"
                   role="group"
@@ -1329,10 +1384,16 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
         <button
           className="review-action-btn review-btn-play"
           onClick={handlePlay}
-          title={`${!canPlayInReview ? 'Open in external player' : showPause ? 'Pause' : 'Play'} (${formatKeybind(keyPlay)})`}
+          title={`${isPhoto
+            ? (photoSpacebarAction === 'external' ? 'Open in external viewer' : 'Fullscreen photo')
+            : !canPlayInReview ? 'Open in external player' : showPause ? 'Pause' : 'Play'} (${formatKeybind(keyPlay)})`}
         >
-          {showPause ? <Pause size={20} /> : <Play size={20} />}
-          <span>{!canPlayInReview ? 'Open External' : showPause ? 'Pause' : 'Play'}</span>
+          {isPhoto && photoSpacebarAction !== 'external'
+            ? <Maximize2 size={20} />
+            : showPause ? <Pause size={20} /> : <Play size={20} />}
+          <span>{isPhoto
+            ? (photoSpacebarAction === 'external' ? 'Open External' : 'Fullscreen')
+            : !canPlayInReview ? 'Open External' : showPause ? 'Pause' : 'Play'}</span>
           <kbd>{formatKeybind(keyPlay)}</kbd>
         </button>
 

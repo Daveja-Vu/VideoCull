@@ -281,6 +281,10 @@ export function migrateSettings(raw: Record<string, unknown>): Partial<AppSettin
     result.seekStepSecs = 5;
   }
 
+  if (result.photoSpacebarAction !== 'fullscreen' && result.photoSpacebarAction !== 'external') {
+    result.photoSpacebarAction = 'fullscreen';
+  }
+
   if (!['centralised', 'per-drive', 'distributed'].includes(result.cacheLocation as string)) {
     result.cacheLocation = 'centralised';
   }

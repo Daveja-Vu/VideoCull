@@ -48,6 +48,7 @@ function installElectronApiMock() {
   const electronAPI = {
     openVideo: vi.fn().mockResolvedValue(true),
     openInExplorer: vi.fn().mockResolvedValue(true),
+    setPhotoFullscreen: vi.fn().mockResolvedValue(true),
     saveReviewState: vi.fn().mockResolvedValue(true),
     getCommands: vi.fn().mockResolvedValue([]),
     moveVideosToFolder: vi.fn().mockImplementation(async (filePaths: string[], targetFolder: string) =>
@@ -725,5 +726,67 @@ describe('ReviewMode behavior', () => {
     // Clicking Zoom in (+1.5x) advances to 150% actual resolution
     fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }));
     expect(screen.getByRole('button', { name: '150%' })).toBeTruthy();
+  });
+
+  test('Space toggles built-in fullscreen photo viewer by default and Esc exits fullscreen before closing Review', async () => {
+    const electronAPI = installElectronApiMock();
+    const p1 = makeVideo('p1', { path: '/Photos/p1.jpg', filename: 'p1.jpg', durationSecs: 0, width: 4000, height: 3000 });
+    const v2 = makeVideo('v2', { path: '/Photos/v2.mp4', filename: 'v2.mp4', durationSecs: 10 });
+    useStore.setState({
+      videos: [p1, v2],
+      filteredVideos: [p1, v2],
+      reviewMode: true,
+      reviewIndex: 0,
+      reviewScopeIds: ['p1', 'v2'],
+    });
+
+    const { container } = render(<ReviewMode />);
+    const root = container.querySelector<HTMLElement>('.review-mode')!;
+    expect(root.classList.contains('is-photo-fullscreen')).toBe(false);
+
+    // Space enters built-in fullscreen instead of opening external viewer
+    fireEvent.keyDown(window, { key: ' ', code: 'Space' });
+    expect(root.classList.contains('is-photo-fullscreen')).toBe(true);
+    expect(electronAPI.setPhotoFullscreen).toHaveBeenCalledWith(true);
+    expect(electronAPI.openVideo).not.toHaveBeenCalled();
+
+    // Esc exits fullscreen without closing Review mode
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(root.classList.contains('is-photo-fullscreen')).toBe(false);
+    expect(electronAPI.setPhotoFullscreen).toHaveBeenCalledWith(false);
+    expect(useStore.getState().reviewMode).toBe(true);
+
+    // Re-enter fullscreen and advance to a video — fullscreen exits automatically
+    fireEvent.keyDown(window, { key: ' ', code: 'Space' });
+    expect(root.classList.contains('is-photo-fullscreen')).toBe(true);
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    await waitFor(() => {
+      expect(screen.getByText('v2.mp4')).toBeTruthy();
+      expect(root.classList.contains('is-photo-fullscreen')).toBe(false);
+    });
+  });
+
+  test('Space opens external viewer for photos when photoSpacebarAction is set to external', () => {
+    const electronAPI = installElectronApiMock();
+    const p1 = makeVideo('p1', { path: '/Photos/p1.jpg', filename: 'p1.jpg', durationSecs: 0 });
+    useStore.setState((state) => ({
+      videos: [p1],
+      filteredVideos: [p1],
+      reviewMode: true,
+      reviewIndex: 0,
+      reviewScopeIds: ['p1'],
+      settings: {
+        ...state.settings,
+        photoSpacebarAction: 'external',
+      },
+    }));
+
+    const { container } = render(<ReviewMode />);
+    const root = container.querySelector<HTMLElement>('.review-mode')!;
+
+    fireEvent.keyDown(window, { key: ' ', code: 'Space' });
+    expect(electronAPI.openVideo).toHaveBeenCalledWith('/Photos/p1.jpg');
+    expect(electronAPI.setPhotoFullscreen).not.toHaveBeenCalled();
+    expect(root.classList.contains('is-photo-fullscreen')).toBe(false);
   });
 });

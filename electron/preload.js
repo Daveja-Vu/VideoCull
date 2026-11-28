@@ -121,6 +121,7 @@ const electronAPI = {
   getCommands: () => ipcRenderer.invoke('get-commands'),
   runCommand: (id) => ipcRenderer.invoke('run-command', id),
   openVideo: (filePath) => ipcRenderer.invoke('open-video', filePath),
+  setPhotoFullscreen: (enabled) => ipcRenderer.invoke('set-photo-fullscreen', enabled),
   openExternalUrl: (url) => ipcRenderer.invoke('open-external-url', url),
   openLegalFile: (name) => ipcRenderer.invoke('open-legal-file', name),
 

@@ -530,6 +530,7 @@ export interface RecentSession extends SavedSession {
 import type { Keybind } from './keybinds';
 
 export type ColorTheme = 'dark' | 'light';
+export type PhotoSpacebarAction = 'fullscreen' | 'external';
 
 export interface ShootGroupingSettings {
   defaultModelId: string;
@@ -555,6 +556,7 @@ export interface AppSettings {
   defaultGroupByFolder: boolean;
   keepReviewControlsVisible: boolean;
   seekStepSecs: number;
+  photoSpacebarAction: PhotoSpacebarAction;
   maxConcurrent: number | 'auto';
   cpuThreadsLimited: boolean;
   skipIntroDelaySecs: number;
@@ -1131,6 +1133,7 @@ export interface ElectronAPI {
   runCommand: (id: string) => Promise<boolean>;
   /** Resolves false when the path was refused or the system could not open it. */
   openVideo: (filePath: string) => Promise<boolean>;
+  setPhotoFullscreen: (enabled: boolean) => Promise<boolean>;
   openExternalUrl: (url: string) => Promise<boolean>;
   openLegalFile: (name: LegalFileName) => Promise<boolean>;
   getConfig: () => Promise<AppSettings | null>;

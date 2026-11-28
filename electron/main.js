@@ -3743,6 +3743,39 @@ ipcMain.handle('migrate-cache-settings', async (_event, _oldSettings, newSetting
 
 
 // 8. Open video in default system player
+let wasFullscreenBeforePhoto = false;
+let photoFullscreenActive = false;
+
+ipcMain.handle('set-photo-fullscreen', async (_event, enabled) => {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  const wantFullscreen = Boolean(enabled);
+  const isMac = process.platform === 'darwin';
+
+  if (wantFullscreen) {
+    if (!photoFullscreenActive) {
+      wasFullscreenBeforePhoto = isMac
+        ? (mainWindow.isSimpleFullScreen() || mainWindow.isFullScreen())
+        : mainWindow.isFullScreen();
+      photoFullscreenActive = true;
+    }
+    if (!wasFullscreenBeforePhoto) {
+      if (isMac) mainWindow.setSimpleFullScreen(true);
+      else mainWindow.setFullScreen(true);
+    }
+    return true;
+  }
+
+  if (photoFullscreenActive) {
+    photoFullscreenActive = false;
+    if (!wasFullscreenBeforePhoto) {
+      if (isMac) mainWindow.setSimpleFullScreen(false);
+      else mainWindow.setFullScreen(false);
+    }
+    wasFullscreenBeforePhoto = false;
+  }
+  return false;
+});
+
 ipcMain.handle('open-video', async (_event, filePath) => {
   if (!await isValidLoadedPath(filePath)) return false;
   // openPath reports failure by resolving to an error message instead of rejecting.
