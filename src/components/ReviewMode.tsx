@@ -325,8 +325,10 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
   const [photoPan, setPhotoPan] = useState({ x: 0, y: 0 });
   const [isPanningPhoto, setIsPanningPhoto] = useState(false);
   const [isPhotoFullscreen, setIsPhotoFullscreen] = useState(false);
+  const [isPhotoFullscreenTransitioning, setIsPhotoFullscreenTransitioning] = useState(false);
   const isPhotoFullscreenRef = useRef(false);
   const photoFullscreenSeqRef = useRef(0);
+  const photoFullscreenRafRef = useRef<number | null>(null);
   const photoFrameRef = useRef<HTMLDivElement>(null);
   const photoImgRef = useRef<HTMLImageElement>(null);
   const photoDragRef = useRef<{
@@ -497,25 +499,45 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
     if (isPhotoFullscreenRef.current === next) return;
     isPhotoFullscreenRef.current = next;
     const seq = ++photoFullscreenSeqRef.current;
+    if (photoFullscreenRafRef.current !== null) {
+      cancelAnimationFrame(photoFullscreenRafRef.current);
+      photoFullscreenRafRef.current = null;
+    }
 
     // Blur any focused button so keyboard shortcuts (ArrowLeft/ArrowRight/Space) work immediately.
     if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
       document.activeElement.blur();
     }
 
-    const applyState = () => {
-      if (photoFullscreenSeqRef.current !== seq) return;
-      setIsPhotoFullscreen(next);
+    // Mask the 1–2 frames while the OS window resizes to/from 4K so the image never jumps or shakes.
+    setIsPhotoFullscreenTransitioning(true);
+    if (next) {
+      setIsPhotoFullscreen(true);
       resetPhotoZoom();
-      setPhotoMetricsVersion((v) => v + 1);
-      window.focus();
+    }
+
+    const scheduleReveal = () => {
+      if (photoFullscreenSeqRef.current !== seq) return;
+      photoFullscreenRafRef.current = requestAnimationFrame(() => {
+        photoFullscreenRafRef.current = requestAnimationFrame(() => {
+          photoFullscreenRafRef.current = null;
+          if (photoFullscreenSeqRef.current !== seq) return;
+          if (!next) {
+            setIsPhotoFullscreen(false);
+            resetPhotoZoom();
+          }
+          setPhotoMetricsVersion((v) => v + 1);
+          setIsPhotoFullscreenTransitioning(false);
+          window.focus();
+        });
+      });
     };
 
     const ipcCall = window.electronAPI?.setPhotoFullscreen?.(next);
     if (ipcCall && typeof ipcCall.then === 'function') {
-      void ipcCall.then(applyState, applyState);
+      void ipcCall.then(scheduleReveal, scheduleReveal);
     } else {
-      applyState();
+      scheduleReveal();
     }
   }, [resetPhotoZoom]);
 
@@ -530,6 +552,10 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
   }, [isPhoto, isPhotoFullscreen, setPhotoFullscreen, video]);
 
   useEffect(() => () => {
+    if (photoFullscreenRafRef.current !== null) {
+      cancelAnimationFrame(photoFullscreenRafRef.current);
+      photoFullscreenRafRef.current = null;
+    }
     if (isPhotoFullscreenRef.current) {
       isPhotoFullscreenRef.current = false;
       void window.electronAPI?.setPhotoFullscreen?.(false);
@@ -1086,7 +1112,7 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
 
   return (
     <div
-      className={`review-mode ${isPlaying ? 'review-playing' : 'review-preview'} ${statusClass} ${isPlaying && keepReviewControlsVisible ? 'review-controls-persistent' : ''} ${isPhoto && isPhotoFullscreen ? 'is-photo-fullscreen' : ''}`}
+      className={`review-mode ${isPlaying ? 'review-playing' : 'review-preview'} ${statusClass} ${isPlaying && keepReviewControlsVisible ? 'review-controls-persistent' : ''} ${isPhoto && isPhotoFullscreen ? 'is-photo-fullscreen' : ''} ${isPhoto && isPhotoFullscreenTransitioning ? 'is-photo-fullscreen-transitioning' : ''}`}
       style={{ '--review-media-width': `${reviewMediaWidth}px`, '--review-player-width': `${reviewPlayerWidth}px` } as CSSProperties}
     >
       <button className="review-close" onClick={close} title="Close (Esc)">
