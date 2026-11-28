@@ -145,11 +145,11 @@ export default function ShootGroupsView({
           </div>
           {shootModels.length > 0 && onSelectModel ? (
             <label className="shoot-model-picker-wrap" title="Choose vision model (models download on demand and cache embeddings separately)">
-              <Sparkles size={12} className={usedAiModel ? 'shoot-model-icon-ai' : ''} />
+              <Sparkles size={12} className={(usedAiModel || (isGrouping && activeModelId !== 'color-exif-v1')) ? 'shoot-model-icon-ai' : ''} />
               <select
                 className="shoot-model-picker"
                 aria-label="Shoot grouping vision model"
-                value={usedAiModel ? activeModelId : 'color-exif-v1'}
+                value={shootModels.some((m) => m.modelId === activeModelId) ? activeModelId : 'color-exif-v1'}
                 disabled={isGrouping}
                 onChange={(e) => onSelectModel(e.target.value)}
               >
