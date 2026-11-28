@@ -110,6 +110,7 @@ describe('ShootGroupsView', () => {
     ));
     (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
       ...(window.electronAPI ?? {}),
+      saveReviewState: vi.fn(async () => true),
       moveVideosToFolder,
     };
 
@@ -137,5 +138,40 @@ describe('ShootGroupsView', () => {
       expect(useStore.getState().shootGroups.map((g) => g.id)).toEqual(['shoot-2']);
       expect(useStore.getState().undoStack.length).toBe(1);
     });
+  });
+
+  it('allows clearing and typing spaces when renaming a shoot, and marks an entire shoot for deletion', () => {
+    render(
+      <ShootGroupsView
+        onRunShootGrouping={vi.fn()}
+        onDownloadAndRunAi={vi.fn()}
+        onRecluster={vi.fn()}
+        onCancelShootGrouping={vi.fn()}
+      />,
+    );
+
+    const nameInput = screen.getByLabelText('Shoot set name for Shoot 1') as HTMLInputElement;
+    // Clear completely without getting stuck on the first character
+    fireEvent.change(nameInput, { target: { value: '' } });
+    expect(nameInput.value).toBe('');
+
+    // Type a name with spaces (including trailing space while typing)
+    fireEvent.change(nameInput, { target: { value: 'Beach ' } });
+    expect(nameInput.value).toBe('Beach ');
+    fireEvent.change(nameInput, { target: { value: 'Beach Sunset' } });
+    fireEvent.blur(nameInput);
+    expect(useStore.getState().shootGroups[0]?.name).toBe('Beach Sunset');
+    expect(useStore.getState().shootGroups[0]?.suggestedFolderName).toBe('Beach Sunset');
+
+    // Mark entire shoot for deletion, then toggle back to pending
+    const deleteButtons = screen.getAllByRole('button', { name: /Mark Delete/i });
+    fireEvent.click(deleteButtons[0]!);
+    expect(useStore.getState().videos.find((v) => v.id === 'p1')?.status).toBe('delete');
+    expect(useStore.getState().videos.find((v) => v.id === 'p2')?.status).toBe('delete');
+    expect(useStore.getState().videos.find((v) => v.id === 'p3')?.status).toBe('pending');
+
+    fireEvent.click(screen.getByRole('button', { name: /Unmark Delete/i }));
+    expect(useStore.getState().videos.find((v) => v.id === 'p1')?.status).toBe('pending');
+    expect(useStore.getState().videos.find((v) => v.id === 'p2')?.status).toBe('pending');
   });
 });

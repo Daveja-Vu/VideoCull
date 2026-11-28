@@ -3,7 +3,7 @@ import useStore from '../store';
 import { formatDate, isWebRenderablePhoto } from '../utils';
 import type { ShootGroup, Video } from '../types';
 import {
-  ArrowLeft, Check, Download, FolderInput, Layers, Merge, Play, RefreshCw, Sparkles, X,
+  ArrowLeft, Check, Download, FolderInput, Layers, Merge, Play, RefreshCw, Sparkles, Trash2, X,
 } from 'lucide-react';
 import './ShootGroupsView.css';
 
@@ -62,6 +62,9 @@ export default function ShootGroupsView({
   const movePhotoToShootGroup = useStore((s) => s.movePhotoToShootGroup);
   const reviewShootGroup = useStore((s) => s.reviewShootGroup);
   const moveShootGroupToSubdirectory = useStore((s) => s.moveShootGroupToSubdirectory);
+  const setVideoStatusesBatch = useStore((s) => s.setVideoStatusesBatch);
+  const pushToast = useStore((s) => s.pushToast);
+  const undo = useStore((s) => s.undo);
 
   const [movingGroupId, setMovingGroupId] = useState<string | null>(null);
   const [subfolderDraft, setSubfolderDraft] = useState('');
@@ -259,9 +262,10 @@ export default function ShootGroupsView({
           </div>
         )}
 
-        {resolvedGroups.map((group) => {
+        {resolvedGroups.map((group, groupIndex) => {
           const keepCount = group.photos.filter((p) => p.status === 'keep').length;
           const deleteCount = group.photos.filter((p) => p.status === 'delete').length;
+          const allMarkedDelete = group.photos.length > 0 && deleteCount === group.photos.length;
           const dateSpan = formatDateSpan(group.dateRange);
           const parentDir = group.photos[0] ? getParentFolder(group.photos[0].path) : '';
           const isMoving = movingGroupId === group.id;
@@ -276,7 +280,14 @@ export default function ShootGroupsView({
                     className="shoot-group-name-input"
                     value={group.name}
                     onChange={(e) => renameShootGroup(group.id, e.target.value)}
-                    aria-label={`Shoot set name for ${group.name}`}
+                    onBlur={(e) => {
+                      const trimmed = e.target.value.trim();
+                      renameShootGroup(group.id, trimmed || `Shoot ${groupIndex + 1}`);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') e.currentTarget.blur();
+                    }}
+                    aria-label={`Shoot set name for ${group.name || `Shoot ${groupIndex + 1}`}`}
                   />
                   <span className="shoot-meta-pill">{group.photos.length} photos</span>
                   <span className="shoot-meta-pill">{group.avgSimilarity}% match</span>
@@ -324,6 +335,28 @@ export default function ShootGroupsView({
                   >
                     <FolderInput size={13} />
                     Move to Subfolder
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${allMarkedDelete ? 'btn-outline btn-toggle-active' : 'btn-danger-outline btn-outline'}`}
+                    onClick={() => {
+                      const ids = group.photos.map((p) => p.id);
+                      const nextStatus = allMarkedDelete ? 'pending' : 'delete';
+                      setVideoStatusesBatch(ids, nextStatus);
+                      pushToast({
+                        title: allMarkedDelete
+                          ? `Cleared Delete mark on ${ids.length} photos`
+                          : `Marked ${ids.length} photos in "${group.name.trim() || `Shoot ${groupIndex + 1}`}" for deletion`,
+                        detail: allMarkedDelete ? 'Status returned to Pending.' : 'Files are not deleted until you confirm Delete Marked.',
+                        kind: 'info',
+                        actionLabel: 'Undo',
+                        action: () => undo(),
+                      });
+                    }}
+                    title={allMarkedDelete ? 'Clear Delete mark on all photos in this shoot' : 'Mark all photos in this shoot for deletion (can be undone)'}
+                  >
+                    <Trash2 size={13} />
+                    {allMarkedDelete ? 'Unmark Delete' : 'Mark Delete'}
                   </button>
                 </div>
               </div>

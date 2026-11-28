@@ -2473,12 +2473,14 @@ const useStore = create<VideoStore>((set, get) => ({
     }));
   },
   renameShootGroup: (groupId: string, name: string) => {
-    const cleaned = name.trim();
-    if (!cleaned) return;
-    const safeFolder = cleaned.replace(/[<>:"/\\|?*\x00-\x1F]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 80) || 'Shoot';
+    const safeFolder = name
+      .replace(/[<>:"/\\|?*\x00-\x1F]/g, '_')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 80) || 'Shoot';
     set((state) => ({
       shootGroups: state.shootGroups.map((group) => (
-        group.id === groupId ? { ...group, name: cleaned, suggestedFolderName: safeFolder } : group
+        group.id === groupId ? { ...group, name, suggestedFolderName: safeFolder } : group
       )),
     }));
   },
