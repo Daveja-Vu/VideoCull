@@ -326,6 +326,7 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
   const [isPanningPhoto, setIsPanningPhoto] = useState(false);
   const [isPhotoFullscreen, setIsPhotoFullscreen] = useState(false);
   const isPhotoFullscreenRef = useRef(false);
+  const photoFullscreenSeqRef = useRef(0);
   const photoFrameRef = useRef<HTMLDivElement>(null);
   const photoImgRef = useRef<HTMLImageElement>(null);
   const photoDragRef = useRef<{
@@ -495,10 +496,27 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
   const setPhotoFullscreen = useCallback((next: boolean) => {
     if (isPhotoFullscreenRef.current === next) return;
     isPhotoFullscreenRef.current = next;
-    setIsPhotoFullscreen(next);
-    resetPhotoZoom();
-    setPhotoMetricsVersion((v) => v + 1);
-    void window.electronAPI?.setPhotoFullscreen?.(next);
+    const seq = ++photoFullscreenSeqRef.current;
+
+    // Blur any focused button so keyboard shortcuts (ArrowLeft/ArrowRight/Space) work immediately.
+    if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
+      document.activeElement.blur();
+    }
+
+    const applyState = () => {
+      if (photoFullscreenSeqRef.current !== seq) return;
+      setIsPhotoFullscreen(next);
+      resetPhotoZoom();
+      setPhotoMetricsVersion((v) => v + 1);
+      window.focus();
+    };
+
+    const ipcCall = window.electronAPI?.setPhotoFullscreen?.(next);
+    if (ipcCall && typeof ipcCall.then === 'function') {
+      void ipcCall.then(applyState, applyState);
+    } else {
+      applyState();
+    }
   }, [resetPhotoZoom]);
 
   const togglePhotoFullscreen = useCallback(() => {

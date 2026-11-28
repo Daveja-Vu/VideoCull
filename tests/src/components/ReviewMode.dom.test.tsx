@@ -746,19 +746,25 @@ describe('ReviewMode behavior', () => {
 
     // Space enters built-in fullscreen instead of opening external viewer
     fireEvent.keyDown(window, { key: ' ', code: 'Space' });
-    expect(root.classList.contains('is-photo-fullscreen')).toBe(true);
+    await waitFor(() => {
+      expect(root.classList.contains('is-photo-fullscreen')).toBe(true);
+    });
     expect(electronAPI.setPhotoFullscreen).toHaveBeenCalledWith(true);
     expect(electronAPI.openVideo).not.toHaveBeenCalled();
 
     // Esc exits fullscreen without closing Review mode
     fireEvent.keyDown(window, { key: 'Escape' });
-    expect(root.classList.contains('is-photo-fullscreen')).toBe(false);
+    await waitFor(() => {
+      expect(root.classList.contains('is-photo-fullscreen')).toBe(false);
+    });
     expect(electronAPI.setPhotoFullscreen).toHaveBeenCalledWith(false);
     expect(useStore.getState().reviewMode).toBe(true);
 
     // Re-enter fullscreen and advance to a video — fullscreen exits automatically
     fireEvent.keyDown(window, { key: ' ', code: 'Space' });
-    expect(root.classList.contains('is-photo-fullscreen')).toBe(true);
+    await waitFor(() => {
+      expect(root.classList.contains('is-photo-fullscreen')).toBe(true);
+    });
     fireEvent.keyDown(window, { key: 'ArrowRight' });
     await waitFor(() => {
       expect(screen.getByText('v2.mp4')).toBeTruthy();

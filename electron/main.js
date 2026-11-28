@@ -3751,6 +3751,12 @@ ipcMain.handle('set-photo-fullscreen', async (_event, enabled) => {
   const wantFullscreen = Boolean(enabled);
   const isMac = process.platform === 'darwin';
 
+  const refocusWindow = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    mainWindow.focus();
+    mainWindow.webContents.focus();
+  };
+
   if (wantFullscreen) {
     if (!photoFullscreenActive) {
       wasFullscreenBeforePhoto = isMac
@@ -3762,6 +3768,9 @@ ipcMain.handle('set-photo-fullscreen', async (_event, enabled) => {
       if (isMac) mainWindow.setSimpleFullScreen(true);
       else mainWindow.setFullScreen(true);
     }
+    refocusWindow();
+    setImmediate(refocusWindow);
+    setTimeout(refocusWindow, 60);
     return true;
   }
 
@@ -3772,6 +3781,9 @@ ipcMain.handle('set-photo-fullscreen', async (_event, enabled) => {
       else mainWindow.setFullScreen(false);
     }
     wasFullscreenBeforePhoto = false;
+    refocusWindow();
+    setImmediate(refocusWindow);
+    setTimeout(refocusWindow, 60);
   }
   return false;
 });

@@ -190,6 +190,7 @@
   overflow: hidden;
   cursor: zoom-in;
   touch-action: none;
+  transition: none;
 }
 
 .review-thumbs.review-photo-frame.is-zoomed {
@@ -282,6 +283,7 @@
   z-index: 1000;
   padding: 0;
   background: #000;
+  transition: none;
 }
 
 .review-mode.is-photo-fullscreen .review-close,
@@ -301,6 +303,7 @@
   height: 100vh;
   max-width: none;
   flex: 1 1 auto;
+  transition: none;
 }
 
 .review-mode.is-photo-fullscreen .review-center {
