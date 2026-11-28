@@ -991,6 +991,11 @@ export interface ShootGroup {
   dateRange: { start: number; end: number } | null;
 }
 
+export interface ShootEmbeddingCacheStats {
+  count: number;
+  sizeBytes: number;
+}
+
 export interface ShootModelStatus {
   available: boolean;
   modelId: string;
@@ -1008,6 +1013,7 @@ export interface ShootModelStatus {
   isHybrid?: boolean;
   componentModelIds?: string[];
   models?: ShootModelStatus[];
+  embeddingCache?: ShootEmbeddingCacheStats;
 }
 
 export interface ShootGroupingProgress {
@@ -1088,6 +1094,7 @@ export interface ElectronAPI {
   getShootModelStatus: (hybridModels?: [string, string], useGpuAcceleration?: boolean) => Promise<ShootModelStatus>;
   downloadShootModel: (modelId?: string, hybridModels?: [string, string], useGpuAcceleration?: boolean) => Promise<{ status: 'ok' | 'cancelled' | 'error'; model?: ShootModelStatus; error?: string }>;
   deleteShootModel: (modelId: string, hybridModels?: [string, string], options?: { precision?: 'q8' | 'fp16' | 'all'; useGpuAcceleration?: boolean }) => Promise<{ status: 'ok' | 'error'; deleted: boolean; models?: ShootModelStatus[]; error?: string }>;
+  clearShootEmbeddingCache: () => Promise<{ status: 'ok' | 'error'; removed: number; embeddingCache: ShootEmbeddingCacheStats; error?: string }>;
   groupPhotoShoots: (photos: Video[], options?: { tightness?: number; useAiModel?: boolean; modelId?: string; hybridModels?: [string, string]; useExifDates?: boolean; useGpuAcceleration?: boolean }) => Promise<ShootGroupingResult>;
   reclusterPhotoShoots: (tightness: number) => Promise<ReclusterShootResult>;
   cancelShootGrouping: () => Promise<boolean>;

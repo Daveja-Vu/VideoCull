@@ -3,6 +3,8 @@ const path = require('path');
 const log = require('./logger');
 const { float32ToBuffer, bufferToFloat32 } = require('./shoot-embeddings');
 
+const MAX_EMBEDDING_ROWS = 50_000;
+
 let DatabaseCtor = null;
 
 function getDatabase() {
@@ -16,6 +18,17 @@ function getDatabase() {
     DatabaseCtor = false;
     return null;
   }
+}
+
+function normalizePathPrefix(dirPath) {
+  const resolved = path.resolve(String(dirPath || '')).replace(/[/\\]+$/, '');
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function normalizeStoredPath(filePath) {
+  if (!filePath || typeof filePath !== 'string') return '';
+  const resolved = path.resolve(filePath);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
 function createShootEmbeddingStore(dbPath) {
@@ -34,6 +47,7 @@ function createShootEmbeddingStore(dbPath) {
         CREATE TABLE IF NOT EXISTS photo_embeddings (
           video_id   TEXT NOT NULL,
           model_id   TEXT NOT NULL,
+          file_path  TEXT NOT NULL DEFAULT '',
           file_size  INTEGER NOT NULL,
           file_mtime INTEGER NOT NULL,
           embedding  BLOB,
@@ -42,11 +56,38 @@ function createShootEmbeddingStore(dbPath) {
           PRIMARY KEY (video_id, model_id)
         );
       `);
+      const columns = db.prepare('PRAGMA table_info(photo_embeddings)').all();
+      if (!columns.some((c) => c.name === 'file_path')) {
+        db.exec("ALTER TABLE photo_embeddings ADD COLUMN file_path TEXT NOT NULL DEFAULT '';");
+      }
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_photo_embeddings_path ON photo_embeddings(file_path);
+        CREATE INDEX IF NOT EXISTS idx_photo_embeddings_updated ON photo_embeddings(updated_at);
+      `);
       return db;
     } catch (err) {
       log.warn('[shoot-embedding-store] Failed to open embedding DB:', err?.message || err);
       db = null;
       return null;
+    }
+  }
+
+  function enforceRowCap(conn) {
+    try {
+      const row = conn.prepare('SELECT COUNT(*) AS cnt FROM photo_embeddings').get();
+      const total = row?.cnt ?? 0;
+      if (total <= MAX_EMBEDDING_ROWS) return;
+      const excess = total - MAX_EMBEDDING_ROWS;
+      conn.prepare(`
+        DELETE FROM photo_embeddings
+        WHERE rowid IN (
+          SELECT rowid FROM photo_embeddings
+          ORDER BY updated_at ASC
+          LIMIT ?
+        )
+      `).run(excess);
+    } catch (err) {
+      log.warn('[shoot-embedding-store] Failed to enforce LRU cap:', err?.message || err);
     }
   }
 
@@ -81,16 +122,17 @@ function createShootEmbeddingStore(dbPath) {
     },
 
     /**
-     * Save newly extracted features in a single transaction.
+     * Save newly extracted features in a single transaction and enforce LRU row cap.
      */
     saveMany(modelId, entries) {
       const conn = ensureOpen();
       if (!conn || !Array.isArray(entries) || entries.length === 0) return;
 
       const stmt = conn.prepare(`
-        INSERT INTO photo_embeddings (video_id, model_id, file_size, file_mtime, embedding, color_hist, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO photo_embeddings (video_id, model_id, file_path, file_size, file_mtime, embedding, color_hist, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(video_id, model_id) DO UPDATE SET
+          file_path = excluded.file_path,
           file_size = excluded.file_size,
           file_mtime = excluded.file_mtime,
           embedding = excluded.embedding,
@@ -105,6 +147,7 @@ function createShootEmbeddingStore(dbPath) {
           stmt.run(
             item.id,
             modelId,
+            normalizeStoredPath(item.path),
             item.sizeBytes ?? 0,
             item.date ?? 0,
             float32ToBuffer(item.embedding),
@@ -114,6 +157,91 @@ function createShootEmbeddingStore(dbPath) {
         }
       });
       tx(entries);
+      enforceRowCap(conn);
+    },
+
+    deleteByVideoIds(videoIds) {
+      const conn = ensureOpen();
+      if (!conn || !Array.isArray(videoIds) || videoIds.length === 0) return 0;
+      const stmt = conn.prepare('DELETE FROM photo_embeddings WHERE video_id = ?');
+      let deleted = 0;
+      const tx = conn.transaction((ids) => {
+        for (const id of ids) {
+          if (typeof id === 'string' && id) {
+            deleted += stmt.run(id).changes;
+          }
+        }
+      });
+      tx(videoIds);
+      return deleted;
+    },
+
+    deleteByFilePaths(filePaths) {
+      const conn = ensureOpen();
+      if (!conn || !Array.isArray(filePaths) || filePaths.length === 0) return 0;
+      const stmt = conn.prepare('DELETE FROM photo_embeddings WHERE file_path = ?');
+      let deleted = 0;
+      const tx = conn.transaction((paths) => {
+        for (const p of paths) {
+          const norm = normalizeStoredPath(p);
+          if (norm) deleted += stmt.run(norm).changes;
+        }
+      });
+      tx(filePaths);
+      return deleted;
+    },
+
+    deleteByFolder(dirPath) {
+      const conn = ensureOpen();
+      if (!conn || !dirPath) return 0;
+      const prefix = normalizePathPrefix(dirPath);
+      if (!prefix) return 0;
+      const sep = path.sep;
+      const info = conn.prepare(`
+        DELETE FROM photo_embeddings
+        WHERE file_path = ? OR file_path LIKE ?
+      `).run(prefix, `${prefix}${sep}%`);
+      return info.changes;
+    },
+
+    clearAll() {
+      const conn = ensureOpen();
+      if (!conn) return 0;
+      const info = conn.prepare('DELETE FROM photo_embeddings').run();
+      try {
+        conn.pragma('wal_checkpoint(TRUNCATE)');
+        conn.exec('VACUUM');
+      } catch {
+        // ignore vacuum/checkpoint errors
+      }
+      return info.changes;
+    },
+
+    getStats() {
+      let count = 0;
+      let sizeBytes = 0;
+      if (dbPath) {
+        for (const suffix of ['', '-wal', '-shm']) {
+          try {
+            const st = fs.statSync(dbPath + suffix);
+            if (st.isFile()) sizeBytes += st.size;
+          } catch {
+            // file doesn't exist
+          }
+        }
+      }
+      if (dbPath && fs.existsSync(dbPath)) {
+        const conn = ensureOpen();
+        if (conn) {
+          try {
+            const row = conn.prepare('SELECT COUNT(*) AS cnt FROM photo_embeddings').get();
+            count = row?.cnt ?? 0;
+          } catch {
+            count = 0;
+          }
+        }
+      }
+      return { count, sizeBytes };
     },
 
     close() {
@@ -130,5 +258,6 @@ function createShootEmbeddingStore(dbPath) {
 }
 
 module.exports = {
+  MAX_EMBEDDING_ROWS,
   createShootEmbeddingStore,
 };

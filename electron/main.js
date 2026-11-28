@@ -2816,11 +2816,24 @@ function getShootGroupingController() {
 ipcMain.handle('get-shoot-model-status', async (_event, hybridModels, useGpuAcceleration = false) => {
   const models = await getAllShootModelStatuses(app.getPath('userData'), { hybridModels, useGpuAcceleration });
   const primary = models.find((m) => m.available) || models[0];
+  const embeddingCache = getShootGroupingController().getEmbeddingCacheStats();
   return {
     ...primary,
     available: models.some((m) => m.available),
     models,
+    embeddingCache,
   };
+});
+
+ipcMain.handle('clear-shoot-embedding-cache', async () => {
+  try {
+    const removed = getShootGroupingController().clearEmbeddingCache();
+    const embeddingCache = getShootGroupingController().getEmbeddingCacheStats();
+    return { status: 'ok', removed, embeddingCache };
+  } catch (err) {
+    log.warn('[clear-shoot-embedding-cache] Failed:', err);
+    return { status: 'error', removed: 0, embeddingCache: { count: 0, sizeBytes: 0 }, error: err?.message || String(err) };
+  }
 });
 
 ipcMain.handle('download-shoot-model', (_event, modelId, hybridModels, useGpuAcceleration = false) => powerManager.trackWork(async () => {
@@ -3114,6 +3127,11 @@ ipcMain.handle('clear-cache', async (event, dirPath) => {
   clearDuplicateSessionCache();
   await getDuplicateResultsStore().removeFolders([...currentScanDirs]).catch((error) => log.warn('[clear-cache] Could not clear duplicate results:', error?.message || error));
   await getPictureCheckStore().clear().catch((error) => log.warn('[clear-cache] Could not clear picture checks:', error?.message || error));
+  try {
+    getShootGroupingController().pruneFolder(dirPath);
+  } catch (error) {
+    log.warn('[clear-cache] Could not prune shoot embeddings:', error?.message || error);
+  }
 
   const cacheOptions = await getCacheOptions();
   const knownCacheFolders = await getKnownCacheFolders();
@@ -3200,6 +3218,11 @@ ipcMain.handle('batch-delete', async (_event, filePaths) => {
   });
   results.push(...trashResults);
 
+  const deletedPaths = trashResults.filter((r) => r.success).map((r) => r.path);
+  if (deletedPaths.length > 0) {
+    try { getShootGroupingController().pruneFilePaths(deletedPaths); } catch { /* ignore */ }
+  }
+
   return finalizeDeletedFiles(results, cacheTargets);
 });
 
@@ -3240,6 +3263,10 @@ ipcMain.handle('permanently-delete', async (_event, filePaths) => {
   });
 
   results.push(...permanentResults);
+  const deletedPaths = permanentResults.filter((r) => r.success).map((r) => r.path);
+  if (deletedPaths.length > 0) {
+    try { getShootGroupingController().pruneFilePaths(deletedPaths); } catch { /* ignore */ }
+  }
   return finalizeDeletedFiles(results, cacheTargets);
 });
 
@@ -3342,6 +3369,11 @@ ipcMain.handle('move-videos-to-folder', async (_event, filePaths, targetFolder) 
       knownVideoIdentitiesByPath.delete(filePath);
       sessionRealPathOwners.delete(pathKey(realPath));
       knownRealPathsByPath.delete(filePath);
+      try {
+        getShootGroupingController().pruneVideoIds([oldVideoId]);
+      } catch {
+        // ignore embedding prune error
+      }
 
       if (await isPathWithinAnyDir(destPath, currentScanDirs)) {
         knownVideoPaths.add(destPath);

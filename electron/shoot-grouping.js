@@ -134,6 +134,7 @@ function createShootGroupingController({ userDataDir, getNativeImage, getFfmpegP
           computedCount += 1;
           newlyComputed.push({
             id: photo.id,
+            path: photo.path,
             sizeBytes: photo.sizeBytes,
             date: photo.date,
             embedding,
@@ -342,6 +343,32 @@ function createShootGroupingController({ userDataDir, getNativeImage, getFfmpegP
     lastActiveModelId = COLOR_ONLY_MODEL_ID;
   }
 
+  function pruneVideoIds(videoIds) {
+    const store = getStore();
+    return store ? store.deleteByVideoIds(videoIds) : 0;
+  }
+
+  function pruneFilePaths(filePaths) {
+    const store = getStore();
+    return store ? store.deleteByFilePaths(filePaths) : 0;
+  }
+
+  function pruneFolder(dirPath) {
+    const store = getStore();
+    return store ? store.deleteByFolder(dirPath) : 0;
+  }
+
+  function clearEmbeddingCache() {
+    lastSessionItems = [];
+    const store = getStore();
+    return store ? store.clearAll() : 0;
+  }
+
+  function getEmbeddingCacheStats() {
+    const store = getStore();
+    return store ? store.getStats() : { count: 0, sizeBytes: 0 };
+  }
+
   function close() {
     cancelActive();
     if (embeddingStore) {
@@ -355,6 +382,11 @@ function createShootGroupingController({ userDataDir, getNativeImage, getFfmpegP
     reclusterPhotoShoots,
     cancelActive,
     clearSession,
+    pruneVideoIds,
+    pruneFilePaths,
+    pruneFolder,
+    clearEmbeddingCache,
+    getEmbeddingCacheStats,
     close,
   };
 }

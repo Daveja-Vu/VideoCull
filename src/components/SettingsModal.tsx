@@ -123,6 +123,8 @@ export default function SettingsModal({ initialTab = 'general', tabRequestId = 0
   const setShootActiveModelId = useStore((s) => s.setShootActiveModelId);
   const setShootGroupingTightness = useStore((s) => s.setShootGroupingTightness);
   const [deletingShootModelId, setDeletingShootModelId] = useState<string | null>(null);
+  const [shootEmbeddingCache, setShootEmbeddingCache] = useState<{ count: number; sizeBytes: number } | null>(null);
+  const [clearingShootEmbeddings, setClearingShootEmbeddings] = useState(false);
   const appVersionLabel = __APP_VERSION__ || appVersion || '...';
 
   const openExternal = (url: string) => {
@@ -357,6 +359,35 @@ export default function SettingsModal({ initialTab = 'general', tabRequestId = 0
       }
     } finally {
       setDeletingShootModelId(null);
+    }
+  };
+
+  useEffect(() => {
+    if (!isOpen || activeTab !== 'shoots' || !window.electronAPI?.getShootModelStatus) return;
+    void window.electronAPI.getShootModelStatus(
+      shootGrouping.hybridModels,
+      shootGrouping.useGpuAcceleration,
+    ).then((status) => {
+      if (Array.isArray(status?.models)) setShootModels(status.models);
+      if (status?.embeddingCache) setShootEmbeddingCache(status.embeddingCache);
+    }).catch(() => {});
+  }, [isOpen, activeTab, shootGrouping.hybridModels, shootGrouping.useGpuAcceleration, setShootModels]);
+
+  const handleClearShootEmbeddingCache = async () => {
+    if (!window.electronAPI?.clearShootEmbeddingCache) return;
+    setClearingShootEmbeddings(true);
+    try {
+      const res = await window.electronAPI.clearShootEmbeddingCache();
+      if (res.status === 'ok') {
+        setShootEmbeddingCache(res.embeddingCache);
+        pushToast({
+          title: 'Cleared shoot embedding cache',
+          detail: res.removed > 0 ? `Removed ${res.removed.toLocaleString()} cached embeddings.` : 'Embedding cache was already empty.',
+          kind: 'info',
+        });
+      }
+    } finally {
+      setClearingShootEmbeddings(false);
     }
   };
 
@@ -1378,6 +1409,36 @@ export default function SettingsModal({ initialTab = 'general', tabRequestId = 0
                     ) : (
                       <span className="help-text">No AI vision models downloaded yet. Open Photo Shoot Sets to download a model on demand.</span>
                     )}
+                  </div>
+                </DuplicateSection>
+
+                <DuplicateSection
+                  title="Embedding cache"
+                  note="Cached photo vectors are automatically pruned when photos are moved, deleted, or when you clear a folder's cache (capped at 50,000 entries)."
+                >
+                  <div className="settings-card">
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 12,
+                      }}
+                    >
+                      <span style={{ fontSize: 12.5 }}>
+                        {shootEmbeddingCache
+                          ? `${(shootEmbeddingCache.sizeBytes / (1024 * 1024)).toFixed(1)} MB · ${shootEmbeddingCache.count.toLocaleString()} cached embeddings`
+                          : 'Loading cache stats...'}
+                      </span>
+                      <button
+                        type="button"
+                        className="duplicates-clear-btn"
+                        disabled={clearingShootEmbeddings || (shootEmbeddingCache?.count ?? 0) === 0}
+                        onClick={() => void handleClearShootEmbeddingCache()}
+                      >
+                        <Trash2 size={12} /> {clearingShootEmbeddings ? 'Clearing...' : 'Clear Embedding Cache'}
+                      </button>
+                    </div>
                   </div>
                 </DuplicateSection>
               </div>
