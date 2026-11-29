@@ -876,8 +876,16 @@ export default function App() {
   }, [directory, directories, setVideos, setIsGenerating, setGenProgress, pushToast, skipIntroDelaySecs, thumbsPerVideo]);
 
   useEffect(() => {
+    const unsubOpenFolder = window.electronAPI?.onOpenFolder?.((folderPath) => {
+      if (folderPath) handleDirectoryPicked(folderPath);
+    });
     void (async () => {
       await useStore.getState().loadSettings();
+      const pendingFolder = await window.electronAPI?.consumePendingOpenFolder?.();
+      if (pendingFolder) {
+        handleDirectoryPicked(pendingFolder);
+        return;
+      }
       const { settings, directories, reopenSession } = useStore.getState();
       // A folder opened before the settings arrived (e.g. "Open with") wins over the saved session.
       if (settings.reopenLastSession && settings.lastSession && directories.length === 0) {
@@ -886,7 +894,10 @@ export default function App() {
     })().catch((err) => {
       console.warn('[app] Failed to load settings or reopen the last session:', err);
     });
-  }, []);
+    return () => {
+      unsubOpenFolder?.();
+    };
+  }, [handleDirectoryPicked]);
 
   useEffect(() => {
     if (!window.electronAPI?.onUpdateStatus) return;

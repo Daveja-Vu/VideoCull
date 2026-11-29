@@ -380,6 +380,7 @@ function resolveInitialWindowBounds(savedState) {
 }
 
 function createWindow(initialTheme = 'dark', micaTitleBar = true, savedWindowState = null) {
+  rendererReadyForOpenFolder = false;
   useMica = micaSupported && micaTitleBar;
   const theme = applyNativeTheme(initialTheme);
   const resolvedBounds = resolveInitialWindowBounds(savedWindowState);
@@ -521,7 +522,80 @@ const customProtocolSchemes = [
 ];
 protocol.registerSchemesAsPrivileged(customProtocolSchemes);
 
+// ── External Folder Open (Finder "Open With", Dock drop, CLI args) ───────
+let pendingOpenFolder = null;
+let rendererReadyForOpenFolder = false;
+
+function resolveExternalOpenFolder(rawPath) {
+  if (typeof rawPath !== 'string') return null;
+  const trimmed = rawPath.trim();
+  if (!trimmed || trimmed.startsWith('-')) return null;
+  if (!app.isPackaged && (trimmed === '.' || trimmed === './')) return null;
+  try {
+    const resolved = path.resolve(trimmed);
+    const stats = require('fs').statSync(resolved);
+    if (stats.isDirectory()) return resolved;
+    if (stats.isFile()) return path.dirname(resolved);
+  } catch {
+    // Ignore invalid/non-existent paths from OS argv
+  }
+  return null;
+}
+
+function extractOpenFolderFromArgv(argv) {
+  if (!Array.isArray(argv)) return null;
+  const startIndex = app.isPackaged ? 1 : 2;
+  for (let i = startIndex; i < argv.length; i += 1) {
+    const resolved = resolveExternalOpenFolder(argv[i]);
+    if (resolved) return resolved;
+  }
+  return null;
+}
+
+function focusMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+function queueOrSendOpenFolder(rawPath) {
+  const folderPath = resolveExternalOpenFolder(rawPath);
+  if (!folderPath) return;
+  if (mainWindow && !mainWindow.isDestroyed() && rendererReadyForOpenFolder) {
+    focusMainWindow();
+    mainWindow.webContents.send('open-folder', folderPath);
+    return;
+  }
+  pendingOpenFolder = folderPath;
+}
+
+const initialArgFolder = extractOpenFolderFromArgv(process.argv);
+if (initialArgFolder) {
+  pendingOpenFolder = initialArgFolder;
+}
+
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', (_event, commandLine) => {
+    const folderPath = extractOpenFolderFromArgv(commandLine);
+    if (folderPath) {
+      queueOrSendOpenFolder(folderPath);
+    } else {
+      focusMainWindow();
+    }
+  });
+}
+
+app.on('open-file', (event, filePath) => {
+  event.preventDefault();
+  queueOrSendOpenFolder(filePath);
+});
+
 app.whenReady().then(async () => {
+  if (!gotSingleInstanceLock) return;
   // A packaged app shows its bundle icon in the Dock; in development that would be Electron's.
   if (isMac && !app.isPackaged) app.dock?.setIcon(path.join(__dirname, '..', 'src', 'assets', 'videocull-icon.png'));
   log.info(`[crash-reporter] Local crash dumps: ${globalThis.__VIDEOCULL_CRASH_DUMPS_PATH__ ?? app.getPath('crashDumps')}`);
@@ -1897,6 +1971,13 @@ async function getDirectoryPickerDefaultPath() {
   }
   return undefined;
 }
+
+ipcMain.handle('consume-pending-open-folder', () => {
+  rendererReadyForOpenFolder = true;
+  const folderPath = pendingOpenFolder;
+  pendingOpenFolder = null;
+  return folderPath;
+});
 
 ipcMain.handle('select-directory', async () => {
   const result = await dialog.showOpenDialog(mainWindow, {

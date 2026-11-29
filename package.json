@@ -147,7 +147,17 @@
         "NSDocumentsFolderUsageDescription": "VideoCull reads the video folders you open in Documents.",
         "NSDownloadsFolderUsageDescription": "VideoCull reads the video folders you open in Downloads.",
         "NSRemovableVolumesUsageDescription": "VideoCull reads the video folders you open on external drives.",
-        "NSNetworkVolumesUsageDescription": "VideoCull reads the video folders you open on network drives."
+        "NSNetworkVolumesUsageDescription": "VideoCull reads the video folders you open on network drives.",
+        "CFBundleDocumentTypes": [
+          {
+            "CFBundleTypeName": "Folder",
+            "CFBundleTypeRole": "Viewer",
+            "LSHandlerRank": "Alternate",
+            "LSItemContentTypes": [
+              "public.folder"
+            ]
+          }
+        ]
       },
       "artifactName": "VideoCull-${version}-${arch}.${ext}",
       "files": [

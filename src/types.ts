@@ -1111,6 +1111,8 @@ export interface ElectronAPI {
   cancelShootGrouping: () => Promise<boolean>;
   onShootGroupingProgress: (callback: (data: ShootGroupingProgress) => void) => () => void;
   onMenuAction: (callback: (action: MenuAction) => void) => () => void;
+  consumePendingOpenFolder: () => Promise<string | null>;
+  onOpenFolder: (callback: (folderPath: string) => void) => () => void;
   saveCache: (dirPath: string, videos: Video[]) => Promise<boolean>;
   saveCacheAtomic: (dirPath: string, videos: Video[]) => Promise<boolean>;
   saveReviewState: (dirPath: string, updates: VideoReviewUpdate[]) => Promise<boolean>;

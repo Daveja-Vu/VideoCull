@@ -125,8 +125,10 @@ const electronAPI = {
   openExternalUrl: (url) => ipcRenderer.invoke('open-external-url', url),
   openLegalFile: (name) => ipcRenderer.invoke('open-legal-file', name),
 
-  // Menu events
+  // Menu & external open events
   onMenuAction: (callback) => subscribe('menu-action', callback),
+  consumePendingOpenFolder: () => ipcRenderer.invoke('consume-pending-open-folder'),
+  onOpenFolder: (callback) => subscribe('open-folder', callback),
 
   // Updates
   getAppVersion: () => ipcRenderer.invoke('get-app-version'),
