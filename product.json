@@ -4,11 +4,11 @@
   "legacyDisplayName": "Video Cull",
   "legacyTechnicalName": "video-cull",
   "appId": "com.videocull.app",
-  "publisher": "StippieDot",
+  "publisher": "Daveja-Vu",
   "repository": {
-    "owner": "StippieDot",
+    "owner": "Daveja-Vu",
     "name": "VideoCull",
-    "url": "https://github.com/StippieDot/VideoCull"
+    "url": "https://github.com/Daveja-Vu/VideoCull"
   },
   "website": "https://videocull.app",
   "documentation": "https://docs.videocull.app",

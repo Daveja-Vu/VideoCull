@@ -1,6 +1,6 @@
 {
   "name": "videocull",
-  "version": "2.7.0",
+  "version": "2.7.0-photo.1",
   "description": "High-performance video culling tool for managing large video collections",
   "author": "StippieDot",
   "license": "AGPL-3.0-only",
@@ -92,6 +92,8 @@
       "!node_modules/better-sqlite3/prebuilds/*.node",
       "node_modules/better-sqlite3/prebuilds/${platform}-${arch}.node",
       "node_modules/onnxruntime-node/**/*",
+      "!node_modules/onnxruntime-node/bin/napi-v6/**/*",
+      "node_modules/onnxruntime-node/bin/napi-v6/${platform}/${arch}/**/*",
       "node_modules/onnxruntime-common/**/*"
     ],
     "extraResources": [
@@ -160,10 +162,7 @@
           }
         ]
       },
-      "artifactName": "VideoCull-${version}-${arch}.${ext}",
-      "files": [
-        "!node_modules/onnxruntime-node/bin/napi-v6/{win32,linux}/**/*"
-      ]
+      "artifactName": "VideoCull-${version}-${arch}.${ext}"
     },
     "linux": {
       "target": [
@@ -227,7 +226,7 @@
     },
     "publish": {
       "provider": "github",
-      "owner": "StippieDot",
+      "owner": "Daveja-Vu",
       "repo": "VideoCull"
     },
     "nsis": {

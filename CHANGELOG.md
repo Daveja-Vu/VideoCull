@@ -4,6 +4,10 @@ All notable changes to VideoCull will be documented here.
 
 ## [Unreleased]
 
+## [2.7.0-photo.1] - 2026-12-03
+
+> Experimental photo-support fork based on upstream [StippieDot/VideoCull v2.7.0](https://github.com/StippieDot/VideoCull/releases/tag/v2.7.0). Shares the local `VideoCull` profile/cache directory with upstream; please report fork-specific issues on [Daveja-Vu/VideoCull](https://github.com/Daveja-Vu/VideoCull/issues).
+
 ### Added
 - **Photo culling support & Media mode selector**: Scan, thumbnail, review, sort, and find duplicates across photos (`.jpg`, `.jpeg`, `.png`, `.webp`, `.heic`, `.avif`, `.gif`, `.bmp`, `.tiff`) alongside videos. Switch between **Videos only**, **Photos only**, and **Both** on the start screen or in the sidebar; the chosen mode is saved with recent sessions, and single-media scans preserve cached entries of the other media type.
 - **Photo metadata, counts, and dedicated Photos sort**: Photo cards and Review mode display dimensions (`width × height`), megapixel resolution badges (e.g., `12 MP`), and accurate extension-based format badges (`JPEG`, `PNG`, `WEBP`, `HEIC`, `AVIF`, `GIF`, `BMP`, `TIFF`). The Grid toolbar and Sidebar show separate counts (`XX Photos, YY Videos`), and the Sidebar adds dedicated **Photos** sort controls (`Name`, `Size`, `Resolution`, `Date`, `Rating`).

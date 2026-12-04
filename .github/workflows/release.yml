@@ -124,6 +124,7 @@ jobs:
         with:
           name: VideoCull ${{ github.ref_name }}
           body: ${{ steps.changelog.outputs.notes }}
+          prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: false
           fail_on_unmatched_files: true
           files: |
