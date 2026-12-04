@@ -1,296 +1,78 @@
 <div align="center">
 
-<h1 align="center"><sub><img src="src/assets/videocull-icon.png" alt="" width="36" height="36" /></sub> VideoCull</h1>
+<h1 align="center"><sub><img src="src/assets/videocull-icon.png" alt="" width="36" height="36" /></sub> VideoCull — Photo Support Fork</h1>
 
-<p align="center">See what is inside a media folder before deciding what stays.</p>
+<p align="center">A proof-of-concept fork of <a href="https://github.com/StippieDot/VideoCull">VideoCull</a> exploring photo culling, offline AI photo shoot grouping, and keyboard-first media organization.</p>
 
 <p align="center">
-  <a href="https://videocull.app/">Website</a> ·
-  <a href="https://docs.videocull.app/">Documentation</a> ·
-  <a href="#download">Download</a> ·
-  <a href="#features">Features</a> ·
-  <a href="#keyboard-shortcuts">Keyboard Shortcuts</a> ·
+  <a href="#about-this-fork">About This Fork</a> ·
+  <a href="#whats-different-in-this-fork">What's Different</a> ·
   <a href="#building-from-source">Build from Source</a> ·
-  <a href="#support-development">Support</a>
-</p>
-
-<p align="center">
-  <a href="https://github.com/StippieDot/VideoCull/actions/workflows/test.yml"><img src="https://github.com/StippieDot/VideoCull/actions/workflows/test.yml/badge.svg" alt="CI passing"></a>
-  <a href="https://github.com/StippieDot/VideoCull/releases"><img src="https://img.shields.io/github/v/release/StippieDot/VideoCull?label=latest" alt="Latest release"></a>
-  <a href="https://github.com/StippieDot/VideoCull/commits/main"><img src="https://img.shields.io/github/last-commit/StippieDot/VideoCull" alt="Latest commit"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/StippieDot/VideoCull" alt="License"></a>
-  <a href="https://github.com/StippieDot/VideoCull/releases"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D6" alt="Platform"></a>
-  <a href="#support-development"><img src="https://img.shields.io/badge/Support-30363D?logo=githubsponsors&logoColor=EA4AAA" alt="Support"></a>
+  <a href="#upstream-videocull">Upstream Project</a> ·
+  <a href="#license">License</a>
 </p>
 
 </div>
 
-> [!NOTE]
-> **Fork & Proof of Concept:** This repository is a proof-of-concept fork exploring photo culling, photo shoot grouping, and related workflow enhancements in VideoCull. Huge thanks to the original author, [StippieDot](https://github.com/StippieDot), for creating and maintaining the upstream [VideoCull](https://github.com/StippieDot/VideoCull) project!
+---
 
-VideoCull is a free, open-source app for Windows, macOS and Linux for local video and photo collections that are too large or messy to review file by file: downloaded videos, photo libraries, old archives and backups, external drives, screen recordings, and camera footage. It samples several frames from every video (and EXIF-oriented thumbnails for every photo) and lays them out in a grid, so you can identify items without opening each one.
+## About This Fork
 
-Make Keep, Delete, and Skip decisions from the grid or work through a focused keyboard queue. Play and scrub uncertain clips inside the app, view full-resolution photos, move files directly into mapped folders with `1`–`9`/`0` hotkeys, add ratings or favorites, and find exact copies and visually similar videos or photos as separate comparison groups.
+This repository is a **proof-of-concept fork** built on top of **[VideoCull](https://github.com/StippieDot/VideoCull)** (currently synced with upstream **v2.7.0**).
 
-The workflow stays local. Marking Delete only changes the review state. Files move to the Recycle Bin (Trash on macOS and Linux) when possible after you inspect and confirm the complete batch.
+Huge thanks to the original author, **[StippieDot](https://github.com/StippieDot)**, for creating and maintaining VideoCull. All of the core video culling, duplicate detection, partial-clip analysis, safe-delete workflow, and desktop architecture come from upstream. If you are looking for the official, supported VideoCull releases, installers, or documentation, head to the upstream project:
+
+- **Upstream Repository:** [StippieDot/VideoCull](https://github.com/StippieDot/VideoCull)
+- **Website & Docs:** [videocull.app](https://videocull.app/) · [docs.videocull.app](https://docs.videocull.app/)
+- **Support the Original Author:** [Microsoft Store](https://apps.microsoft.com/detail/9NG9Z0CL73PC) · [GitHub Sponsors](https://github.com/sponsors/StippieDot) · [PayPal](https://paypal.me/stippiedot)
+
+### Why This Fork Exists
+
+Upstream VideoCull is focused on local video collections. This fork explores extending the same fast, local-first culling workflow to **photos alongside videos**—adding native photo scanning and EXIF thumbnailing, full-resolution focus-check zoom and edge-to-edge fullscreen viewing, offline ONNX vision clustering to group photos by shoot, and faster keyboard/sidebar tools for organizing kept files into folders.
 
 ---
 
-## See VideoCull
+## What's Different in This Fork
 
-![VideoCull grid view in dark and light themes showing camera footage as multi-frame thumbnail strips](docs/readme/product-overview.webp)
+In addition to everything in upstream VideoCull v2.7.0, this fork adds and changes the following:
 
-| Review uncertain clips | Compare likely duplicates |
-| --- | --- |
-| ![VideoCull thumbnail and playback review views using Blender Open Movie footage](docs/readme/review-workflow.webp) | ![VideoCull duplicate review comparing Blender Open Movie files and suggested keepers](docs/readme/duplicate-review.webp) |
+### Photo Culling & Media Mode
+- **Photo format support:** Scans, thumbnails, reviews, sorts, and finds duplicates across `.jpg`, `.jpeg`, `.png`, `.webp`, `.heic`, `.avif`, `.gif`, `.bmp`, and `.tiff` alongside videos.
+- **Media mode selector:** Switch between **Videos only**, **Photos only**, and **Both** on the start screen or in the sidebar (saved per recent session; single-media scans preserve cached entries of the other media type).
+- **Fast in-process photo probing & thumbnailing:** Reads dimensions, EXIF capture dates, and orientation in Node and generates thumbnails with Electron's `nativeImage` for common formats without spawning FFprobe/FFmpeg (falling back to FFmpeg automatically for rotated EXIF JPEGs, HEIC, AVIF, TIFF, or decode errors).
+- **Photo metadata, counts, and sorting:** Displays dimensions (`width × height`), megapixel badges (`12 MP`), and format badges (`JPEG`, `PNG`, `WEBP`, `HEIC`, etc.), separate `XX Photos, YY Videos` counts, and dedicated **Photos** sort controls (`Name`, `Size`, `Resolution`, `Date`, `Rating`).
+- **Single-frame photo duplicate comparison:** Stores and compares a single fingerprint frame for photos (~3× less cache and comparison work) and ranks keeper candidates by pixel area (`width × height`).
+- **Mark Short Videos skips photos:** Batch short-video deletion never marks photos or counts them as unknown-duration videos.
 
-Demo footage shown in these screenshots includes [Blender Open Movies](https://studio.blender.org/films/), used under their applicable Creative Commons Attribution licenses.
+### Photo Review, Zoom & Built-In Fullscreen Viewer
+- **Full-resolution photo viewing & preloading:** Opens photos full-frame in Review mode (with automatic thumbnail fallback for non-browser-native formats like HEIC and TIFF) and preloads/decodes adjacent photos (3 ahead, 1 behind) for flicker-free navigation.
+- **100% focus-check zoom & pan:** Click a photo to toggle 1:1 (100% actual resolution) zoom centered on the click point, scroll to zoom further, drag to pan while zoomed, use the floating zoom pill (`Fit` / `%`), or press `Esc` to reset to Fit.
+- **Built-in fullscreen photo lightbox (`Space`):** Pressing `Space` on a photo in Review mode snaps into a pure-black, edge-to-edge fullscreen lightbox (using zero-animation simple fullscreen on macOS) with all culling, navigation, zoom/pan, and folder hotkeys active, and `Esc` to return to Review mode.
+- **Configurable Spacebar behavior:** Choose between **Built-in fullscreen viewer** (default) and **External viewer** under **Settings → Grid & review → Review** (`Ctrl+Enter` opens the external viewer anytime).
 
----
+### Offline AI Photo Shoot Grouping
+- **Group photos by shoot locally:** Clusters photos from the same shoot even when filenames are interleaved or EXIF metadata is stripped, using on-demand Hugging Face ONNX vision models via `onnxruntime-node` on cached thumbnails.
+- **Model choices:** Supports **SigLIP 2 Base 384** (default), **SigLIP 2 SO400M 384**, **SigLIP Base 384**, **DINOv2 Large / Base / Small**, a **Custom 2-Model Hybrid Ensemble** (55% / 45%), and a zero-download **Color & EXIF** fallback.
+- **Optional GPU acceleration (WebGPU + FP16):** Cross-platform GPU toggle (Metal / DirectX 12 / Vulkan) with automatic CPU INT8 fallback.
+- **Persistent embedding cache:** Per-model SQLite cache with automatic pruning on move/delete/Clear Cache and a 50,000-row LRU cap.
+- **Shoot management UI:** Dedicated **Settings → Photo Shoot Grouping** tab, live tightness re-clustering slider, uncropped shoot thumbnails, shoot renaming, per-shoot **Review**, **Mark Delete** for an entire shoot, and **Move to Subfolder** with full Undo support.
 
-## Download
+### File Organization & Desktop Workflow
+- **Folder hotkeys (`1`–`9`, `0`):** Map number keys to destination folders with optional tag labels under **Settings → Keyboard shortcuts → Folder Hotkeys**. Press a key (or click its pill) in Review mode to move the current file across volumes and advance, or in Grid mode to batch-move selected items—with full Undo (`Z` / `Ctrl+Z`).
+- **Move / Copy Kept files:** When items are marked **Keep**, a Keep action card in the Sidebar footer lets you **Move** (with Undo) or **Copy** all kept files to a destination folder in one click.
+- **OS "Open With" / Dock drop / CLI folder opening:** Right-click a folder (**Open With → VideoCull**), drop a folder onto the Dock icon, or pass a folder path via CLI to scan it directly. If another folder is already open, VideoCull focuses the window and asks whether to **Open as new**, **Add to session**, or **Cancel**.
+- **Remember window size and position:** Persists and restores window bounds and maximized state across launches under **Settings → General → Startup**.
 
-<a href="https://apps.microsoft.com/detail/9NG9Z0CL73PC?referrer=appbadge&amp;cid=videocull_github&amp;mode=full" target="_blank" rel="noopener noreferrer">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://get.microsoft.com/images/en-us%20light.svg" />
-    <img src="https://get.microsoft.com/images/en-us%20dark.svg" alt="Get VideoCull from Microsoft" width="200" />
-  </picture>
-</a>
-
-VideoCull requires 64-bit Windows 10 version 22H2 (build 19045) or Windows 11. The Microsoft Store edition is installed and updated by Microsoft Store.
-
-For a direct installation, download `VideoCull.Setup.<version>.exe` from [GitHub Releases](https://github.com/StippieDot/VideoCull/releases). It installs for the current user without administrator rights and lets you choose the install location and shortcuts. Because the direct installer is not code-signed yet, Windows may show a SmartScreen prompt on first launch; click **More info**, then **Run anyway** if you downloaded it from the official repository.
-
-### macOS and Linux (beta)
-
-Download `VideoCull-<version>-arm64.dmg` (Apple silicon), `VideoCull-<version>-x64.dmg` (Intel Mac), `VideoCull-<version>-amd64.deb` (Ubuntu, Debian, Linux Mint and other Debian-based Linux), `VideoCull-<version>-x86_64.rpm` (Fedora and other RPM-based Linux) or `VideoCull-<version>-x86_64.AppImage` (any Linux) from [GitHub Releases](https://github.com/StippieDot/VideoCull/releases). These builds are new and tested by the community; please [report problems](https://github.com/StippieDot/VideoCull/issues).
-
-- FFmpeg comes with VideoCull, as on Windows. Linux needs glibc 2.31 or newer (Ubuntu 20.04, Debian 11, Fedora and later).
-- The macOS app is not notarized yet. After moving it to Applications, run `xattr -cr /Applications/VideoCull.app` once, or allow it under **System Settings > Privacy & Security**. It does not update itself; download new versions from GitHub Releases.
-- On Debian-based Linux, install the .deb with `sudo apt install ./VideoCull-<version>-amd64.deb`; on Fedora, install the .rpm with `sudo dnf install ./VideoCull-<version>-x86_64.rpm`. VideoCull then appears in the app menu, and updates install after asking for your password. If you turn on hardware acceleration (Settings > Processing) on Fedora, install the graphics drivers from RPM Fusion: Fedora's standard drivers leave out H.264 and HEVC, so VideoCull decodes those videos in software. On other Linux, make the AppImage executable (`chmod +x`) and run it. If it does not start, run it with `--appimage-extract-and-run`. All Linux packages check GitHub Releases for updates.
-
-The Windows direct-download edition checks GitHub Releases for updates. Both editions share `%APPDATA%\VideoCull`, including settings, review decisions, databases, and the default thumbnail cache. Run only one edition at a time and keep both updated before switching. After confirming the Store edition works, you can uninstall the direct edition without deleting the shared profile or cache.
-
----
-
-## Features
-
-### Grid View
-
-Every video gets a strip of thumbnails pulled from different points in the file, and every photo gets a single EXIF-oriented thumbnail with dimensions, megapixel count, and format badge. You know what you're looking at without opening anything.
-
-- **Media mode selector**: choose **Videos only**, **Photos only**, or **Both** on the start screen or in the sidebar (remembered per recent session), with separate photo and video counts (`XX Photos, YY Videos`)
-- Adjustable card size (`Ctrl++` / `Ctrl+-`)
-- Search by filename or path (`Ctrl+F` by default, customizable)
-- Group by subfolder with per-folder counts and sizes
-- Filter by exact status, minimum rating, favorites, compatibility, duplicates, file size, and duration
-- Sort videos by name, size, duration, date, rating, resolution, or FPS, and sort photos by name, size, resolution (pixel area), date, or rating
-- Codec/format, resolution/megapixel, FPS, favorite, rating, and compatibility badges
-- Drag across cards or `Shift`-click to select ranges for batch actions, with Keep, Delete, Skip, Reset, Clear, Regenerate Thumbnails and Metadata, and `1`–`9`/`0` folder hotkey moves
-- Mark all the short videos in the current view for deletion at once, from the Actions menu or the small button beside the Duration filter, with a preview and one Undo (photos are skipped automatically)
-- Right-click quick actions for videos and folders, including reveal/copy-path, status changes, and thumbnail regeneration
-- Per-folder Review button to scope review mode to one folder
-- Drag and drop folder opening, multi-directory sessions, and removing one folder without a rescan
-- Recent sessions with timestamps: every loaded folder plus the **Include subfolders** and **Media mode** choices, and a session whose drive is unplugged stays listed as unavailable
-- Optionally reopen the last session at startup and remember window size and position
-- Optionally follow symbolic links (and junctions on Windows) while scanning (experimental)
-- Privacy screen toggle (`Shift+Esc`)
-
-### Review Mode
-
-Fullscreen, one at a time, keyboard first.
-
-- Thumbnail strip with dynamic aspect ratio for videos, and full-resolution image viewing for photos (with click-to-zoom **100% focus check**, scroll-wheel zoom up to 8×, drag-to-pan, and automatic thumbnail fallback for HEIC/TIFF)
-- **Click-to-seek on thumbnail frames**: click any individual frame in a video's thumbnail grid to start playing from that frame's timestamp
-- **Folder hotkeys (`1`–`9`, `0`)**: map number keys in Settings to destination folders with custom tags; press a key (or click its bottom pill) to move the current file immediately and advance to the next item, with full Undo support
-- In-app player with scrubbing by a configurable skip length, pause and resume in place, playback speed, bookmarks, and global mute
-- Ratings and favorites directly on the current item, with keys for both
-- Review summary with pending counts and delete totals
-- Next-undecided navigation for skipping items you've already handled
-- Direct card opening that starts on the chosen item while preserving the filtered navigation scope
-- External player handoff for files the built-in player should not play
-- Preview and playback layouts adapt to normal, maximized, and high-resolution displays
-- Undo any decision or folder move before you commit the final delete
-
-### Duplicate Review
-
-Find likely duplicates across all loaded videos or just the current filtered view, then work through them with suggested keepers instead of starting from scratch.
-
-- Exact-copy detection with full-file SHA-256 hashing, whatever the filenames say
-- Two visual comparison methods: pHash (strict, few false positives) and visual similarity (catches more alternate encodes and resized copies, with more false positives)
-- Adjustable similarity threshold and sample count; results below roughly 95% deserve careful review
-- Optional mirrored-copy comparison, and matches for copies with black bars, a start shifted by a moment, or damaged stretches
-- Optional **Find Partial Clips**: finds videos that contain part of another, such as an excerpt of a longer recording or a compilation, by comparing sound and then pictures. Copies and excerpts of one video share a card, each placed on the longest video's timeline with what it is missing, and the list can be filtered by kind and sorted by shared length, similarity, size or space to free
-- Groups come back when you reopen a session
-- Suggested keeper priority based on resolution, bitrate, duration, FPS, file size, and codec
-- Protection rules for videos already marked Keep or Skip
-- Manual keeper overrides and "Not a match" ignored-pair handling that survives reruns
-- Right-click actions for duplicate rows and groups, including keeper selection, exclusion, and group dismissal
-- Optional "run after scan" mode for duplicate detection
-- Never deletes automatically: selected copies are marked Delete and wait for the normal confirmed delete action
-
-Frames are compared at matching points in each file, so duplicate groups do not include clips cut from a longer video. Find Partial Clips lists those separately; it is off by default (Settings > Duplicates). Its suggested keeper is experimental and can be turned off: a video is only suggested for deletion when the keeper has all of its footage, since an excerpt is not otherwise interchangeable with its source.
-
-### Photo Shoot Grouping (Offline ONNX Vision)
-
-Cluster mixed photo folders into coherent shoot sets—even when filenames are randomized or EXIF metadata is missing—then review each shoot normally and move verified sets into subdirectories.
-
-- **Local ONNX Runtime inference**: Runs quantized (`INT8` on CPU with `batch=4`) or optional GPU-accelerated (`FP16` via cross-platform **WebGPU** — Metal on macOS, DirectX 12 on Windows, Vulkan on Linux, with automatic CPU fallback) vision transformers locally via `onnxruntime-node` on cached thumbnails (nothing is uploaded). Extracted embeddings are cached per model in SQLite (`<userData>/models/photo-embeddings.db`) so re-opening folders or switching models is instant.
-- **Smart clustering**: Applies folder mean-centering (removing shared baseline similarity), mutual k-NN graph construction with cubic-weighted label propagation, and centroid cohesion refinement to prevent bridge-photo chaining, plus an optional EXIF capture-time affinity boost.
-- **Selectable on-demand vision models** (configured under **Settings > Photo Shoot Grouping** or live in the Shoot Sets header):
-  - **SigLIP 2 Base 384** *(Recommended, ~91 MB)* — [onnx-community/siglip2-base-patch16-384-ONNX](https://huggingface.co/onnx-community/siglip2-base-patch16-384-ONNX)
-  - **SigLIP 2 SO400M 384** *(Max Accuracy, ~414 MB)* — [onnx-community/siglip2-so400m-patch14-384-ONNX](https://huggingface.co/onnx-community/siglip2-so400m-patch14-384-ONNX)
-  - **SigLIP Base 384** *(~95 MB)* — [Xenova/siglip-base-patch16-384](https://huggingface.co/Xenova/siglip-base-patch16-384)
-  - **DINOv2 Large** *(High Visual Detail, ~297 MB)* — [Xenova/dinov2-large](https://huggingface.co/Xenova/dinov2-large)
-  - **DINOv2 Base** *(Accurate, ~87 MB)* — [Xenova/dinov2-base](https://huggingface.co/Xenova/dinov2-base)
-  - **DINOv2 Small** *(Fast, ~22 MB)* — [Xenova/dinov2-small](https://huggingface.co/Xenova/dinov2-small)
-  - **Custom Hybrid Ensemble**: Blend any two models (55% primary + 45% secondary), e.g., combining a semantic model (SigLIP 2) with a visual/lighting model (DINOv2).
-  - **Color & EXIF only**: Instant zero-download fallback using a 48-dim perceptual color/lighting descriptor.
-- **Live refinement & Move to Subfolder**: Adjust the **Loose ↔ Strict** tightness slider in real time, rename or merge sets, reassign individual photos, open **Review Mode** scoped to a single shoot, and move verified sets into `<parentFolder>/<SubfolderName>` with full **Undo** support.
-
-### Thumbnail Generation
-
-- **Configurable frame count**: 1, 2, 4, 6, or 9 thumbnails per video (default: 6)
-- **Short videos**: videos under a length you choose (10 seconds by default) get a single thumbnail
-- **Play from a frame**: `Ctrl`/`Cmd`+click a frame in the grid, or click one in Review, to start playback at that moment
-- **Intro skip**: first frame offset by a configurable delay to avoid black fades (default: 3s)
-- **Parallel processing**: RAM and CPU-aware auto-detect, or set manually up to 32 processes
-- **Cached**: already-processed videos are skipped on rescan when their thumbnail set is complete
-- **Hardware acceleration**: optional GPU decoding (beta)
-- **Unattended runs**: the PC stays awake while VideoCull processes, and **Actions › When Processing Finishes** can put it to sleep or shut it down once a long run is done
-- **Rebuild warning**: changing thumbnails per video warns when existing thumbnail sets may need to be rebuilt
-
-### Cache
-
-Progress lives in SQLite databases under the configured cache location.
-
-- Three location modes: Centralised (default), Per-drive, Distributed (`.videocull` next to your files)
-- Old flat-root DBs and legacy `.video-cull-cache.json` files are migrated automatically on first scan
-- Status, ratings, favorites, bookmarks, metadata, and thumbnails survive rescans
-- Cache location changes can migrate existing cache data instead of forcing a fresh start
-- Cache and thumbnail files for deleted videos are cleaned up with the delete action
-- Stale-cache cleanup and empty-folder cleanup are opt-in maintenance actions
-
-### Export
-
-Generate an HTML report from Settings or the app menu, scoped to all loaded videos or just the current filtered results, grouped by folder with separate Keep/Delete/Pending/Skipped sections.
-
----
-
-## Keyboard Shortcuts
-
-On macOS, use `Cmd` where these tables say `Ctrl`.
-
-### Grid and General
-
-| Shortcut | Action |
-|----------|--------|
-| `Ctrl + O` | Open folder |
-| `Ctrl + F` | Search loaded videos (customizable) |
-| `F5` | Rescan |
-| `Ctrl + Z` | Undo |
-| `Ctrl + Backspace` | Send marked videos to the Recycle Bin or Trash |
-| `Ctrl + E` | Reveal in Explorer, Finder, or file manager |
-| `Ctrl + +` / `Ctrl + -` | Larger or smaller cards |
-| `Ctrl + K` | Find a command, folder or video |
-| `F11` | Toggle fullscreen |
-| `?` | Keyboard shortcuts reference |
-| `Shift + Esc` | Toggle privacy screen |
-
-### Review Mode
-
-| Shortcut | Action |
-|----------|--------|
-| `K` | Keep |
-| `D` | Mark for deletion |
-| `S` | Skip |
-| `1`–`9`, `0` | Move immediately to a mapped folder (when configured under Folder Hotkeys; also works on selected items in Grid mode) |
-| `Z` | Undo |
-| `V` | Toggle favorite |
-| `=` / `-` | Raise / lower the rating by one star |
-| `Space` | Play / pause |
-| `Left` / `Right` | Previous / next video, or scrub by the skip length (5s by default) while playing |
-| `Tab` | Next undecided video |
-| `Enter` | Play in-app, or go back to the thumbnails while playing |
-| `Ctrl + Enter` | Open in external player |
-| `B` | Drop bookmark |
-| `[` / `]` | Playback speed down / up |
-| `Esc` | Stop / exit review |
-
-Review shortcuts are customizable in Settings.
-
----
-
-## Settings
-
-| Setting | Options | Default |
-|---------|---------|---------|
-| Cache location | Centralised / Per-drive / Distributed | Centralised |
-| Thumbnails per video | 1, 2, 4, 6, 9 | 6 |
-| Default card scale | 0.5x - 2.0x | 1.0x |
-| Default sort | Name / Size / Date / Duration / Rating / Resolution / FPS | Name |
-| Group by folder | On / Off | On |
-| Keep Review playback controls visible | On / Off | Off |
-| Skip length in Review | 2 / 5 / 10 / 15 / 30 seconds | 5s |
-| Reopen the last session at startup | On / Off | Off |
-| Remember window size and position | On / Off | On |
-| Follow symbolic links (experimental) | On / Off | Off |
-| Parallel FFmpeg processes | Auto (RAM + CPU aware) / 1 / 2 / 3 / 4 / 6 / 8 / 12 / 16 / 24 / 32 | Auto |
-| Limit each FFmpeg process to 1 CPU thread | On / Off | On |
-| Intro skip delay | 0 - 60 seconds | 3s |
-| Hardware acceleration | On / Off | Off |
-| Keep the PC awake while processing | On / Off | On |
-| Auto-clean stale cache after scan | On / Off | Off |
-| Remove empty folders after deleting videos | On / Off | Off |
-| Auto updates | On / Off | On |
-| Feature toggles | Ratings, favorites | On |
-| Keyboard shortcuts | Any key or combination | K / D / S / Z / Space |
-| Folder hotkeys (`1`–`9`, `0`) | Destination folder + optional tag label per number key | Unassigned |
-
-Duplicate detection also has its own settings tab with options for comparison method, similarity threshold, sample count, scope, keeper priority, ignored matches, sampling windows, and retry behavior.
-
----
-
-## Supported Formats
-
-VideoCull generates thumbnails and metadata with FFmpeg, so it can inspect many common video and photo formats.
-
-- **Videos (built-in player):** `.mp4`, `.webm`, `.mov`, `.mkv`, `.m4v`, and `.ogv` when the underlying codecs are supported. Legacy or unsupported formats such as `.avi`, `.wmv`, `.asf`, `.flv`, `.ts`, `.mts`, and `.mpeg` open in your default system player instead.
-- **Photos:** `.jpg`, `.jpeg`, `.png`, `.webp`, `.heic`, `.avif`, `.gif`, `.bmp`, and `.tiff` — scanned with single-frame EXIF-oriented thumbnails, megapixel and format badges, duplicate detection, and full-resolution Review viewing (with automatic thumbnail fallback for formats like `.heic` and `.tiff`).
-
----
-
-## Known Issues and Feedback
-
-- Initial scanning can be very slow on some cloud-mounted drives, confirmed on mounted Google Drive setups. See [issue #2](https://github.com/StippieDot/VideoCull/issues/2).
-- macOS and Linux builds are in beta.
-
-Found a bug or something that is not obvious in the workflow? [Open an issue](https://github.com/StippieDot/VideoCull/issues). Reports from large, messy collections are especially useful.
-
----
-
-## Support development
-
-VideoCull is free and open source, and it is developed and maintained by one person, without a company or investor behind it. There are no subscriptions, ads, tracking, accounts, or features held back to push you to pay.
-
-If it saves you time and you want to help keep development going, these are the options:
-
-- **Microsoft Store:** [buy VideoCull on the Microsoft Store](https://apps.microsoft.com/detail/9NG9Z0CL73PC). This is the most direct way to support the project.
-- **GitHub Sponsors:** [sponsor StippieDot on GitHub](https://github.com/sponsors/StippieDot).
-- **PayPal:** [send a donation on PayPal](https://paypal.me/stippiedot).
-
-Financial support is appreciated but entirely optional. You can also help by starring the repository, [reporting problems](https://github.com/StippieDot/VideoCull/issues), sharing VideoCull with people who manage large video collections, or contributing code. More about the project is on the [website](https://videocull.app/).
+For the full chronological list of fork and upstream changes, see [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
 ## Building from Source
 
-Requires Node.js 24 LTS and npm 11.19.0 or newer. `npm ci` also downloads the pinned FFmpeg and FFprobe build for your platform into `vendor/ffmpeg/<platform>-<arch>` and checks its SHA-256.
-
-If `npm --version` is below 11.19.0, run `npm install --global npm@11.19.0` before `npm ci`.
+Requires Node.js 24 LTS and npm 11.19.0 or newer. `npm ci` downloads the pinned FFmpeg and FFprobe binaries for your platform into `vendor/ffmpeg/<platform>-<arch>`.
 
 ```bash
-git clone https://github.com/StippieDot/VideoCull.git
+git clone https://github.com/Daveja-Vu/VideoCull.git
 cd VideoCull
 npm ci
 npm run dev
@@ -299,38 +81,25 @@ npm run dev
 | Command | Description |
 |---------|-------------|
 | `npm run dev` | Vite + Electron with hot reload |
-| `npm run test:ci` | IPC contract check, test TS compile, and full coverage run |
-| `npm run test:e2e` | Build the renderer and run the Electron Playwright regression flows |
+| `npm run check:ipc` | Verify preload/main/TypeScript IPC contract parity |
+| `npm test` | Run the full unit and DOM test suite |
+| `npm run build` | Build the production renderer bundle |
 | `npm run package` | Full build + Windows installer (NSIS) |
 | `npm run package:mac` | Full build + macOS disk images (run on a Mac) |
-| `npm run package:linux` | Full build + Linux AppImage, .deb and .rpm (run on Linux) |
+| `npm run package:linux` | Full build + Linux AppImage, `.deb`, and `.rpm` (run on Linux) |
 
-Development documentation: [Roadmap](engineering/roadmap.md), [architecture](engineering/architecture/README.md), and [backlog](engineering/backlog.md).
-
-Development sessions use a separate `VideoCull-dev` profile (`%APPDATA%` on Windows, `~/.config` on Linux, `~/Library/Application Support` on macOS), so local settings and cache do not mix with the packaged app. See [Building from source](https://docs.videocull.app/reference/building-from-source) for Store packaging, native-module rebuilds, and the full command list.
+Development sessions use a separate `VideoCull-dev` profile so local settings and cache stay isolated from packaged builds.
 
 ---
 
-## Stack
+## Upstream VideoCull
 
-[Electron](https://www.electronjs.org/) - [React](https://react.dev/) - [Video.js](https://videojs.com/) - [FFmpeg](https://ffmpeg.org/) - [better-sqlite3](https://github.com/WiseLibs/better-sqlite3) - [Zustand](https://github.com/pmndrs/zustand) - [TypeScript](https://www.typescriptlang.org/) - [Vite](https://vitejs.dev/)
-
----
-
-## Star History
-
-<a href="https://www.star-history.com/?repos=StippieDot%2FVideoCull&type=date&legend=top-left">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=StippieDot/VideoCull&type=date&theme=dark&legend=top-left" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=StippieDot/VideoCull&type=date&legend=top-left" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=StippieDot/VideoCull&type=date&legend=top-left" />
- </picture>
-</a>
+For full documentation on core VideoCull features (Grid View, Review Mode, Duplicate Detection, Partial Clips, Safe Deletion, Cache Management, and Keyboard Shortcuts), see the upstream [VideoCull Documentation](https://docs.videocull.app/) or open **Help → Documentation** inside the app.
 
 ---
 
 ## License
 
-[GNU Affero General Public License v3.0](LICENSE), with an [additional permission for extensions](EXTENSION-PERMISSION.md) that lets separate extension modules use other license terms.
+[GNU Affero General Public License v3.0](LICENSE), with an [additional permission for extensions](EXTENSION-PERMISSION.md).
 
-VideoCull bundles FFmpeg and FFprobe, licensed under the GNU GPL version 3 or later. They are built from source in [VideoCull-FFmpeg](https://github.com/StippieDot/VideoCull-FFmpeg), whose releases include the complete corresponding source. **Settings › About › Third-party notices** lists every bundled component and its license.
+VideoCull bundles FFmpeg and FFprobe, licensed under the GNU GPL version 3 or later, built from source in [VideoCull-FFmpeg](https://github.com/StippieDot/VideoCull-FFmpeg). **Settings › About › Third-party notices** lists every bundled component and its license.
