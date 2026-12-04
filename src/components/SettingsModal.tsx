@@ -414,6 +414,7 @@ export default function SettingsModal({ initialTab = 'general', tabRequestId = 0
     const hasProcessingChanges =
       before.thumbsPerVideo !== after.thumbsPerVideo ||
       before.skipIntroDelaySecs !== after.skipIntroDelaySecs ||
+      before.singleThumbnailBelowSecs !== after.singleThumbnailBelowSecs ||
       before.maxConcurrent !== after.maxConcurrent ||
       before.cpuThreadsLimited !== after.cpuThreadsLimited ||
       before.hardwareAccel !== after.hardwareAccel;
@@ -747,6 +748,18 @@ export default function SettingsModal({ initialTab = 'general', tabRequestId = 0
                         </div>
                       )}
                     </SettingRow>
+                    <SettingRow
+                      label="Selecting several videos"
+                      help="Shift-click selects a range. Drag selects every card you pass over, starting from a thumbnail; starting on a selected card unselects instead, and Escape undoes the drag."
+                    >
+                      {(id) => (
+                        <select id={id} value={localSettings.selectionGesture ?? 'shift'} onChange={(e) => handleChange('selectionGesture', e.target.value)}>
+                          <option value="shift">Shift-click range</option>
+                          <option value="drag">Drag to select</option>
+                          <option value="both">Both</option>
+                        </select>
+                      )}
+                    </SettingRow>
                     <SwitchRow
                       wide
                       label="Group videos by folder"
@@ -951,7 +964,7 @@ export default function SettingsModal({ initialTab = 'general', tabRequestId = 0
                       <div className="settings-card settings-card-grid">
                         <SwitchRow
                           label="Ignore black bars"
-                          help="Matches copies that only differ by black bars above, below or beside the picture."
+                          help="Matches copies, and the pictures of partial clips, that only differ by black bars above, below or beside the picture."
                           checked={localSettings.duplicates.matchBlackBars}
                           onChange={(checked) => handleDuplicateChange('matchBlackBars', checked)}
                         />
@@ -1031,6 +1044,21 @@ export default function SettingsModal({ initialTab = 'general', tabRequestId = 0
                                 </div>
                               )}
                             </SettingRow>
+                            {/* Sync: the tenth is EDGE_MAX_SHARE in PartialClipsView.tsx. */}
+                            <SettingRow label="Intros and outros" help="Footage at the start or end of a video that the other video lacks, up to this long, is not reported as missing and does not stop a video counting as fully inside. It is never more than a tenth of the video, so short clips stay strict. Gaps of up to three seconds anywhere are always ignored: the search places matches that close to the real cut. Only changes how results are labelled, not what is found.">
+                              {(id) => (
+                                <div className="flex-row duplicates-inline-value">
+                                  <input id={id} type="number" min="0" max="120" value={localSettings.duplicates.partialClipEdgeSecs} onChange={(e) => handleDuplicateChange('partialClipEdgeSecs', Number(e.target.value))} className="number-input" />
+                                  <span>seconds</span>
+                                </div>
+                              )}
+                            </SettingRow>
+                            <SwitchRow
+                              label="Suggest a keeper (experimental)"
+                              help="Each entry suggests a video to keep and selects for deletion the copies and the videos whose footage all lies inside it. Off shows the matches only."
+                              checked={localSettings.duplicates.partialClipKeeper}
+                              onChange={(checked) => handleDuplicateChange('partialClipKeeper', checked)}
+                            />
                           </>
                         )}
                       </div>
@@ -1637,6 +1665,17 @@ export default function SettingsModal({ initialTab = 'general', tabRequestId = 0
                       {(id) => (
                         <div className="flex-row">
                           <input id={id} type="number" min="0" max="60" value={localSettings.skipIntroDelaySecs} onChange={(e) => handleChange('skipIntroDelaySecs', Number(e.target.value))} className="number-input" />
+                          <span>seconds</span>
+                        </div>
+                      )}
+                    </SettingRow>
+                    <SettingRow
+                      label="Single thumbnail for short videos"
+                      help="Videos shorter than this get one thumbnail. Set 0 to give every video the full set. Existing thumbnails keep their frames; use Regenerate Thumbnails to rebuild them."
+                    >
+                      {(id) => (
+                        <div className="flex-row">
+                          <input id={id} type="number" min="0" max="600" value={localSettings.singleThumbnailBelowSecs} onChange={(e) => handleChange('singleThumbnailBelowSecs', Math.max(0, Number(e.target.value) || 0))} className="number-input" />
                           <span>seconds</span>
                         </div>
                       )}

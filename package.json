@@ -1,6 +1,6 @@
 {
   "name": "videocull",
-  "version": "2.6.0",
+  "version": "2.7.0",
   "description": "High-performance video culling tool for managing large video collections",
   "author": "StippieDot",
   "license": "AGPL-3.0-only",
@@ -89,6 +89,8 @@
       "electron/**/*",
       "product.json",
       "node_modules/better-sqlite3/**/*",
+      "!node_modules/better-sqlite3/prebuilds/*.node",
+      "node_modules/better-sqlite3/prebuilds/${platform}-${arch}.node",
       "node_modules/onnxruntime-node/**/*",
       "node_modules/onnxruntime-common/**/*"
     ],
@@ -113,15 +115,14 @@
     ],
     "npmRebuild": false,
     "afterPack": "./scripts/electron-builder-hooks.js",
+    "toolsets": {
+      "appimage": "1.0.3"
+    },
     "win": {
       "target": "nsis",
       "icon": "build/videocull.ico",
       "executableName": "VideoCull",
       "artifactName": "VideoCull.Setup.${version}.${ext}",
-      "files": [
-        "!node_modules/better-sqlite3/prebuilds/{darwin,linux,linuxmusl}-*.node",
-        "!node_modules/better-sqlite3/prebuilds/win32-arm64.node"
-      ],
       "extraResources": [
         {
           "from": "build/videocull.ico",
@@ -161,7 +162,6 @@
       },
       "artifactName": "VideoCull-${version}-${arch}.${ext}",
       "files": [
-        "!node_modules/better-sqlite3/prebuilds/{win32,linux,linuxmusl}-*.node",
         "!node_modules/onnxruntime-node/bin/napi-v6/{win32,linux}/**/*"
       ]
     },
@@ -198,11 +198,7 @@
       ],
       "executableName": "videocull",
       "syncDesktopName": true,
-      "artifactName": "VideoCull-${version}-${arch}.${ext}",
-      "files": [
-        "!node_modules/better-sqlite3/prebuilds/{win32,darwin,linuxmusl}-*.node",
-        "!node_modules/better-sqlite3/prebuilds/linux-arm64.node"
-      ]
+      "artifactName": "VideoCull-${version}-${arch}.${ext}"
     },
     "rpm": {
       "fpm": [

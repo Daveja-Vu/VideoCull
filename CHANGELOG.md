@@ -13,18 +13,52 @@ All notable changes to VideoCull will be documented here.
 - **Open folders directly via OS "Open With" / Dock drop / CLI**: Right-clicking a folder in Finder (**Open With → VideoCull**), dropping a folder onto the Dock icon, or passing a folder path via CLI now opens and scans that folder automatically (taking precedence over reopening the last session on cold launch). If another folder is already open in VideoCull, it focuses the window and prompts whether to **Open as new**, **Add to session**, or **Cancel** so active culling work isn't interrupted.
 - **Move / Copy Kept files to folder**: When one or more photos or videos are marked **Keep**, a new Keep action card in the Sidebar footer lets you **Move** (with full Undo support) or **Copy** all kept files to a chosen destination folder in one click.
 - **Folder hotkeys (`1`–`9`, `0`)**: Map number keys to destination folders with optional tag labels under **Settings > Keyboard shortcuts > Folder Hotkeys (1–9, 0)**. Press a mapped key (or click its bottom pill) in Review mode to immediately move the current file across volumes and advance to the next item, or press it in Grid mode to batch-move selected items. Integrated with Undo (`Z` / `Ctrl+Z`) to move files back to their original folder and restore their review position, and listed in the `?` Keyboard Shortcuts overlay when configured.
-- **Click-to-seek on Review mode thumbnail frames**: Clicking any individual frame in a video's thumbnail grid starts built-in playback directly from that frame's timestamp (with hover tooltips showing `"Play from M:SS"`, or external player handoff for unsupported video formats).
 - **Remember window size and position**: New setting under **Settings > General > Startup** (enabled by default) that persists and restores the window's size, position, and maximized state across launches while ensuring the window remains visible on connected displays.
 
 ### Changed
 - **Faster in-process photo probing and thumbnailing**: Common photo formats (JPEG, PNG, WebP, GIF, BMP) now read dimensions and EXIF capture dates/orientation directly in-process in Node and generate thumbnails via Electron's `nativeImage` without spawning FFprobe/FFmpeg subprocesses (automatically falling back to FFmpeg for rotated EXIF JPEGs, HEIC, AVIF, TIFF, or decode errors).
 - **Instant photo preloading in Review mode**: Preloads and asynchronously decodes adjacent photos (3 ahead and 1 behind) in a bounded sliding cache so advancing through high-resolution photos with keyboard shortcuts or folder hotkeys is instantaneous without decode flicker.
 - **Single-frame duplicate comparison for photos**: Photos now store and compare a single fingerprint frame directly instead of duplicating it across `sampleCount`, cutting photo duplicate cache rows, shared memory, and comparison work by ~3× (displaying `"Matching photo content"` with normal confidence and ranking keeper candidates by pixel area `width × height`).
-- Updated the start screen copy, initial scan label (`"Scanning for media..."`), and in-app documentation to reflect both photo and video culling, folder hotkeys, thumbnail click-to-seek, and window size persistence.
+- Updated the start screen copy, initial scan label (`"Scanning for media..."`), and in-app documentation to reflect both photo and video culling, folder hotkeys, and window size persistence.
 - **Mark Short Videos for Deletion** skips photos so they are never marked for deletion or counted as videos with unknown duration.
 
 ### Fixed
 - macOS dev mode now displays `VideoCull` instead of `Electron` in the menu bar and Dock.
+
+## [2.7.0] - 2026-12-03
+
+Clearer partial clips, quicker selecting and playback, and deletes that explain themselves.
+
+- **Partial clips are easier to judge.** Copies and excerpts of one video share a card on one timeline, with filters, sorting and an experimental suggested keeper.
+- **Play from a thumbnail.** Open a video at the moment a frame shows, and see the footage while hovering the seek bar.
+- **Drag to select.** Sweep across cards instead of clicking them one by one.
+- **Failed deletes say why**, and files that were in use can be retried.
+- **Choose when short videos get one thumbnail.**
+- **See what changed** in a new What's New window after an update.
+
+### Added
+- **What's New window**: after an update it opens once with the main changes and lets you set drag selection, the short-video thumbnail cut-off and partial clip keeper suggestions in place. It does not open on a new install, and waits while the privacy screen is up or a scan is running. Reopen it from Help > What's New.
+- **Suggested keeper for partial clips** (experimental): each card of Find Partial Clips suggests a video to keep, by your **Suggested keeper priority** among the longest video and its copies, and its label says **Suggested keeper** in green. **Select for deletion** on a card selects the videos whose footage all stays in that keeper: its other copies and the videos fully inside it, each only when the keeper has all of its footage, including its own start and end. Videos that only share a stretch or sound are never selected, nor are videos marked Keep (or Skipped, when protected). A clip with a better picture than the keeper is still selected, with **Better picture than the keeper** under its bar. **Mark as selected keeper** in a copy's right-click menu keeps that copy instead. **Suggest a keeper (experimental)** in Settings > Duplicates > Partial clips turns all of this off.
+- Partial clips can be filtered by kind in the sidebar (**Same video**, **Fully inside**, **Shares**, **Same sound**; none chosen shows all) and sorted by shared length, similarity, videos in entry, space to free or total size. The sidebar counts the space the shown suggestions would free.
+- **Intros and outros** in Settings > Duplicates > Partial clips (10 seconds by default): footage at the start or end of a video that the other lacks, up to this long, is not reported as missing and does not stop a video counting as fully inside. It changes labels only, not what is found or suggested for deletion.
+- **Click a thumbnail to play from there.** Each new thumbnail remembers the moment it was taken at; `Ctrl`/`Cmd`+clicking a frame in the grid, or clicking a frame in Review, plays from that moment; a plain click still opens Review on the thumbnails. Thumbnails made before this open at an estimated moment (a few seconds off at most, or the start when it cannot be estimated) until you regenerate them. Hovering Review's seek bar shows the video itself at that moment.
+- **Drag to select.** Settings > View > Selecting several videos lets you drag over cards to select them (starting on a selected card unselects instead), alongside (the default) or instead of Shift-click. Jumping to a card further along covers the cards in between, and Escape undoes the drag.
+- **Single thumbnail for short videos** in Settings > Thumbnails: videos shorter than this (10 seconds by default; 0 gives every video the full set) get one thumbnail. Existing thumbnails keep their frames until you regenerate them.
+- Each partial clip row shows resolution, frame rate and bitrate, marking the best of the card, and says in amber which parts of the video the others do not have.
+
+### Changed
+- Partial clips are shown as cards like duplicate groups: copies and excerpts of one video share a card, with every video placed on the longest video's timeline, and the header shows what the videos share, the match score, the number of videos and their total size. The list is shorter, ranked by how well the pictures match, and scrolls faster.
+- Partial clip picture checks follow **Ignore black bars**, as duplicate matching does; before, black bars were always ignored there. Blank frames stay skipped in partial clips whatever **Skip blank frames** is set to, since cuts often land on fades.
+- The switch at the top of the duplicate sidebar says **Duplicates** instead of Groups, and shows each count under its label.
+- A failed delete now says why: a file that is in use, protected, already gone, changed since the scan or outside the session. Only a missing Recycle Bin or Trash offers the permanent delete, and a file in use offers Retry for just those files. Thumbnail and metadata work on files being deleted is stopped first, and Review is left so the player lets go of the file.
+- Regenerating thumbnails keeps the old frames on screen until the new ones are saved, and an interrupted rebuild no longer leaves a video without thumbnails.
+- Videos shorter than the single-thumbnail cut-off now get one thumbnail made, instead of a full set of which only one was shown.
+- The Linux AppImage no longer needs FUSE 2 to be installed.
+- Downloads are smaller: installers and packages contain only the app, without the extra project files and second copy of FFmpeg that 2.5.0 and 2.6.0 carried.
+
+### Fixed
+- Find Partial Clips no longer lists large numbers of weak matches for videos that only share repeated background music.
+- In duplicate review, choosing another keeper with **Mark as selected keeper** after **Select for deletion** left the new keeper selected, so **Mark selected as Delete** could mark every copy. The group's selection now follows the new keeper. **Mark selected as Delete** also leaves a group's copies unmarked when its keeper was marked Delete after selecting, or is selected too, and says so.
 
 ## [2.6.0] - 2026-11-25
 

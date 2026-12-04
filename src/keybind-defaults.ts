@@ -101,6 +101,8 @@ export const DEFAULT_DUPLICATE_SETTINGS: DuplicateSettings = {
   partialClips: 'off',
   partialClipMinShare: 40,
   partialClipCommonLimit: 25,
+  partialClipEdgeSecs: 10,
+  partialClipKeeper: true,
   maxSamplingDuration: 0,
   retryFailedFingerprintExtraction: false,
   checkpointIntervalMinutes: 5,
@@ -370,6 +372,10 @@ export function migrateSettings(raw: Record<string, unknown>): Partial<AppSettin
     ? rawShoot.useGpuAcceleration
     : DEFAULT_SHOOT_GROUPING_SETTINGS.useGpuAcceleration;
   result.shootGrouping = { defaultModelId, hybridModels, defaultTightness, useExifDates, useGpuAcceleration };
+
+  if (typeof result.lastSeenVersion !== 'string' || result.lastSeenVersion.length === 0) {
+    delete result.lastSeenVersion;
+  }
 
   return result as Partial<AppSettings>;
 }

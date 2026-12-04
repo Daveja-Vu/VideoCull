@@ -7,6 +7,8 @@ import Sidebar from './components/Sidebar';
 import GridMode from './components/GridMode';
 import ReviewMode from './components/ReviewMode';
 import EmptyState from './components/EmptyState';
+import WhatsNewDialog from './components/WhatsNewDialog';
+import { latestRelease, releasesToShow, type WhatsNewRelease } from './whats-new';
 import SettingsModal, { type SettingsTab } from './components/SettingsModal';
 import DuplicateGroupsView from './components/DuplicateGroupsView';
 import PartialClipsView, { mergeClipsByDuplicateGroup } from './components/PartialClipsView';
@@ -22,9 +24,9 @@ import ToastStack from './components/ToastStack';
 import { copyTextToClipboard } from './components/ContextMenu';
 import useAppMenuState from './hooks/useAppMenuState';
 import privacyScreenDashboardCover from './assets/privacy-screen-dashboard-cover.png';
-import type { DuplicateComparisonMode, FolderFilter, MediaProbeVideoInput, MenuAction, ScanDirectoryResult, ScanSummary, SortField, UpdateInfo, Video } from './types';
+import type { DeleteResult, DuplicateComparisonMode, FolderFilter, MediaProbeVideoInput, MenuAction, ScanDirectoryResult, ScanSummary, SortField, UpdateInfo, Video } from './types';
 import { describeThumbnailWork, detectVideoCompatibility, formatDeleteConfirmation, formatMediaCountSummary, formatRecentPath, isFolderInside, isPhotoPath, normalizeFolder, trashName } from './utils';
-import { deleteWithPermanentReview } from './deletion';
+import { deleteMarkedVideos, summarizeDeleteResults } from './deletion';
 import { completeDevInteractionOnNextPaint, recordDevPerf, recordReactCommit } from './perf-dev';
 import { Volume2, VolumeX } from 'lucide-react';
 import { applyDocumentTheme } from './theme';
@@ -34,7 +36,6 @@ import { sameSessionFolders } from './sessions';
 import { describeUncheckedNearMisses } from './duplicateResultsPersistence';
 
 const CURRENT_METADATA_VERSION = 2;
-const SINGLE_THUMBNAIL_VIDEO_DURATION_SECS = 10;
 const METADATA_FAILURE_RETRY_MS = 24 * 60 * 60 * 1000;
 
 function hasRecentMetadataFailure(video: Video): boolean {
@@ -53,23 +54,28 @@ function groupVideosByLoadedRoot(videos: Video[], roots: string[], fallbackRoot:
   return groups;
 }
 
+// Mirrors expectedThumbnailCount in electron/processor.js; both read the same setting.
 function expectedThumbnailCountForDuration(
   durationSecs: number | null | undefined,
   thumbsPerVideo: number,
   skipIntroDelaySecs: number,
+  singleThumbnailBelowSecs: number,
   filePath?: string | null,
 ): number {
   if (isPhotoPath(filePath) || durationSecs === 0) return 1;
   if (durationSecs !== null && durationSecs !== undefined && durationSecs > 0) {
     const end = durationSecs * 0.97;
     if (
-      durationSecs < SINGLE_THUMBNAIL_VIDEO_DURATION_SECS ||
+      durationSecs < singleThumbnailBelowSecs ||
       durationSecs < skipIntroDelaySecs ||
       end <= skipIntroDelaySecs
     ) return 1;
   }
   return thumbsPerVideo;
 }
+
+// A single stored frame is never rebuilt on its own, so changing the cut-off leaves existing thumbnails alone.
+const thumbnailSetIncomplete = (storedCount: number, expectedCount: number): boolean => storedCount < expectedCount && storedCount !== 1;
 
 function needsMetadataRefresh(video: Video): boolean {
   return video.metadataVersion !== CURRENT_METADATA_VERSION;
@@ -140,6 +146,7 @@ export default function App() {
   const mediaMode = useStore((s) => s.mediaMode);
   const thumbsPerVideo = useStore((s) => s.settings.thumbsPerVideo);
   const skipIntroDelaySecs = useStore((s) => s.settings.skipIntroDelaySecs);
+  const singleThumbnailBelowSecs = useStore((s) => s.settings.singleThumbnailBelowSecs ?? 10);
   const pushToast = useStore((s) => s.pushToast);
   const scanIdRef = useRef(0);
   const duplicateRunIdRef = useRef(0);
@@ -157,6 +164,7 @@ export default function App() {
   });
   const showShortcutsHelpRef = useRef(false);
   const showDocumentationRef = useRef(false);
+  const whatsNewOpenRef = useRef(false);
   const dragDepthRef = useRef(0);
   // The folder filter from before Review This Folder, restored when Review closes.
   const folderReviewRestoreRef = useRef<{ previous: FolderFilter | null; applied: FolderFilter } | null>(null);
@@ -171,6 +179,7 @@ export default function App() {
 
   const [showShortcutsHelp, setShowShortcutsHelp] = useState(false);
   const [showShortVideos, setShowShortVideos] = useState(false);
+  const [whatsNew, setWhatsNew] = useState<WhatsNewRelease[] | null>(null);
   /** The text the quick-open palette starts with, or null while it is closed. */
   const [paletteQuery, setPaletteQuery] = useState<string | null>(null);
   const closePalette = useCallback(() => setPaletteQuery(null), []);
@@ -246,6 +255,15 @@ export default function App() {
   useEffect(() => {
     showDocumentationRef.current = showDocumentation;
   }, [showDocumentation]);
+
+  // Waits behind the privacy screen, a running scan and Settings (so a link into Settings leads back here);
+  // while hidden it must not hold the keyboard either.
+  const isSettingsOpen = useStore((s) => s.isSettingsModalOpen);
+  const whatsNewVisible = Boolean(whatsNew?.length) && !isPrivate && !isScanning && !isSettingsOpen;
+
+  useEffect(() => {
+    whatsNewOpenRef.current = whatsNewVisible;
+  }, [whatsNewVisible]);
 
   useEffect(() => {
     if (previousReviewModeRef.current && !reviewMode) {
@@ -582,10 +600,12 @@ export default function App() {
         }),
       }));
       const allVideos = uniqueScannedGroups.flatMap((group) => group.videos);
-      const expectedThumbCount = (v: typeof allVideos[number]) => expectedThumbnailCountForDuration(v.durationSecs, thumbsPerVideo, skipIntroDelaySecs, v.path);
+      const expectedThumbCount = (v: typeof allVideos[number]) => expectedThumbnailCountForDuration(v.durationSecs, thumbsPerVideo, skipIntroDelaySecs, singleThumbnailBelowSecs, v.path);
       const normalizeVideoThumbs = (video: typeof allVideos[number]) => ({
         ...video,
-        thumbnails: video.thumbnails?.slice(0, expectedThumbCount(video)) ?? [],
+        // Capped at the frames-per-video setting, not at what a cut-off change would now expect.
+        thumbnails: video.thumbnails?.slice(0, thumbsPerVideo) ?? [],
+        thumbSeekSecs: video.thumbSeekSecs?.slice(0, thumbsPerVideo),
         compatible: detectVideoCompatibility(video.containerFormat, video.videoCodec, video.path),
       });
       const normalizedGroups = uniqueScannedGroups.map((group) => {
@@ -649,7 +669,7 @@ export default function App() {
       }
       const needsThumbnails = (v: typeof allVideos[number]) => (
         !hasRecentMetadataFailure(v) &&
-        (!v.thumbnails || v.thumbnails.length < expectedThumbCount(v))
+        (!v.thumbnails || thumbnailSetIncomplete(v.thumbnails.length, expectedThumbCount(v)))
       );
       const metadataTasks = normalizedVideos.filter(needsMetadataRefresh);
       if (metadataTasks.length > 0) {
@@ -713,7 +733,7 @@ export default function App() {
           const currentVideos = useStore.getState().videos;
           const stillIncomplete = currentVideos.filter((v) => (
             thumbnailTaskIds.has(v.id) &&
-            (!v.thumbnails || v.thumbnails.length < expectedThumbCount(v))
+            (!v.thumbnails || thumbnailSetIncomplete(v.thumbnails.length, expectedThumbCount(v)))
           )).length;
           pushToast(stillIncomplete > 0
             ? {
@@ -761,66 +781,26 @@ export default function App() {
         kind: 'error',
       });
     }
-  }, [applyDuplicateResult, includeSubfolders, mediaMode, thumbsPerVideo, skipIntroDelaySecs, setVideos, setIsScanning, setScanProgress, setIsGenerating, setGenProgress, setDuplicateProgress, setIsFindingDuplicates, pushToast]);
+  }, [applyDuplicateResult, includeSubfolders, mediaMode, thumbsPerVideo, skipIntroDelaySecs, singleThumbnailBelowSecs, setVideos, setIsScanning, setScanProgress, setIsGenerating, setGenProgress, setDuplicateProgress, setIsFindingDuplicates, pushToast]);
 
   const handleRegenerateThumbnails = useCallback(async (selectedVideos: Video[]) => {
     if (!window.electronAPI || !directory || selectedVideos.length === 0) return;
 
     const uniqueSelected = Array.from(new Map(selectedVideos.map((video) => [video.id, video])).values());
     const selectedIds = new Set(uniqueSelected.map((video) => video.id));
-    const previousVideos = useStore.getState().videos;
-    const clearedVideos = previousVideos.map((video) => (
-      selectedIds.has(video.id) ? { ...video, thumbnails: [] } : video
-    ));
-    const clearedSelectedVideos = clearedVideos.filter((video) => selectedIds.has(video.id));
-
-    setVideos(clearedVideos);
-    const clearedGroups = groupVideosByLoadedRoot(clearedSelectedVideos, directories, directory);
-    const clearResults = await Promise.all(
-      Array.from(clearedGroups.entries()).map(([root, videosForRoot]) => (
-        window.electronAPI!.saveCacheAtomic(root, videosForRoot)
-      ))
+    // The old frames stay on screen until the rebuilt ones arrive; main swaps them in only once saved.
+    const selectedGroups = groupVideosByLoadedRoot(
+      useStore.getState().videos.filter((video) => selectedIds.has(video.id)),
+      directories,
+      directory,
     );
-    if (clearResults.some((ok) => !ok)) {
-      setVideos(previousVideos);
-      pushToast({
-        title: 'Regeneration cancelled',
-        detail: 'Could not safely clear the selected thumbnail cache.',
-        kind: 'error',
-        dedupeKey: `thumbs-regenerate-clear:${Array.from(selectedIds).join('|')}`,
-      });
-      return;
-    }
 
-    const expectedThumbCount = (video: Video) => expectedThumbnailCountForDuration(video.durationSecs, thumbsPerVideo, skipIntroDelaySecs, video.path);
+    const expectedThumbCount = (video: Video) => expectedThumbnailCountForDuration(video.durationSecs, thumbsPerVideo, skipIntroDelaySecs, singleThumbnailBelowSecs, video.path);
 
     const countIncompleteSelected = () => useStore.getState().videos.filter((video) => (
       selectedIds.has(video.id) &&
-      (!video.thumbnails || video.thumbnails.length < expectedThumbCount(video))
+      (!video.thumbnails || thumbnailSetIncomplete(video.thumbnails.length, expectedThumbCount(video)))
     )).length;
-
-    const waitForStoreThumbnailUpdate = () => new Promise<number>((resolve) => {
-      const currentIncomplete = countIncompleteSelected();
-      if (currentIncomplete === 0) {
-        resolve(0);
-        return;
-      }
-
-      let unsubscribe: (() => void) | null = null;
-      const timeout = window.setTimeout(() => {
-        unsubscribe?.();
-        resolve(countIncompleteSelected());
-      }, 2000);
-
-      unsubscribe = useStore.subscribe(() => {
-        const incomplete = countIncompleteSelected();
-        if (incomplete === 0) {
-          window.clearTimeout(timeout);
-          unsubscribe?.();
-          resolve(0);
-        }
-      });
-    });
 
     genProgressBaseRef.current = 0;
     genProgressTotalRef.current = uniqueSelected.length;
@@ -830,7 +810,7 @@ export default function App() {
 
     try {
       let completedGroups = 0;
-      for (const [root, videosForRoot] of clearedGroups) {
+      for (const [root, videosForRoot] of selectedGroups) {
         genProgressBaseRef.current = completedGroups;
         const ok = await window.electronAPI.generateThumbnails(videosForRoot, root, { force: true });
         if (!ok) {
@@ -846,7 +826,8 @@ export default function App() {
         setGenProgress({ current: completedGroups, total: uniqueSelected.length, phase: 'thumbnails' });
       }
 
-      const incomplete = await waitForStoreThumbnailUpdate();
+      // Results are pushed to the store before the generate call returns.
+      const incomplete = countIncompleteSelected();
 
       pushToast(incomplete > 0
         ? {
@@ -873,7 +854,7 @@ export default function App() {
       genProgressBaseRef.current = 0;
       genProgressTotalRef.current = 0;
     }
-  }, [directory, directories, setVideos, setIsGenerating, setGenProgress, pushToast, skipIntroDelaySecs, thumbsPerVideo]);
+  }, [directory, directories, setVideos, setIsGenerating, setGenProgress, pushToast, skipIntroDelaySecs, singleThumbnailBelowSecs, thumbsPerVideo]);
 
   useEffect(() => {
     const unsubOpenFolder = window.electronAPI?.onOpenFolder?.((folderPath) => {
@@ -887,6 +868,15 @@ export default function App() {
         return;
       }
       const { settings, directories, reopenSession } = useStore.getState();
+      const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '';
+      // shortcut: a fresh install is told apart by having no session history; upgrade if installs ever get an explicit marker.
+      const freshInstall = !settings.lastSeenVersion && !settings.lastSession && (settings.recentSessions?.length ?? 0) === 0;
+      if (appVersion && settings.lastSeenVersion !== appVersion) {
+        const releases = freshInstall ? [] : releasesToShow(settings.lastSeenVersion ?? '0.0.0', appVersion);
+        if (releases.length > 0) setWhatsNew(releases);
+        useStore.getState().updateSettings({ lastSeenVersion: appVersion });
+        queueSettingsSave('lastSeenVersion');
+      }
       // A folder opened before the settings arrived (e.g. "Open with") wins over the saved session.
       if (settings.reopenLastSession && settings.lastSession && directories.length === 0) {
         await reopenSession(settings.lastSession);
@@ -1017,6 +1007,21 @@ export default function App() {
         case 'open-about': { openSettings('about'); break; }
         case 'check-updates': { openSettings('updates'); break; }
         case 'open-settings': { openSettings('general'); break; }
+        case 'show-whats-new': {
+          const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '';
+          const releases = appVersion ? latestRelease(appVersion) : [];
+          if (releases.length > 0) {
+            setWhatsNew(releases);
+          } else {
+            pushToast({
+              title: 'No highlights yet',
+              detail: appVersion ? `There are no What's New highlights for v${appVersion}.` : 'There are no What\'s New highlights for this version.',
+              kind: 'info',
+              dedupeKey: 'whats-new-empty',
+            });
+          }
+          break;
+        }
         case 'open-documentation': { setShowDocumentation(true); break; }
         case 'open-directory': {
           const dir = await window.electronAPI.selectDirectory();
@@ -1073,9 +1078,9 @@ export default function App() {
           }));
           if (confirmed) {
             state.setIsDeleting(true);
-            let results: Awaited<ReturnType<typeof deleteWithPermanentReview>>;
+            let results: DeleteResult[];
             try {
-              results = await deleteWithPermanentReview({
+              results = await deleteMarkedVideos({
                 filePaths: toDelete.map((video) => video.path),
                 moveToTrash: window.electronAPI.batchDelete,
                 permanentlyDelete: window.electronAPI.permanentlyDelete,
@@ -1084,40 +1089,8 @@ export default function App() {
             } finally {
               state.setIsDeleting(false);
             }
-            const deletedPaths = results.filter((r) => r.success).map((r) => r.path);
-            state.removeDeletedVideos(deletedPaths);
-            const permanentSuccessCount = results.filter((r) => r.method === 'permanent' && r.success).length;
-            const permanentFailureCount = results.filter((r) => r.method === 'permanent' && !r.success).length;
-            const failedCount = results.filter((r) => !r.success).length;
-            const removedFolderCount = new Set(results.map((r) => r.removedFolder).filter(Boolean)).size;
-            const folderDetail = removedFolderCount > 0
-              ? ` ${removedFolderCount} empty ${removedFolderCount === 1 ? 'folder was' : 'folders were'} cleaned up.`
-              : '';
-            if (permanentSuccessCount > 0 && failedCount > 0) {
-              pushToast({
-                title: 'Delete partly failed',
-                detail: `${deletedPaths.length} removed, ${failedCount} failed. ${permanentSuccessCount} skipped ${trashName()}.${folderDetail}`,
-                kind: 'error',
-              });
-            } else if (permanentSuccessCount > 0) {
-              pushToast({
-                title: 'Permanently deleted',
-                detail: `${permanentSuccessCount} ${permanentSuccessCount === 1 ? 'file' : 'files'} skipped ${trashName()}.${folderDetail}`,
-                kind: 'warning',
-              });
-            } else if (permanentFailureCount > 0 || failedCount > 0) {
-              pushToast({
-                title: 'Delete failed',
-                detail: `${failedCount} ${failedCount === 1 ? 'file could' : 'files could'} not be removed.`,
-                kind: 'error',
-              });
-            } else {
-              pushToast({
-                title: `Moved to ${trashName()}`,
-                detail: `${deletedPaths.length} ${deletedPaths.length === 1 ? 'video' : 'videos'} removed from the session.${folderDetail}`,
-                kind: 'success',
-              });
-            }
+            state.removeDeletedVideos(results.filter((r) => r.success).map((r) => r.path));
+            pushToast(summarizeDeleteResults(results));
           }
           break;
         }
@@ -1172,7 +1145,7 @@ export default function App() {
       ) return;
       if (document.body.hasAttribute('data-capturing-keybind')) return;
       const s = useStore.getState().settings;
-      const modalOpen = useStore.getState().isSettingsModalOpen || showShortcutsHelpRef.current || showDocumentationRef.current;
+      const modalOpen = useStore.getState().isSettingsModalOpen || showShortcutsHelpRef.current || showDocumentationRef.current || whatsNewOpenRef.current;
       if (!modalOpen && matchesKeybind(e, s.keyToggleTheme ?? DEFAULT_KEYBINDS.keyToggleTheme)) {
         e.preventDefault();
         e.stopImmediatePropagation();
@@ -1662,6 +1635,7 @@ export default function App() {
           }}
         />
       )}
+      {whatsNewVisible && whatsNew && <WhatsNewDialog releases={whatsNew} onClose={() => setWhatsNew(null)} onOpenSettings={openSettings} />}
       {showShortVideos && !isPrivate && <ShortVideosDialog onClose={() => setShowShortVideos(false)} />}
       {showDocumentation && (
         <DocumentationModal
@@ -1771,7 +1745,7 @@ export default function App() {
           )}
           {reviewMode && (
             <Profiler id="ReviewMode" onRender={handleMainProfiler}>
-              <ReviewMode keyboardBlocked={showShortcutsHelp || showShortVideos || showDocumentation || isPrivate || dropModalPath !== null || permanentDeletePaths.length > 0} />
+              <ReviewMode keyboardBlocked={showShortcutsHelp || showShortVideos || showDocumentation || whatsNewVisible || isPrivate || dropModalPath !== null || permanentDeletePaths.length > 0} />
             </Profiler>
           )}
           {isScanning && videoCount === 0 && (

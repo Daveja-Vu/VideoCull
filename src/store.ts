@@ -7,7 +7,7 @@ import type {
   Video, VideoReviewChanges, VideoReviewUpdate, VideoStatus, VideoStats, SidebarAggregates, VideoStore, ThumbReadyEvent,
   ScanProgress, ThumbProgress, UndoEntry,
   StatusFilter, MediaTypeFilter, MediaMode, SortField, PhotoSortField, SortOrder, FolderSortField, FolderFilter, RatingFilter, FolderHotkeySlot,
-  ToastInput, ToastKind, SavedSession,
+  ToastInput, ToastKind, SavedSession, PartialClipKind,
 } from './types';
 import { DEFAULT_DUPLICATE_SETTINGS, DEFAULT_FEATURES, DEFAULT_KEYBINDS, DEFAULT_SHOOT_GROUPING_SETTINGS, migrateSettings, normalizeFeatureSettings } from './keybind-defaults';
 import { checkSessionFolders, folderKey, pruneRecentSessions, rememberSession, sameSessionFolders, sessionKey } from './sessions';
@@ -45,6 +45,8 @@ function orderedThumbnails(thumbnails: string[] | undefined): string[] {
   });
   return ordered.every((thumbnail, index) => thumbnail === thumbnails[index]) ? thumbnails : ordered;
 }
+
+let reviewSeekRequestCounter = 0;
 
 const folderByVideo = new WeakMap<Video, string>();
 
@@ -571,7 +573,7 @@ function rankKeeperCandidates(videos: Video[], order: string[], codecOrder: stri
   return { keeper: candidates[0]!, rule, tieBreak: KEEPER_TIE_BREAK_RULES.has(rule), reasons };
 }
 
-function chooseSuggestedKeeperId(
+export function chooseSuggestedKeeperId(
   videos: Video[],
   order: string[],
   codecOrder: string[] = DEFAULT_DUPLICATE_SETTINGS.codecOrder,
@@ -1254,6 +1256,12 @@ export function runWithUndoAction(edit: () => void): { actionLabel?: string; act
   };
 }
 
+/** One key for a set of copies of one video, whatever order they come in. */
+export const partialClipCopyKey = (copyIds: string[]) => [...copyIds].sort().join('|');
+
+/** No kind chosen: every entry is shown. Choosing kinds shows only those. */
+export const DEFAULT_PARTIAL_CLIP_KINDS: Record<PartialClipKind, boolean> = { sameVideo: false, excerpt: false, contains: false, sameSound: false };
+
 const useStore = create<VideoStore>((set, get) => ({
   // ── Directory ──
   directory: null,
@@ -1300,6 +1308,7 @@ const useStore = create<VideoStore>((set, get) => ({
   reviewIndex: 0,
   reviewScopeIds: null,
   reviewAutoPlay: false,
+  reviewSeekRequest: null,
   activeReviewVideoPath: null,
   gridTopFolder: null,
   gridFolderJump: null,
@@ -1319,6 +1328,8 @@ const useStore = create<VideoStore>((set, get) => ({
   duplicateSortOrder: 'desc',
   partialClipSortBy: 'sharedLength',
   partialClipSortOrder: 'desc',
+  partialClipKinds: DEFAULT_PARTIAL_CLIP_KINDS,
+  partialClipKeepers: {},
   duplicateScrollTop: 0,
   reviewPosition: null,
   duplicatePosition: null,
@@ -1364,7 +1375,9 @@ const useStore = create<VideoStore>((set, get) => ({
     photoSpacebarAction: 'fullscreen',
     maxConcurrent: 'auto',
     cpuThreadsLimited: true,
+    selectionGesture: 'both',
     skipIntroDelaySecs: 3,
+    singleThumbnailBelowSecs: 10,
     hardwareAccel: false,
     keepAwakeWhileProcessing: true,
     micaTitleBar: true,
@@ -1433,6 +1446,8 @@ const useStore = create<VideoStore>((set, get) => ({
       duplicateSortOrder: 'desc',
       partialClipSortBy: 'sharedLength',
       partialClipSortOrder: 'desc',
+      partialClipKinds: DEFAULT_PARTIAL_CLIP_KINDS,
+      partialClipKeepers: {},
       undoStack: [],
       redoStack: [],
       gridSelectionIds: new Set(),
@@ -1480,6 +1495,8 @@ const useStore = create<VideoStore>((set, get) => ({
       duplicateSortOrder: 'desc',
       partialClipSortBy: 'sharedLength',
       partialClipSortOrder: 'desc',
+      partialClipKinds: DEFAULT_PARTIAL_CLIP_KINDS,
+      partialClipKeepers: {},
       undoStack: [],
       redoStack: [],
       gridSelectionIds: new Set(),
@@ -1664,6 +1681,10 @@ const useStore = create<VideoStore>((set, get) => ({
       const nextVideo: Video = {
         ...previousVideo,
         thumbnails: item.thumbnails ? orderedThumbnails(item.thumbnails) : previousVideo.thumbnails,
+        // Times only travel with the paths they were recorded for; a reused set of legacy frames has none.
+        thumbSeekSecs: item.thumbSeekSecs
+          ?? (item.thumbnails && !arraysEqual(previousVideo.thumbnails, item.thumbnails) ? undefined : previousVideo.thumbSeekSecs),
+        thumbGeneration: item.thumbGeneration ?? previousVideo.thumbGeneration,
         durationSecs: item.durationSecs ?? previousVideo.durationSecs,
         metadataDate: item.metadataDate ?? previousVideo.metadataDate,
         videoCodec: item.videoCodec ?? previousVideo.videoCodec,
@@ -1682,7 +1703,8 @@ const useStore = create<VideoStore>((set, get) => ({
         compatible,
       };
 
-      const changedThumbnails = !arraysEqual(previousVideo.thumbnails, nextVideo.thumbnails);
+      const changedThumbnails = !arraysEqual(previousVideo.thumbnails, nextVideo.thumbnails)
+        || !arraysEqual(previousVideo.thumbSeekSecs ?? [], nextVideo.thumbSeekSecs ?? []);
       const changedDuration = previousVideo.durationSecs !== nextVideo.durationSecs;
       const changedMetadataDate = previousVideo.metadataDate !== nextVideo.metadataDate;
       const changedResolution = previousVideo.width !== nextVideo.width || previousVideo.height !== nextVideo.height;
@@ -1925,6 +1947,7 @@ const useStore = create<VideoStore>((set, get) => ({
   },
   setReviewScopeIds: (reviewScopeIds: string[] | null) => set({ reviewScopeIds: reviewScopeIds ? uniqueVideoIds(reviewScopeIds) : null }),
   setReviewAutoPlay: (reviewAutoPlay: boolean) => set({ reviewAutoPlay }),
+  clearReviewSeekRequest: () => set({ reviewSeekRequest: null }),
   setActiveReviewVideoPath: (activeReviewVideoPath: string | null) => set({ activeReviewVideoPath }),
   // Leaving for the grid also leaves the partial clips list, so Duplicate Groups opens the groups again.
   setDuplicateGroupsMode: (duplicateGroupsMode: boolean) => set(
@@ -2156,6 +2179,12 @@ const useStore = create<VideoStore>((set, get) => ({
     partialClipSortOrder: state.partialClipSortBy === partialClipSortBy ? state.partialClipSortOrder : 'desc',
   })),
   setPartialClipSortOrder: (partialClipSortOrder) => set({ partialClipSortOrder }),
+  togglePartialClipKind: (kind) => set((state) => ({ partialClipKinds: { ...state.partialClipKinds, [kind]: !state.partialClipKinds[kind] } })),
+  setPartialClipKeeper: (copyIds, videoId) => set((state) => {
+    const key = partialClipCopyKey(copyIds);
+    const { [key]: _previous, ...rest } = state.partialClipKeepers;
+    return { partialClipKeepers: videoId ? { ...rest, [key]: videoId } : rest };
+  }),
   setDuplicateScrollTop: (duplicateScrollTop) => set({ duplicateScrollTop: Math.max(0, duplicateScrollTop) }),
   setReviewPosition: (reviewPosition) => {
     const current = get().reviewPosition;
@@ -2176,6 +2205,7 @@ const useStore = create<VideoStore>((set, get) => ({
     duplicateSortOrder: 'desc',
     partialClipSortBy: 'sharedLength',
     partialClipSortOrder: 'desc',
+    partialClipKinds: DEFAULT_PARTIAL_CLIP_KINDS,
   }),
   setGridSelectionIds: (gridSelectionIds) => set((state) => ({
     gridSelectionIds: typeof gridSelectionIds === 'function'
@@ -2184,7 +2214,7 @@ const useStore = create<VideoStore>((set, get) => ({
   })),
   setGridSelectionAnchorId: (gridSelectionAnchorId: string | null) => set({ gridSelectionAnchorId }),
   clearGridSelection: () => set({ gridSelectionIds: new Set(), gridSelectionAnchorId: null }),
-  enterReviewAndPlay: (videoId: string, scopeIds?: string[]) => {
+  enterReviewAndPlay: (videoId: string, scopeIds?: string[], options?: { startAt?: number }) => {
     const state = get();
     const reviewScopeIds = getReviewScopeIdsForVideo(videoId, scopeIds, state.videos, state.filteredVideos);
     const idx = reviewScopeIds.indexOf(videoId);
@@ -2195,6 +2225,9 @@ const useStore = create<VideoStore>((set, get) => ({
       reviewScopeIds,
       reviewIndex: idx,
       reviewAutoPlay: true,
+      reviewSeekRequest: options?.startAt != null && options.startAt > 0
+        ? { requestId: ++reviewSeekRequestCounter, videoId, secs: options.startAt }
+        : null,
       activeReviewVideoPath: activeVideo?.path ?? null,
     });
   },

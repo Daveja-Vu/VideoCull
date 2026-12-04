@@ -47,7 +47,7 @@ documentation) shipped as `1.4.0`–`2.1.0` and is archived in git history.
 | Linked folders | Scanning can follow symbolic links and junctions to folders and files, also outside the opened folder, through an experimental setting that is off by default. Each real file is listed once. |
 | Network folders | **Supported default: videos on the network, cache local.** Network-hosted cache DBs depend on 3.1. |
 | Clips | Bookmarks define segments; you choose which segments to keep, as separate clips or joined into one; exported fast (lossless) or exact (re-encoded). Bookmarks keep working as seek points. The original can be **marked** Delete; it's never deleted directly. |
-| Clips cut from longer videos | A timeboxed spike (Phase 8). Only **directed review suggestions** showing their coverage; never a keeper or deletion suggestion. |
+| Clips cut from longer videos | Shipped as **Partial clips**. A deletion is suggested only when all of a video's footage stays in a kept video: extra copies (picked by the duplicate keeper order) and videos fully inside the longest one. Videos that only share a stretch or sound are never suggested. A fully-inside clip with the better picture is still suggested, with a warning (backlog 27). |
 | Unsupported-codec playback | Separate scope decision; not in this roadmap. |
 
 ### Defaults
@@ -744,6 +744,15 @@ delete prompt; `in-use` offers Retry for the failed files only.
 **Gate:** 2.1a — record the actual `shell.trashItem` errors for a locked file, a permission failure, and
 a drive without a Recycle Bin.
 
+**Status: implemented.** Gate 2.1a results (Windows 11, Electron `shell.trashItem`; errors carry a message
+and no `code`): a file open without sharing → `Operation was aborted` (`in-use`); delete denied by an ACL →
+`Failed to perform delete operation`; a missing file → `Failed to parse path` (`not-found`). The drive
+without a Recycle Bin is **not yet recorded**, and a denied delete cannot be told apart from it by message,
+so `Failed to perform delete operation` maps to `trash-unavailable` and the permanent delete that follows
+reports `permission` from the unlink code. Re-record on a USB stick or network share and macOS/Linux before
+tightening the mapping (`classifyDeleteError`). Known limit: files skipped for a delete stay skipped for
+the rest of that processing run.
+
 **Implementation notes:**
 - `DeleteResult` gets a `reason`: `changed`, `unverifiable` (stat failed; cause kept), `out-of-scope`,
   `in-use`, `permission`, `not-found`, `trash-unavailable`, `unknown`, plus the raw `code`.
@@ -829,6 +838,24 @@ a stored time open Review at the start — no guessing from slot numbers. Tracke
   check, `App.tsx` no longer builds cleared-video arrays, and the existing `processor.test.js` and
   `processor.helpers.test.js` pass unchanged before new tests are added.
 
+**Revised after use:** old thumbnails (no stored time) now open at an *estimated* moment, repeating the old
+even-spacing rule over the stored frames (`thumbnailSeekSecs` in `src/utils.ts`); nothing is estimated for a
+single frame, an unknown length or a gap in the frame numbers. The Review seek-bar hover shows the actual
+footage (a second muted `<video>` seeked to the hovered time) instead of stored frames, so no scrub cues are
+built and legacy videos get it too. Frames in Review's own strip are clickable as well. In the grid a plain frame click stays a card click (Review, not
+playing); Ctrl/Cmd+click plays from the frame, so Review without playback stays one click away.
+
+**Status: implemented, with these differences.** Frame times travel as a parallel `thumbSeekSecs` array next
+to `thumbnails: string[]` (not a `ThumbnailFrame` object), so the ~70 existing `thumbnails` call sites are
+untouched; `thumbGeneration` is `legacy` / `v2-seek-times`. Rebuild folders, awaited publication, `liveThumbDir`
+and cleanup live in `electron/thumb-dirs.js`; orphaned `<id>.gen-*` folders are removed when thumbnails are
+generated for a folder, not at app startup. A rebuild that extracts nothing keeps the existing frames. **Not
+done:** full renderer cache saves still write thumbnail rows (they only compare paths, so stored times
+survive); `regenerateThumbnails()` is still in `App.tsx` (it no longer builds cleared-video arrays); an
+incompatible video's frame click opens the external player as the play button does, not Review paused. **Not
+verified in the running app:** that the stored time lands within a frame of the picture on the 9.0.2 build, and
+that Video.js shows the `thumb:` scrub previews.
+
 **Tests:** retry offset recorded; a missing slot keeps pairs aligned; the t=0 fallback; same filenames
 with new times are rewritten; **old count 6 vs current count 12 → legacy is unknown and opens at 0**;
 publication interrupted between files and DB commit; two overlapping rebuilds; seek on an already-loaded
@@ -848,6 +875,10 @@ on an unselected card adds; starting on a selected card removes. Escape restores
   gesture **wasn't already committed** by pointer-up.
 - Autoscroll works while the pointer is held still at an edge; recycled virtualized rows are handled.
 
+**Status: implemented** (`src/gridPaint.ts`, `src/components/useGridPaint.ts`). The commit/restore rules are
+unit-tested; the drag itself, autoscroll and the **manual check on a real virtualized grid** are not yet done.
+In Drag-only mode a Shift-click toggles one card instead of selecting a range.
+
 **Tests:** add/remove helper; **pointerup → lostpointercapture keeps the commit**; Escape restores;
 control exclusions; a **manual check on a real virtualized grid**.
 
@@ -866,6 +897,12 @@ setting, with a way to turn the single-thumbnail behaviour off. Requested in iss
   request**, never silently (the 2.2 provenance rule). It builds on 2.2's `thumb_generation` and safe
   rebuild publication, which is why it comes after 2.2.
 
+**Status: implemented.** `calculateTimestamps` now honours the cut-off; before, a short video had a full set
+generated and only one frame shown. Existing thumbnails are not marked outdated: a single stored frame is never
+rebuilt automatically (`thumbnailSetIncomplete`), and the grid shows up to the frames-per-video setting rather
+than trimming to the expected count, so a cut-off change never rebuilds or hides frames on its own. A one-frame
+set left by a failed extraction is therefore also left until the user regenerates.
+
 **Tests:** default unchanged; 0 gives the full set; the three call sites agree for each value; changing the
 setting never regenerates on its own; a video exactly at the cut-off.
 
@@ -879,7 +916,9 @@ folder (`scanDirectory`, `reconcileScannedVideosByFolder` `main.js:1296`) before
 Comes after Phase 2, because it needs 2.1's `library-registry` and `processing-runs`.
 
 **Gate:** L.0 — measure with the existing scan diagnostics how long the walk and the reconcile each take
-on a large library, an HDD, USB, a network share and a **cloud-mounted drive** (shares the setup of 3.1).
+on a large library, an HDD, USB, a network share and a **cloud-mounted drive** (shares the setup of 3.1),
+and how much the walk and processing slow playback of a video on the same drive. Also check per drive type
+whether a folder's modified time changes reliably when videos are added, removed or renamed (needed by L.3).
 Record an ADR for the move from scan-based sessions to a persistent library before L.1 starts.
 
 **Requested in [issue #2](https://github.com/StippieDot/VideoCull/issues/2):** on cloud-mounted drives
@@ -905,7 +944,24 @@ reported difference is.
   If that needs 3.3's "all saves settled" signal, Phase L moves after 3.3.
 - Watching folders for changes while the app runs is an optional later step.
 
-### L.3 Offline Folders
+### L.3 Cheaper Verification
+
+Slow drives (SFTP, cloud mounts, network shares) are also where playback reads from, so the background check
+reads as little as possible and gives way to playback.
+- **Folder snapshot:** each verified folder keeps its modified time next to the `fileIdentity` of its videos.
+  The next check lists only folders whose modified time changed and stats only the videos in them; unchanged
+  folders keep their rows without touching the drive.
+- **Trusted drives only:** folder modified times are used only on drive types where L.0 shows they are
+  reliable. Other drives get the full walk, still in the background.
+- **In-place edits:** a video edited in place doesn't change its folder's time. Delete's identity check
+  still refuses it; a full walk (on request, and at most once per session per folder) picks it up.
+- **Playback first:** while a video plays, the check pauses its reads on that video's drive
+  (`getDriveKeyForPath` until 4.1's per-device classification exists). Probing and thumbnails get the same
+  rule in 4.1.
+- **Not first:** a platform change journal (NTFS USN) only if L.0 shows the above isn't enough on local
+  drives. It is Windows/NTFS-only, doesn't help cloud mounts, and needs a signed helper and its own ADR.
+
+### L.4 Offline Folders
 
 - A loaded folder that can't be reached keeps its rows and shows as offline; nothing is pruned for it.
   Pruning rules, including `autoPruneMissingSubfolderCache`, gain this case.
@@ -1059,7 +1115,10 @@ the next item in the queue. Queued HDD items never hold a worker.
   **Done when** no pipeline keeps its own concurrency counter besides the scheduler, except the GPU
   cooldown batch size.
 
-**Tests:** cap = 1 with all pipelines running; HDD-first queue followed by SSD work → SSD proceeds; pause
+- **Playback first:** while a video plays, new items on that video's storage device wait; running items
+  finish. Same rule as L.3's background check.
+
+**Tests:** cap = 1 with all pipelines running; playing a video holds new items on its device only; HDD-first queue followed by SSD work → SSD proceeds; pause
 before a slot is granted; cancel while paused; resume starts each item exactly once; a slot is held until
 the process exits; cooldown still applies.
 
@@ -1607,7 +1666,7 @@ Update the status column as work completes. Merge date recorded when phase lands
 | PS — Saved sessions & linked folders | ✅ Merged to main | `2.5.0` | 2026-10-31 |
 | PM — macOS & Linux (beta) | ✅ Merged to main | `2.5.0` | 2026-11-03 |
 | P1 — Quick wins | ✅ Merged to main | `2.6.0` | 2026-11-25 |
-| P2 — Delete safety & thumbnail seeking | ⬜ Not started | `2.7.0` | — |
+| P2 — Delete safety & thumbnail seeking | ✅ Merged to main | `2.7.0` | 2026-12-03 |
 | PL — Persistent library | ⬜ Not started | `2.8.0` | — |
 | P3 — Reliable settings & tags | ⬜ Not started | `2.9.0` | — |
 | P4 — Processing performance | ⬜ Not started | `2.10.0` | — |
@@ -1653,7 +1712,7 @@ P2  Adjustable short-clip thumbnail cut-off (Phase 2.4) ← after 2.2, needs its
 PL  Open-time measurements + library ADR (Phase L.0) ← after 2.1; moves after 3.3 if L.2 needs it
 PL  Open from the cache (Phase L.1)
 PL  Verify in the background (Phase L.2)
-PL  Offline folders (Phase L.3)
+PL  Offline folders (Phase L.4)
 
 P3  Baselines + network-cache policy (Phase 3.1) ← before tags and Phase 4
 P3  Reliable settings save (Phase 3.2) ← before tags and 6.1 stage 6

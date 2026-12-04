@@ -22,6 +22,10 @@ export interface Video {
   duplicateHash: string | null;
   status: VideoStatus;
   thumbnails: string[];
+  /** Time in seconds each thumbnail was taken at, aligned with `thumbnails`; null or missing = unknown. */
+  thumbSeekSecs?: (number | null)[];
+  /** 'legacy' thumbnails predate stored times. */
+  thumbGeneration?: ThumbGeneration;
   osThumbnail?: string | null;
   bookmarks?: number[]; // seconds into the video
   rating: 0 | 1 | 2 | 3 | 4 | 5;
@@ -130,6 +134,14 @@ export type TaskbarProgress =
   | { mode: 'none' | 'indeterminate' }
   | { mode: 'normal' | 'paused'; fraction: number };
 
+export interface ReviewSeekRequest {
+  requestId: number;
+  videoId: string;
+  secs: number;
+}
+
+export type ThumbGeneration = 'legacy' | 'v2-seek-times';
+
 export interface PowerState {
   processing: boolean;
   finishAction: FinishAction;
@@ -140,6 +152,8 @@ export interface PowerState {
 export interface ThumbReadyEvent {
   videoId: string;
   thumbnails?: string[];
+  thumbSeekSecs?: (number | null)[];
+  thumbGeneration?: ThumbGeneration;
   durationSecs?: number;
   metadataDate?: number | null;
   videoCodec?: string | null;
@@ -159,10 +173,24 @@ export interface ThumbReadyEvent {
 }
 
 // ── Delete Result ──────────────────────────────────────────────────
+export type DeleteFailureReason =
+  | 'changed'
+  | 'unverifiable'
+  | 'out-of-scope'
+  | 'in-use'
+  | 'permission'
+  | 'not-found'
+  | 'trash-unavailable'
+  | 'unknown';
+
 export interface DeleteResult {
   path: string;
   success: boolean;
   error?: string;
+  /** Why a failed delete failed; absent on success. Only 'trash-unavailable' may lead to a permanent delete. */
+  reason?: DeleteFailureReason;
+  /** The raw error code (for example EPERM) when the failure had one. */
+  code?: string;
   method?: 'trash' | 'permanent';
   removedFolder?: string;
 }
@@ -248,7 +276,7 @@ export type MenuAction =
   | 'add-folder' | 'check-updates' | 'clear-cache' | 'clear-filters' | 'close-session' | 'copy-path'
   | 'delete-all' | 'export-report' | 'find-duplicates' | 'go-to-folder' | 'mark-short-videos' | 'open-about'
   | 'open-command-palette' | 'open-directory' | 'open-documentation' | 'open-settings' | 'play-external'
-  | 'regenerate-thumbnails' | 'rescan-directory' | 'reveal-video' | 'show-shortcuts'
+  | 'regenerate-thumbnails' | 'rescan-directory' | 'reveal-video' | 'show-shortcuts' | 'show-whats-new'
   | 'toggle-group-by-folder' | 'toggle-mute' | 'toggle-privacy' | 'toggle-theme' | 'undo' | 'redo' | 'zoom-in' | 'zoom-out'
   | `sort:${SortField}` | `sort-order:${SortOrder}` | `open-recent:${string}` | `reveal-folder:${string}` | `remove-folder:${string}`;
 
@@ -265,7 +293,9 @@ export type DuplicateMatchType = 'exact' | 'phash' | 'visual' | 'mixed' | null;
 export type DuplicateComparisonMode = 'phash' | 'visual';
 export type DuplicateViewMode = 'rows' | 'gallery';
 export type DuplicateSortField = 'similarity' | 'groupSize' | 'totalSize';
-export type PartialClipSortField = 'sharedLength' | 'coverage' | 'totalSize';
+export type PartialClipSortField = 'sharedLength' | 'similarity' | 'videoCount' | 'spaceToFree' | 'totalSize';
+/** What a partial clip card shows, as its badge names it: Same video, Fully inside, Shares, Same sound. */
+export type PartialClipKind = 'sameVideo' | 'excerpt' | 'contains' | 'sameSound';
 export type DuplicateScope = 'all' | 'filtered';
 export type DuplicateSamplingWindow = 'even' | '25-75' | '20-80' | '15-85' | 'custom';
 
@@ -315,6 +345,13 @@ export interface DuplicateSettings {
   partialClipMinShare: number;
   /** Sound found in more than this many other videos is common sound and is not searched. */
   partialClipCommonLimit: number;
+  /**
+   * Seconds at the start or end of a video (at most a tenth of it) that may be missing from the other
+   * video without counting: intros and outros. Only labels results; the search does not use it.
+   */
+  partialClipEdgeSecs: number;
+  /** Experimental: partial clip cards suggest a keeper and the videos that can go. */
+  partialClipKeeper: boolean;
   maxSamplingDuration: number;
   retryFailedFingerprintExtraction: boolean;
   checkpointIntervalMinutes: number;
@@ -559,7 +596,13 @@ export interface AppSettings {
   photoSpacebarAction: PhotoSpacebarAction;
   maxConcurrent: number | 'auto';
   cpuThreadsLimited: boolean;
+  /** How to select several cards: Shift-click a range, drag over them, or both. */
+  selectionGesture: 'shift' | 'drag' | 'both';
   skipIntroDelaySecs: number;
+  /** Videos shorter than this many seconds get one thumbnail; 0 gives every video the full set. */
+  singleThumbnailBelowSecs: number;
+  /** Version whose What's New was last shown, so the window appears once per update. */
+  lastSeenVersion?: string;
   hardwareAccel: boolean;
   keepAwakeWhileProcessing: boolean;
   /** Windows 11 only; temporary while the look is evaluated. */
@@ -657,6 +700,9 @@ export interface VideoStore {
   reviewIndex: number;
   reviewScopeIds: string[] | null;
   reviewAutoPlay: boolean;
+  /** A pending jump to a moment of a video; each request has a new requestId so repeated clicks seek again. */
+  reviewSeekRequest: ReviewSeekRequest | null;
+  clearReviewSeekRequest: () => void;
   activeReviewVideoPath: string | null;
   /** Asks the grid to scroll to a folder; the id makes a repeated request for the same folder count. */
   /** Folder of the grid's topmost visible folder header, for the title bar; null without headers. */
@@ -682,6 +728,10 @@ export interface VideoStore {
   duplicateSortOrder: SortOrder;
   partialClipSortBy: PartialClipSortField;
   partialClipSortOrder: SortOrder;
+  /** The kinds of partial clip card the list is limited to; none chosen shows all. */
+  partialClipKinds: Record<PartialClipKind, boolean>;
+  /** Keepers chosen by hand among copies of one video, by partialClipCopyKey of those copies. */
+  partialClipKeepers: Record<string, string>;
   duplicateScrollTop: number;
   /** Review's place in its scope, for the title bar; null outside Review and on its finished screen. */
   reviewPosition: { index: number; total: number } | null;
@@ -804,6 +854,9 @@ export interface VideoStore {
   setDuplicateSortOrder: (order: SortOrder) => void;
   setPartialClipSortBy: (sortBy: PartialClipSortField) => void;
   setPartialClipSortOrder: (order: SortOrder) => void;
+  togglePartialClipKind: (kind: PartialClipKind) => void;
+  /** Chooses the keeper among `copyIds`; null goes back to the suggested one. */
+  setPartialClipKeeper: (copyIds: string[], videoId: string | null) => void;
   setDuplicateScrollTop: (scrollTop: number) => void;
   setReviewPosition: (position: { index: number; total: number } | null) => void;
   setDuplicatePosition: (position: { group: number; total: number } | null) => void;
@@ -830,7 +883,7 @@ export interface VideoStore {
   setGridSelectionIds: (ids: Set<string> | ((prev: Set<string>) => Set<string>)) => void;
   setGridSelectionAnchorId: (videoId: string | null) => void;
   clearGridSelection: () => void;
-  enterReviewAndPlay: (videoId: string, scopeIds?: string[]) => void;
+  enterReviewAndPlay: (videoId: string, scopeIds?: string[], options?: { startAt?: number }) => void;
   setCardScale: (scale: number) => void;
   advanceReview: () => void;
   removeDeletedVideos: (deletedPaths: string[]) => void;

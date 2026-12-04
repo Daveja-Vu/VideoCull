@@ -6,11 +6,20 @@ const os = require('os');
 const { performance: nodePerformance } = require('perf_hooks');
 const { scanDirectory, isPhotoFile, makeVideoId } = require('./scanner');
 const { pathKey } = require('./path-key');
-const { processVideos, processMetadata, cancelProcessing, cancelThumbnails, cancelMetadata, getConcurrentLimit } = require('./processor');
+const { createLibraryRegistry } = require('./library-registry');
+const { createFileOpsDelete } = require('./file-ops-delete');
+const {
+  processVideos, processMetadata, cancelProcessing, cancelThumbnails, cancelMetadata, getConcurrentLimit,
+  skipThumbnailFiles, skipMetadataFiles, isThumbnailFileActive, isMetadataFileActive,
+  expectedThumbnailCount, resolveSingleThumbnailCutoff, thumbnailSetIncomplete,
+} = require('./processor');
 const cache = require('./cache');
 const { migrateCacheMoves, pathExists } = require('./cache-migration');
 const { createCacheService } = require('./cache-service');
-const { createGracefulShutdown, createProducerTracker } = require('./graceful-shutdown');
+const { createGracefulShutdown } = require('./graceful-shutdown');
+const { createProcessingRuns } = require('./processing-runs');
+const { createKeyedOperationQueue } = require('./keyed-operation-queue');
+const { removeVideoThumbDirs, removeUnreferencedGenDirs } = require('./thumb-dirs');
 const {
   clearDuplicateSessionCache,
   createDuplicateRun,
@@ -83,7 +92,7 @@ const {
   isServableVideoPath,
   isSqliteCorruptionError,
   listMissingDescendantCacheFolders,
-  matchesFileIdentityAtPath,
+  checkFileIdentityAtPath,
   mergeScannedVideoWithCache,
   normalizeReportRoots,
   normalizeReviewStateChanges,
@@ -115,34 +124,23 @@ let storeWindowReady = false;
 let autoUpdaterInstance = null;
 let mainWindow;
 let currentScanDir = null;
-let currentScanDirs = new Set();
 let defaultCentralCacheRoot = null; // set after app ready
 let activeCacheRoots = new Set();
-let isQuitting = false;
 const activeBatchIntervals = new Set();
-let scanGeneration = 0;
 let updateReadyToInstall = false;
 let downloadedUpdateVersion = null;
 let updateInstallOnQuitScheduled = false;
 let updateInstallInProgress = false;
 let pendingUpdateInstallOptions = null;
-let activeDuplicateRun = null;
-
-// Only cancels. A user's pause is lifted by cancelProcessing(), which the callers that throw the
-// whole session away run as well; a targeted cancel must not undo it.
-function cancelActiveDuplicateRun() {
-  if (!activeDuplicateRun) return;
-  activeDuplicateRun.cancel();
-  activeDuplicateRun = null;
-}
-const { track: trackCacheProducer, drain: drainCacheProducers } = createProducerTracker();
+// The one owner of running pipelines, the scan generation and the shutdown drain. A user's pause is
+// lifted when the whole session is thrown away, never by a targeted cancel.
+const processingRuns = createProcessingRuns({ liftPause: () => processingPause.resume() });
 let lastEventLoopUtilization = typeof nodePerformance.eventLoopUtilization === 'function'
   ? nodePerformance.eventLoopUtilization()
   : null;
 const RESPONSIVE_SCAN_YIELD_MS = 16;
 const CACHE_IO_CONCURRENCY = 6;
 const METADATA_FLUSH_CONCURRENCY = 6;
-const SINGLE_THUMBNAIL_VIDEO_DURATION_SECS = 10;
 const ALLOWED_EXTERNAL_URLS = new Set([
   'https://github.com/StippieDot/VideoCull',
   'https://github.com/StippieDot/VideoCull/releases',
@@ -153,18 +151,9 @@ const ALLOWED_EXTERNAL_URLS = new Set([
 ]);
 const ALLOWED_EXTERNAL_HTTPS_HOSTS = new Set(['docs.videocull.app']);
 
-// Set of known valid video paths, populated on every scan-directory call.
-// All IPC handlers that accept file paths validate against this set.
-const knownVideoPaths = new Set();
-const knownVideoIdsByPath = new Map();
-const knownVideoIdentitiesByPath = new Map();
-// Videos reached through a link or junction: shown path -> the file itself, which delete acts on.
-const knownRealPathsByPath = new Map();
-// Real path key -> the shown path that owns it, so loaded folders that reach one file list it once.
-const sessionRealPathOwners = new Map();
-// Links and junctions the scans followed (path as shown -> real target); containment trusts paths
-// through these besides the loaded folders.
-const followedLinks = new Map();
+// What the session has loaded (folders, scanned videos, link targets). All IPC handlers that accept
+// file paths validate against it.
+const libraryRegistry = createLibraryRegistry();
 // Valid video ID format: 16 hex characters (MD5-derived from path+size in scanner.js)
 const VALID_VIDEO_ID = /^[0-9a-f]{16}$/;
 
@@ -181,7 +170,7 @@ class ScanSupersededError extends Error {
 
 // Links the scans followed are trusted unless a caller (empty-folder cleanup) must stay inside the loaded folders.
 function isPathWithinDir(candidate, baseDir, trustFollowedLinks = true) {
-  return isPathWithinDirHelper(candidate, baseDir, trustFollowedLinks ? followedLinks : null);
+  return isPathWithinDirHelper(candidate, baseDir, trustFollowedLinks ? libraryRegistry.followedLinks() : null);
 }
 
 function canSendToRenderer() {
@@ -269,11 +258,11 @@ async function collectIdleDiagnostics() {
       arrayBuffers: memory.arrayBuffers,
     },
     eventLoopUtilization,
-    loadedRootCount: currentScanDirs.size,
-    knownVideoCount: knownVideoPaths.size,
+    loadedRootCount: libraryRegistry.rootCount(),
+    knownVideoCount: libraryRegistry.knownPathCount(),
     activeCacheRootCount: activeCacheRoots.size,
     activeBatchIntervalCount: activeBatchIntervals.size,
-    activeDuplicateRun: Boolean(activeDuplicateRun),
+    activeDuplicateRun: processingRuns.isRunning('duplicate'),
     windowVisible: Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()),
     windowMinimized: Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isMinimized()),
     rendererProcessId,
@@ -660,7 +649,7 @@ app.whenReady().then(async () => {
 
     if (!canServeVideoPath({
       filePath,
-      knownVideoPaths,
+      knownVideoPaths: { has: libraryRegistry.isKnownPath },
       isServableVideoPath,
     }) || !await stillLeadsToScannedFile(filePath)) {
       return new Response('Access Denied', { status: 403 });
@@ -830,17 +819,11 @@ app.on('window-all-closed', () => app.quit());
 
 const gracefulShutdown = createGracefulShutdown({
   prepare: () => {
-    isQuitting = true;
-    scanGeneration += 1;
-    cancelProcessing();
-    if (activeDuplicateRun) {
-      activeDuplicateRun.cancel();
-      activeDuplicateRun = null;
-    }
+    processingRuns.beginShutdown();
     for (const interval of activeBatchIntervals) clearInterval(interval);
     activeBatchIntervals.clear();
   },
-  drain: drainCacheProducers,
+  drain: processingRuns.drain,
   closeCache: () => cacheService.shutdown(),
   quit: () => app.quit(),
   installUpdate: ({ isSilent, isForceRunAfter }) => {
@@ -1199,7 +1182,7 @@ async function getCurrentCacheLocationInfo() {
     defaultCentralRoot: defaultCentralCacheRoot,
     profileRoot: app.getPath('userData'),
     packageRoot: profileBootstrap?.storage?.packageRoot ?? null,
-    knownFolders: await getKnownCacheFolders(Array.from(currentScanDirs)),
+    knownFolders: await getKnownCacheFolders(Array.from(libraryRegistry.loadedRoots())),
     username: os.userInfo().username,
   });
 }
@@ -1407,9 +1390,7 @@ async function saveVideosByParentFolder(videos, cacheOptions, {
         videos: result.staleVideos.slice(0, 25),
         truncated: result.staleVideos.length > 25,
       });
-      await mapWithConcurrency(staleIds, CACHE_IO_CONCURRENCY, (videoId) => (
-        fs.rm(path.join(cachePaths.thumbRootDir, videoId), { recursive: true, force: true }).catch(() => {})
-      ));
+      await removeVideoThumbDirs(cachePaths.thumbRootDir, staleIds);
     }
     if (diagnostics) {
       recordFolderDiagnostic(diagnostics.saveFolders, {
@@ -1443,9 +1424,7 @@ async function saveVideosByParentFolder(videos, cacheOptions, {
           videos: staleVideos.slice(0, 25),
           truncated: staleVideos.length > 25,
         });
-        await mapWithConcurrency(staleIds, CACHE_IO_CONCURRENCY, (videoId) => (
-          fs.rm(path.join(cachePaths.thumbRootDir, videoId), { recursive: true, force: true }).catch(() => {})
-        ));
+        await removeVideoThumbDirs(cachePaths.thumbRootDir, staleIds);
       }
     }
   }
@@ -1468,9 +1447,7 @@ async function saveReviewStateByParentFolder(updates, cacheOptions) {
 }
 
 async function removeStaleThumbnailDirectories(cachePaths, staleVideos) {
-  await mapWithConcurrency(staleVideos, CACHE_IO_CONCURRENCY, (video) => (
-    fs.rm(path.join(cachePaths.thumbRootDir, video.id), { recursive: true, force: true }).catch(() => {})
-  ));
+  await removeVideoThumbDirs(cachePaths.thumbRootDir, staleVideos.map((video) => video.id));
 }
 
 async function reconcileScannedVideosByFolder(videos, cacheOptions, {
@@ -1688,7 +1665,7 @@ async function isPathWithinAnyDir(filePath, dirs, trustFollowedLinks = true) {
  * since then would otherwise play or open a file nobody reviewed. Other videos pass unchanged.
  */
 async function stillLeadsToScannedFile(filePath) {
-  const scannedRealPath = knownRealPathsByPath.get(filePath);
+  const scannedRealPath = libraryRegistry.scannedRealPathFor(filePath);
   if (!scannedRealPath) return true;
   const realPath = await fs.realpath(filePath).catch(() => null);
   return realPath !== null && pathKey(realPath) === pathKey(scannedRealPath);
@@ -1697,26 +1674,26 @@ async function stillLeadsToScannedFile(filePath) {
 async function isValidLoadedPath(filePath) {
   return await isKnownLoadedFilePath({
     filePath,
-    knownVideoPaths,
-    loadedDirectories: currentScanDirs,
+    knownVideoPaths: { has: libraryRegistry.isKnownPath },
+    loadedDirectories: libraryRegistry.loadedRoots(),
     isPathWithinAnyDir,
   }) && stillLeadsToScannedFile(filePath);
 }
 
 function assertScanCurrent(token) {
-  if (token !== scanGeneration) {
+  if (!processingRuns.isScanCurrent(token)) {
     throw new ScanSupersededError();
   }
 }
 
 function isKnownVideoRecord(video) {
-  return Boolean(video?.path && knownVideoIdsByPath.get(video.path) === video.id);
+  return Boolean(video?.path && libraryRegistry.idFor(video.path) === video.id);
 }
 
 async function validateCacheSavePayload(dirPath, videos) {
   return filterValidCacheSaveVideos({
     dirPath,
-    loadedDirectories: currentScanDirs,
+    loadedDirectories: libraryRegistry.loadedRoots(),
     videos,
     isKnownVideoRecord,
     isPathWithinDir,
@@ -1749,65 +1726,6 @@ async function mapWithConcurrency(items, limit, worker) {
   const workerCount = Math.min(limit, items.length);
   await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
   return results;
-}
-
-async function collectDeletionCacheTargets(filePaths) {
-  const targets = [];
-  for (const filePath of filePaths) {
-    const knownId = knownVideoIdsByPath.get(filePath);
-    if (!knownId) continue;
-    targets.push({
-      id: knownId,
-      filePath,
-      folderPath: path.dirname(filePath),
-    });
-  }
-  return targets;
-}
-
-async function removeDeletedVideoCacheArtifacts(targets) {
-  if (targets.length === 0) return;
-  const cacheOptions = await getCacheOptions();
-  const byFolder = new Map();
-  for (const target of targets) {
-    const group = byFolder.get(target.folderPath) ?? [];
-    group.push(target.id);
-    byFolder.set(target.folderPath, group);
-  }
-
-  const thumbnailDirs = [];
-  for (const [folderPath, ids] of byFolder) {
-    const uniqueIds = Array.from(new Set(ids));
-    const cachePaths = getCachePaths(folderPath, cacheOptions);
-    thumbnailDirs.push(...uniqueIds.map((id) => path.join(cachePaths.thumbRootDir, id)));
-    try {
-      const dbExists = await fs.access(cachePaths.dbPath).then(() => true).catch(() => false);
-      if (dbExists) await cacheService.deleteVideos(folderPath, cacheOptions, uniqueIds);
-    } catch (err) {
-      log.warn(`[batch-delete] Failed to remove deleted-video cache for ${folderPath}:`, err);
-    }
-  }
-
-  await mapWithConcurrency(thumbnailDirs, CACHE_IO_CONCURRENCY, async (thumbDir) => {
-    try {
-      await fs.rm(thumbDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
-    } catch (err) {
-      log.warn(`[batch-delete] Failed to remove generated thumbnail cache: ${thumbDir}`, err);
-    }
-  });
-}
-
-async function maybeRemoveEmptyDeletedVideoFolders(deletedFilePaths) {
-  if (!await shouldRemoveEmptyFoldersAfterDelete()) return new Set();
-  return removeEmptyDeletedVideoFolders({
-    deletedFilePaths,
-    loadedDirectories: currentScanDirs,
-    // Never a folder outside the loaded folders, even inside a followed link target.
-    isPathWithinAnyDir: (folderPath, dirs) => isPathWithinAnyDir(folderPath, dirs, false),
-    isLink: (folderPath) => fs.lstat(folderPath).then((stats) => stats.isSymbolicLink(), () => false),
-    removeDir: (folderPath) => fs.rmdir(folderPath),
-    onWarn: (message) => log.warn(message),
-  });
 }
 
 function buildReportHtml(videos, dirPaths) {
@@ -1999,23 +1917,15 @@ ipcMain.handle('validate-dropped-path', async (_event, droppedPath) => {
 });
 
 ipcMain.handle('reset-loaded-directories', async () => {
-  scanGeneration += 1;
-  cancelProcessing();
-  cancelActiveDuplicateRun();
+  processingRuns.invalidateSession();
   const cacheOptions = await getCacheOptions();
-  const cacheFolders = await getKnownCacheFolders(Array.from(currentScanDirs));
+  const cacheFolders = await getKnownCacheFolders(Array.from(libraryRegistry.loadedRoots()));
   for (const folderPath of cacheFolders) cacheService.blockFolder(folderPath, cacheOptions);
   await cacheService.beginTransition();
   try {
     currentScanDir = null;
-    currentScanDirs = new Set();
     activeCacheRoots = new Set();
-    knownVideoPaths.clear();
-    knownVideoIdsByPath.clear();
-    knownVideoIdentitiesByPath.clear();
-    knownRealPathsByPath.clear();
-    sessionRealPathOwners.clear();
-    followedLinks.clear();
+    libraryRegistry.reset();
     clearDuplicateSessionCache();
     return true;
   } finally {
@@ -2026,34 +1936,23 @@ ipcMain.handle('reset-loaded-directories', async () => {
 // Unloads one of several loaded folders and keeps the others, without a rescan. The renderer calls it
 // only while nothing is scanning or processing, after its pending review saves are written.
 ipcMain.handle('unload-directory', async (_event, dirPath) => {
-  if (typeof dirPath !== 'string' || !currentScanDirs.has(dirPath) || currentScanDirs.size < 2) return false;
+  if (typeof dirPath !== 'string' || !libraryRegistry.isLoadedRoot(dirPath) || libraryRegistry.rootCount() < 2) return false;
   // Through links, another loaded folder can reach a video this folder listed first; only a rescan of
   // the remaining folders lists it again, so the renderer falls back to that.
-  if (followedLinks.size > 0) return false;
-  cancelThumbnails();
-  cancelMetadata();
-  cancelActiveDuplicateRun();
+  if (libraryRegistry.hasFollowedLinks()) return false;
+  processingRuns.cancelKinds('thumbnails', 'metadata', 'duplicate');
   const cacheOptions = await getCacheOptions();
   // Late writes for the removed folder are refused; scanning it again allows its cache once more.
   for (const folderPath of await getKnownCacheFolders([dirPath])) cacheService.blockFolder(folderPath, cacheOptions);
-  currentScanDirs.delete(dirPath);
-  if (currentScanDir === dirPath) currentScanDir = currentScanDirs.values().next().value;
+  libraryRegistry.removeRoot(dirPath);
+  if (currentScanDir === dirPath) currentScanDir = libraryRegistry.loadedRoots().values().next().value;
   activeCacheRoots = new Set([...activeCacheRoots].filter((cacheRoot) => !isFolderInsideSync(cacheRoot, dirPath)));
-  for (const videoPath of [...knownVideoPaths]) {
-    const folder = path.dirname(videoPath);
-    if (!isSameFolderSync(folder, dirPath) && !isFolderInsideSync(folder, dirPath)) continue;
-    knownVideoPaths.delete(videoPath);
-    knownVideoIdsByPath.delete(videoPath);
-    knownVideoIdentitiesByPath.delete(videoPath);
-    sessionRealPathOwners.delete(pathKey(knownRealPathsByPath.get(videoPath) ?? videoPath));
-    knownRealPathsByPath.delete(videoPath);
-  }
   return true;
 });
 
 // 2. Scan directory for video files
 ipcMain.handle('scan-directory', (_event, dirPath, includeSubfolders, scanOptions = {}) => powerManager.trackWork(async () => {
-  const scanToken = ++scanGeneration;
+  const scanToken = processingRuns.beginScan();
   const scanCacheRoots = new Set();
   const mediaMode = scanOptions?.mediaMode === 'videos' || scanOptions?.mediaMode === 'photos'
     ? scanOptions.mediaMode
@@ -2165,7 +2064,7 @@ ipcMain.handle('scan-directory', (_event, dirPath, includeSubfolders, scanOption
 
   stageStartedAt = performance.now();
   const scanResult = await scanDirectory(dirPath, includeSubfolders, (progress) => {
-    if (scanToken !== scanGeneration) return;
+    if (!processingRuns.isScanCurrent(scanToken)) return;
     perfMetrics.recordRunCounter(perfRun, 'scanProgressEventCount');
     perfMetrics.recordRunCounter(perfRun, 'scanProgressPayloadBytes', measurePayloadBytes(progress));
     sendToRenderer('scan-progress', progress);
@@ -2206,29 +2105,14 @@ ipcMain.handle('scan-directory', (_event, dirPath, includeSubfolders, scanOption
 
   // Commit loaded-directory globals only after the scan is still current.
   currentScanDir = currentScanDir || dirPath;
-  currentScanDirs.add(dirPath);
+  libraryRegistry.addRoot(dirPath);
   publishScanCacheRoots(scanCacheRoots);
-  for (const { link, target } of scanResult?.followedLinks ?? []) followedLinks.set(link, target);
+  libraryRegistry.recordFollowedLinks(scanResult?.followedLinks);
 
   // A file another loaded folder already reaches (through a link) is listed once; a second
   // entry would be paired with itself as a duplicate, and deleting "the copy" deletes the only one.
   const realPathsByPath = new Map(videos.map((video) => [video.path, video.realPath ?? video.path]));
-  const sessionVideos = merged.filter((video) => {
-    const key = pathKey(realPathsByPath.get(video.path) ?? video.path);
-    const owner = sessionRealPathOwners.get(key);
-    if (owner && owner !== video.path) return false;
-    sessionRealPathOwners.set(key, video.path);
-    return true;
-  });
-
-  // Populate the known-paths whitelist for this loaded session.
-  sessionVideos.forEach((v) => {
-    knownVideoPaths.add(v.path);
-    knownVideoIdsByPath.set(v.path, v.id);
-    knownVideoIdentitiesByPath.set(v.path, v.fileIdentity);
-    const realPath = realPathsByPath.get(v.path);
-    if (realPath && realPath !== v.path) knownRealPathsByPath.set(v.path, realPath);
-  });
+  const sessionVideos = libraryRegistry.recordScanned(merged, realPathsByPath);
 
   const scanSnapshot = perfMetrics.finishRun(perfRun, {
     status: 'ok',
@@ -2274,15 +2158,15 @@ ipcMain.handle('scan-directory', (_event, dirPath, includeSubfolders, scanOption
 }));
 
 // 3. Probe metadata for videos that are missing or stale.
-ipcMain.handle('process-metadata', (_event, videos, dirPath, options = {}) => trackCacheProducer(() => powerManager.trackWork(async () => {
-  if (isQuitting) return false;
+ipcMain.handle('process-metadata', (_event, videos, dirPath, options = {}) => processingRuns.trackWork(() => powerManager.trackWork(async () => {
+  if (processingRuns.isShuttingDown()) return false;
   if (!Array.isArray(videos)) {
     log.warn('[process-metadata] videos must be an array, rejecting');
     return false;
   }
-  cancelMetadata();
+  processingRuns.cancelKinds('metadata');
 
-  if (!currentScanDirs.has(dirPath)) {
+  if (!libraryRegistry.isLoadedRoot(dirPath)) {
     log.warn('[process-metadata] dirPath is not loaded, rejecting');
     return false;
   }
@@ -2434,6 +2318,12 @@ ipcMain.handle('process-metadata', (_event, videos, dirPath, options = {}) => tr
   let failed = 0;
   const failureExamples = [];
 
+  const pipelineRun = processingRuns.register({
+    kind: 'metadata',
+    cancel: cancelMetadata,
+    skipFiles: skipMetadataFiles,
+    isFileActive: isMetadataFileActive,
+  });
   try {
     await processMetadata(videosToProcess, config, (progress) => {
       lastProgress = progress;
@@ -2492,8 +2382,9 @@ ipcMain.handle('process-metadata', (_event, videos, dirPath, options = {}) => tr
   } finally {
     clearInterval(batchInterval);
     activeBatchIntervals.delete(batchInterval);
+    pipelineRun.finish();
     await flushAllMetadataWrites();
-    if (!isQuitting) flushBatch();
+    if (!processingRuns.isShuttingDown()) flushBatch();
   }
   log.info('[process-metadata] complete', {
     queued: videosToProcess.length,
@@ -2506,17 +2397,26 @@ ipcMain.handle('process-metadata', (_event, videos, dirPath, options = {}) => tr
 })));
 
 // 4. Generate thumbnails for videos that don't have them
-ipcMain.handle('generate-thumbnails', (_event, videos, dirPath, options = {}) => trackCacheProducer(() => powerManager.trackWork(async () => {
-  if (isQuitting) return false;
+// One generation at a time. A new request cancels the running one but starts only after it has saved what it
+// finished: its cleanup of unfinished rebuild folders would otherwise delete frames still being committed.
+const thumbnailRuns = createKeyedOperationQueue();
+
+ipcMain.handle('generate-thumbnails', (_event, videos, dirPath, options = {}) => processingRuns.trackWork(() => powerManager.trackWork(() => {
+  processingRuns.cancelKinds('thumbnails');
+  return thumbnailRuns.run('thumbnails', () => generateThumbnailsRun(videos, dirPath, options));
+})));
+
+async function generateThumbnailsRun(videos, dirPath, options) {
+  if (processingRuns.isShuttingDown()) return false;
   if (!Array.isArray(videos)) {
     log.warn('[generate-thumbnails] videos must be an array, rejecting');
     return false;
   }
   // Cancel any in-progress generation before starting a new one
-  cancelThumbnails();
+  processingRuns.cancelKinds('thumbnails');
 
   // Security: validate that dirPath is one of the loaded scan directories
-  if (!currentScanDirs.has(dirPath)) {
+  if (!libraryRegistry.isLoadedRoot(dirPath)) {
     log.warn('[generate-thumbnails] dirPath is not loaded, rejecting');
     return false;
   }
@@ -2549,6 +2449,19 @@ ipcMain.handle('generate-thumbnails', (_event, videos, dirPath, options = {}) =>
     thumbRootByFolder.set(videoFolder, videoCachePaths.thumbRootDir);
     cacheRootByFolder.set(videoFolder, videoCachePaths.cacheRootDir);
   }
+  // A crash between generating and committing leaves rebuild folders no row points at. A cache that does
+  // not load is skipped, as every folder would look unreferenced.
+  for (const [folderPath, thumbRoot] of thumbRootByFolder) {
+    try {
+      const names = await fs.readdir(thumbRoot).catch(() => []);
+      if (!names.some((name) => name.includes('.gen-'))) continue;
+      const rows = await cacheService.loadVideos(folderPath, cacheOptions);
+      const live = new Set(rows.flatMap((row) => row.thumbnails.map((thumb) => path.basename(path.dirname(thumb)))));
+      await removeUnreferencedGenDirs(thumbRoot, live);
+    } catch (err) {
+      log.warn(`[generate-thumbnails] Skipped cleanup of unfinished thumbnail rebuilds in ${folderPath}:`, err);
+    }
+  }
 
   let config = {};
   try {
@@ -2558,26 +2471,16 @@ ipcMain.handle('generate-thumbnails', (_event, videos, dirPath, options = {}) =>
     // Defaults are fine
   }
   const targetThumbCount = Math.max(1, Number(config.thumbsPerVideo) || 6);
-  const skipIntroDelaySecs = config.skipIntroDelaySecs !== undefined ? Number(config.skipIntroDelaySecs) : 3;
-  const expectedThumbCount = (video) => {
-    if (isPhotoFile(video.path) || video.durationSecs === 0) return 1;
-    if (video.durationSecs != null && video.durationSecs > 0) {
-      const end = video.durationSecs * 0.97;
-      if (
-        video.durationSecs < SINGLE_THUMBNAIL_VIDEO_DURATION_SECS ||
-        video.durationSecs < skipIntroDelaySecs ||
-        end <= skipIntroDelaySecs
-      ) return 1;
-    }
-    return targetThumbCount;
-  };
+  const skipIntroSecs = config.skipIntroDelaySecs !== undefined ? Number(config.skipIntroDelaySecs) : 3;
+  const singleThumbnailBelowSecs = resolveSingleThumbnailCutoff(config.singleThumbnailBelowSecs);
+  const expectedThumbCount = (video) => expectedThumbnailCount(video.durationSecs, targetThumbCount, skipIntroSecs, singleThumbnailBelowSecs, video.path);
 
   const forceRegenerate = Boolean(options?.force);
   const needThumbs = forceRegenerate
     ? safeVideos
     : safeVideos.filter((v) => (
       !v.thumbnails ||
-      v.thumbnails.length < expectedThumbCount(v)
+      thumbnailSetIncomplete(v.thumbnails.length, expectedThumbCount(v))
     ));
 
   let readyBatch = [];
@@ -2605,6 +2508,10 @@ ipcMain.handle('generate-thumbnails', (_event, videos, dirPath, options = {}) =>
       await quarantineCorruptCacheDb(folderPath, cacheOptions, err.code || err.message);
       await cacheService.saveThumbnails(folderPath, cacheOptions, updates);
     }
+    // Only after the commit is awaited: the rows now point at the rebuilt folder, so the old one can go.
+    await Promise.all(updates.filter((update) => update.replacedDir).map((update) => (
+      fs.rm(update.replacedDir, { recursive: true, force: true }).catch(() => {})
+    )));
   };
 
   const flushThumbnailFolderWrites = (folderPath) => {
@@ -2665,10 +2572,16 @@ ipcMain.handle('generate-thumbnails', (_event, videos, dirPath, options = {}) =>
   const batchInterval = setInterval(flushBatch, 250);
   activeBatchIntervals.add(batchInterval);
 
+  const pipelineRun = processingRuns.register({
+    kind: 'thumbnails',
+    cancel: cancelThumbnails,
+    skipFiles: skipThumbnailFiles,
+    isFileActive: isThumbnailFileActive,
+  });
   try {
     await processVideos(needThumbs, (video) => thumbRootByFolder.get(getVideoFolderPath(video)), config, (progress) => {
       lastProgress = progress;
-    }, (videoId, thumbnails, durationSecs, creationTime, videoCodec, audioCodec, videoBitrate, audioBitrate, totalBitrate, containerFormat, width, height, fps, metadataProbeSucceeded) => {
+    }, (videoId, thumbnails, durationSecs, creationTime, videoCodec, audioCodec, videoBitrate, audioBitrate, totalBitrate, containerFormat, width, height, fps, metadataProbeSucceeded, frameInfo) => {
       const video = videoById.get(videoId);
       if (video) {
         const folderPath = getVideoFolderPath(video);
@@ -2677,6 +2590,9 @@ ipcMain.handle('generate-thumbnails', (_event, videos, dirPath, options = {}) =>
         folderUpdates.set(videoId, {
           videoId,
           thumbnails: thumbnails.map((thumb) => thumbRelative(thumb, cacheRoot)),
+          thumbSeekSecs: frameInfo?.thumbSeekSecs,
+          thumbGeneration: frameInfo?.thumbGeneration,
+          replacedDir: frameInfo?.replacedDir,
           durationSecs,
           metadataDate: creationTime,
           videoCodec,
@@ -2697,6 +2613,8 @@ ipcMain.handle('generate-thumbnails', (_event, videos, dirPath, options = {}) =>
       readyBatch.push({
         videoId,
         thumbnails,
+        thumbSeekSecs: frameInfo?.thumbSeekSecs,
+        thumbGeneration: frameInfo?.thumbGeneration,
         durationSecs,
         metadataDate: creationTime,
         videoCodec,
@@ -2714,8 +2632,9 @@ ipcMain.handle('generate-thumbnails', (_event, videos, dirPath, options = {}) =>
   } finally {
     clearInterval(batchInterval);
     activeBatchIntervals.delete(batchInterval);
+    pipelineRun.finish();
     await flushAllThumbnailWrites();
-    if (!isQuitting) flushBatch();
+    if (!processingRuns.isShuttingDown()) flushBatch();
   }
 
   if (thumbnailPersistenceFailed) {
@@ -2727,7 +2646,7 @@ ipcMain.handle('generate-thumbnails', (_event, videos, dirPath, options = {}) =>
     });
   }
   return !thumbnailPersistenceFailed;
-})));
+}
 
 /** The renderer's videos that may be compared: scanned, inside the session, each file once. */
 async function comparableVideos(videos) {
@@ -2737,10 +2656,10 @@ async function comparableVideos(videos) {
   for (const video of videos) {
     if (!video || !VALID_VIDEO_ID.test(String(video.id || ''))) continue;
     if (!isKnownVideoRecord(video)) continue;
-    if (!await isPathWithinAnyDir(video.path, currentScanDirs)) continue;
+    if (!await isPathWithinAnyDir(video.path, libraryRegistry.loadedRoots())) continue;
     // A link pointed elsewhere since the scan would fingerprint a file nobody reviewed.
     if (!await stillLeadsToScannedFile(video.path)) continue;
-    const realKey = pathKey(knownRealPathsByPath.get(video.path) ?? video.path);
+    const realKey = pathKey(libraryRegistry.scannedRealPathFor(video.path) ?? video.path);
     if (seenRealPaths.has(realKey)) continue;
     seenRealPaths.add(realKey);
     safeVideos.push(video);
@@ -2749,11 +2668,8 @@ async function comparableVideos(videos) {
 }
 
 ipcMain.handle('find-duplicates', (_event, videos, options = {}) => powerManager.trackWork(async () => {
-  if (activeDuplicateRun) {
-    activeDuplicateRun.cancel();
-    activeDuplicateRun = null;
-  }
-  if (!Array.isArray(videos) || currentScanDirs.size === 0) {
+  processingRuns.cancelKinds('duplicate');
+  if (!Array.isArray(videos) || libraryRegistry.rootCount() === 0) {
     return { status: 'error', error: 'No loaded videos to compare.' };
   }
 
@@ -2779,7 +2695,7 @@ ipcMain.handle('find-duplicates', (_event, videos, options = {}) => powerManager
     maxConcurrency: duplicateConcurrency,
   });
   const run = createDuplicateRun();
-  activeDuplicateRun = run;
+  const runHandle = processingRuns.register({ kind: 'duplicate', cancel: () => run.cancel() });
   try {
     const result = await findDuplicates({
       videos: safeVideos,
@@ -2793,7 +2709,7 @@ ipcMain.handle('find-duplicates', (_event, videos, options = {}) => powerManager
       // "Check remaining near misses": no limit on how many videos get a burst this run.
       checkAllNearMisses: options?.checkAllNearMisses === true,
     });
-    if (activeDuplicateRun === run) activeDuplicateRun = null;
+    runHandle.finish();
     sendToRenderer('duplicate-progress', { stage: 'Done', current: result.stats.duplicateVideoCount, total: result.stats.duplicateVideoCount });
     perfMetrics.finishRun(perfRun, {
       status: 'ok',
@@ -2802,7 +2718,7 @@ ipcMain.handle('find-duplicates', (_event, videos, options = {}) => powerManager
     });
     return { status: 'ok', ...result };
   } catch (err) {
-    if (activeDuplicateRun === run) activeDuplicateRun = null;
+    runHandle.finish();
     if (err instanceof DuplicateCancelledError || run.cancelled) {
       sendToRenderer('duplicate-progress', { stage: 'Cancelled', current: 0, total: 0 });
       perfMetrics.finishRun(perfRun, { status: 'cancelled' });
@@ -2823,11 +2739,8 @@ const MAX_SKIPPED_PAIRS = 1_000_000;
 
 // Shares the duplicate run's slot, progress channel and cancel action: starting one stops the other.
 ipcMain.handle('find-partial-clips', (_event, videos, options = {}) => powerManager.trackWork(async () => {
-  if (activeDuplicateRun) {
-    activeDuplicateRun.cancel();
-    activeDuplicateRun = null;
-  }
-  if (!Array.isArray(videos) || currentScanDirs.size === 0) {
+  processingRuns.cancelKinds('duplicate');
+  if (!Array.isArray(videos) || libraryRegistry.rootCount() === 0) {
     return { status: 'error', error: 'No loaded videos to compare.' };
   }
   const safeVideos = await comparableVideos(videos);
@@ -2844,7 +2757,7 @@ ipcMain.handle('find-partial-clips', (_event, videos, options = {}) => powerMana
   for (const key of requestedSkips) if (typeof key === 'string' && PAIR_KEY_PATTERN.test(key)) skipPairKeys.add(key);
 
   const run = createDuplicateRun();
-  activeDuplicateRun = run;
+  const runHandle = processingRuns.register({ kind: 'duplicate', cancel: () => run.cancel() });
   try {
     const result = await findPartialClips({
       videos: safeVideos,
@@ -2858,12 +2771,12 @@ ipcMain.handle('find-partial-clips', (_event, videos, options = {}) => powerMana
       run,
       sendProgress: (payload) => sendToRenderer('duplicate-progress', payload),
     });
-    if (activeDuplicateRun === run) activeDuplicateRun = null;
+    runHandle.finish();
     sendToRenderer('duplicate-progress', { stage: 'Done', current: result.clips.length, total: result.clips.length });
     log.info('[find-partial-clips] Done', result.stats);
     return { status: 'ok', settingsKey: getDuplicateResultsSettingsKey(settings), ...result };
   } catch (err) {
-    if (activeDuplicateRun === run) activeDuplicateRun = null;
+    runHandle.finish();
     if (err instanceof DuplicateCancelledError || run.cancelled) {
       sendToRenderer('duplicate-progress', { stage: 'Cancelled', current: 0, total: 0 });
       return { status: 'cancelled' };
@@ -2875,9 +2788,7 @@ ipcMain.handle('find-partial-clips', (_event, videos, options = {}) => powerMana
 }));
 
 ipcMain.handle('cancel-duplicate-detection', async () => {
-  if (!activeDuplicateRun) return false;
-  activeDuplicateRun.cancel();
-  activeDuplicateRun = null;
+  if (!processingRuns.cancelKinds('duplicate')) return false;
   sendToRenderer('duplicate-progress', { stage: 'Cancelled', current: 0, total: 0 });
   return true;
 });
@@ -3080,8 +2991,7 @@ ipcMain.handle('save-cache', async (event, dirPath, videos) => {
 });
 
 ipcMain.handle('save-review-state', (_event, dirPath, updates) => {
-  if (isQuitting) return false;
-  return trackCacheProducer(async () => {
+  return processingRuns.trackProducer(async () => {
     if (!dirPath || typeof dirPath !== 'string') return false;
     try {
       const safeUpdates = await validateCacheSavePayload(dirPath, updates);
@@ -3107,8 +3017,7 @@ ipcMain.handle('save-review-state', (_event, dirPath, updates) => {
 // Part of the scan pipeline (between scanning and metadata), so it counts as processing: a chosen
 // sleep or shutdown must wait for it, and quitting drains it before the cache closes.
 ipcMain.handle('save-cache-atomic', (_event, dirPath, videos) => {
-  if (isQuitting) return false;
-  return trackCacheProducer(() => powerManager.trackWork(async () => {
+  return processingRuns.trackProducer(() => powerManager.trackWork(async () => {
     if (!dirPath || typeof dirPath !== 'string') return false;
     try {
       const safeVideos = await validateCacheSavePayload(dirPath, videos);
@@ -3149,7 +3058,7 @@ function validDuplicateResultsSession(session) {
   if (!session || typeof session !== 'object') return null;
   const { folders, includeSubfolders, scope } = session;
   if (!Array.isArray(folders) || folders.length === 0) return null;
-  if (!folders.every((folder) => typeof folder === 'string' && currentScanDirs.has(folder))) return null;
+  if (!folders.every((folder) => typeof folder === 'string' && libraryRegistry.isLoadedRoot(folder))) return null;
   if (typeof includeSubfolders !== 'boolean' || (scope !== 'all' && scope !== 'filtered')) return null;
   return { folders: [...folders], includeSubfolders, scope };
 }
@@ -3197,16 +3106,14 @@ ipcMain.handle('clear-cache', async (event, dirPath) => {
   if (!dirPath || typeof dirPath !== 'string') return false;
 
   // Security: only allow clearing the cache of the currently scanned directory
-  if (!currentScanDirs.has(dirPath)) {
+  if (!libraryRegistry.isLoadedRoot(dirPath)) {
     log.warn('[clear-cache] dirPath is not loaded, rejecting');
     return false;
   }
 
-  cancelProcessing();
-  cancelActiveDuplicateRun();
-  scanGeneration += 1;
+  processingRuns.invalidateSession();
   clearDuplicateSessionCache();
-  await getDuplicateResultsStore().removeFolders([...currentScanDirs]).catch((error) => log.warn('[clear-cache] Could not clear duplicate results:', error?.message || error));
+  await getDuplicateResultsStore().removeFolders([...libraryRegistry.loadedRoots()]).catch((error) => log.warn('[clear-cache] Could not clear duplicate results:', error?.message || error));
   await getPictureCheckStore().clear().catch((error) => log.warn('[clear-cache] Could not clear picture checks:', error?.message || error));
   try {
     getShootGroupingController().pruneFolder(dirPath);
@@ -3243,113 +3150,32 @@ ipcMain.handle('clear-cache', async (event, dirPath) => {
 });
 
 // 6. Delete to the OS Trash first; permanent fallback requires renderer review.
-async function finalizeDeletedFiles(results, cacheTargets) {
-  const successfulPaths = new Set(results.filter((result) => result.success).map((result) => result.path));
-  const successfulTargets = cacheTargets.filter((target) => successfulPaths.has(target.filePath));
-  await removeDeletedVideoCacheArtifacts(successfulTargets);
-  forgetDuplicateVideos(successfulTargets.map((target) => target.id));
-  for (const filePath of successfulPaths) {
-    knownVideoPaths.delete(filePath);
-    knownVideoIdsByPath.delete(filePath);
-    knownVideoIdentitiesByPath.delete(filePath);
-    sessionRealPathOwners.delete(pathKey(knownRealPathsByPath.get(filePath) ?? filePath));
-    knownRealPathsByPath.delete(filePath);
-  }
-  const removedFolders = await maybeRemoveEmptyDeletedVideoFolders(Array.from(successfulPaths));
-  if (removedFolders.size === 0) return results;
-  return results.map((result) => {
-    if (!result.success) return result;
-    const folder = path.resolve(path.dirname(result.path));
-    return removedFolders.has(folder) ? { ...result, removedFolder: folder } : result;
-  });
-}
-
-ipcMain.handle('batch-delete', async (_event, filePaths) => {
-  const results = [];
-
-  const validPaths = await filterLoadedDeletionPaths({
-    filePaths,
-    isValidLoadedPath,
-    onReject: (filePath) => {
-      log.warn(`[batch-delete] Rejected path outside loaded directory: ${filePath}`);
-      results.push({ path: filePath, success: false, error: 'Path is outside the loaded directory scope.' });
-    },
-  });
-
-  if (validPaths.length === 0) return results;
-  const cacheTargets = await collectDeletionCacheTargets(validPaths);
-
-  const trashResults = await mapWithConcurrency(validPaths, 5, async (filePath) => {
-    // Trashing a file link only trashes the link; the video itself must go to the Recycle Bin.
-    const realPath = knownRealPathsByPath.get(filePath) ?? filePath;
-    const identityMatches = await matchesFileIdentityAtPath({
-      filePath: realPath,
-      expectedIdentity: knownVideoIdentitiesByPath.get(filePath),
-      statPath: fs.stat,
-    });
-    if (!identityMatches) {
-      return { path: filePath, success: false, error: 'File changed since it was scanned. Scan again before deleting.', method: 'trash' };
-    }
-    try {
-      await shell.trashItem(realPath);
-      return { path: filePath, success: true, method: 'trash' };
-    } catch (err) {
-      return { path: filePath, success: false, error: err.message, method: 'trash' };
-    }
-  });
-  results.push(...trashResults);
-
-  const deletedPaths = trashResults.filter((r) => r.success).map((r) => r.path);
-  if (deletedPaths.length > 0) {
+const fileOpsDelete = createFileOpsDelete({
+  libraryRegistry,
+  fs,
+  shell,
+  cacheService,
+  getCacheOptions,
+  getCachePaths,
+  mapWithConcurrency,
+  cacheIoConcurrency: CACHE_IO_CONCURRENCY,
+  shouldRemoveEmptyFoldersAfterDelete,
+  removeEmptyDeletedVideoFolders,
+  isPathWithinAnyDir,
+  filterLoadedDeletionPaths,
+  checkFileIdentityAtPath,
+  isValidLoadedPath,
+  forgetDuplicateVideos,
+  processingRuns,
+  log,
+  onDeletedPaths: (deletedPaths) => {
     try { getShootGroupingController().pruneFilePaths(deletedPaths); } catch { /* ignore */ }
-  }
-
-  return finalizeDeletedFiles(results, cacheTargets);
+  },
 });
 
-ipcMain.handle('permanently-delete', async (_event, filePaths) => {
-  const results = [];
-  const validPaths = await filterLoadedDeletionPaths({
-    filePaths,
-    isValidLoadedPath,
-    onReject: (filePath) => {
-      log.warn(`[permanently-delete] Rejected path outside loaded directory: ${filePath}`);
-      results.push({
-        path: filePath,
-        success: false,
-        error: 'Path is outside the loaded directory scope.',
-        method: 'permanent',
-      });
-    },
-  });
-  if (validPaths.length === 0) return results;
-  const cacheTargets = await collectDeletionCacheTargets(validPaths);
-  const permanentResults = await mapWithConcurrency(validPaths, 5, async (filePath) => {
-    // Unlinking a file link only removes the link; the video itself is what was reviewed.
-    const realPath = knownRealPathsByPath.get(filePath) ?? filePath;
-    const identityMatches = await matchesFileIdentityAtPath({
-      filePath: realPath,
-      expectedIdentity: knownVideoIdentitiesByPath.get(filePath),
-      statPath: fs.stat,
-    });
-    if (!identityMatches) {
-      return { path: filePath, success: false, error: 'File changed since it was scanned. Scan again before deleting.', method: 'permanent' };
-    }
-    try {
-      await fs.unlink(realPath);
-      return { path: filePath, success: true, method: 'permanent' };
-    } catch (err) {
-      return { path: filePath, success: false, error: err.message, method: 'permanent' };
-    }
-  });
+ipcMain.handle('batch-delete', (_event, filePaths) => fileOpsDelete.batchDelete(filePaths));
 
-  results.push(...permanentResults);
-  const deletedPaths = permanentResults.filter((r) => r.success).map((r) => r.path);
-  if (deletedPaths.length > 0) {
-    try { getShootGroupingController().pruneFilePaths(deletedPaths); } catch { /* ignore */ }
-  }
-  return finalizeDeletedFiles(results, cacheTargets);
-});
+ipcMain.handle('permanently-delete', (_event, filePaths) => fileOpsDelete.permanentlyDelete(filePaths));
 
 const movedVideoRecordsByDestPath = new Map();
 
@@ -3393,8 +3219,8 @@ ipcMain.handle('move-videos-to-folder', async (_event, filePaths, targetFolder) 
   });
 
   for (const filePath of validPaths) {
-    const realPath = knownRealPathsByPath.get(filePath) ?? filePath;
-    const expectedIdentity = knownVideoIdentitiesByPath.get(filePath);
+    const realPath = libraryRegistry.scannedRealPathFor(filePath) ?? filePath;
+    const expectedIdentity = libraryRegistry.identityFor(filePath);
     const identityMatches = await matchesFileIdentityAtPath({
       filePath: realPath,
       expectedIdentity,
@@ -3414,7 +3240,7 @@ ipcMain.handle('move-videos-to-folder', async (_event, filePaths, targetFolder) 
       results.push({
         path: filePath,
         newPath: destPath,
-        newId: knownVideoIdsByPath.get(filePath) ?? null,
+        newId: libraryRegistry.idFor(filePath) ?? null,
         success: true,
       });
       continue;
@@ -3433,7 +3259,7 @@ ipcMain.handle('move-videos-to-folder', async (_event, filePaths, targetFolder) 
       await moveFileAcrossDevices(realPath, destPath);
       const destStat = await fs.stat(destPath);
       const destIdentity = createFileIdentity(destStat);
-      const oldVideoId = knownVideoIdsByPath.get(filePath) ?? makeVideoId(filePath, destStat.size);
+      const oldVideoId = libraryRegistry.idFor(filePath) ?? makeVideoId(filePath, destStat.size);
       const newVideoId = makeVideoId(destPath, destStat.size);
 
       movedVideoRecordsByDestPath.set(destPath, {
@@ -3445,23 +3271,18 @@ ipcMain.handle('move-videos-to-folder', async (_event, filePaths, targetFolder) 
         identity: destIdentity,
       });
 
-      knownVideoPaths.delete(filePath);
-      knownVideoIdsByPath.delete(filePath);
-      knownVideoIdentitiesByPath.delete(filePath);
-      sessionRealPathOwners.delete(pathKey(realPath));
-      knownRealPathsByPath.delete(filePath);
+      libraryRegistry.forget(filePath);
       try {
         getShootGroupingController().pruneVideoIds([oldVideoId]);
       } catch {
         // ignore embedding prune error
       }
 
-      if (await isPathWithinAnyDir(destPath, currentScanDirs)) {
-        knownVideoPaths.add(destPath);
-        knownVideoIdsByPath.set(destPath, newVideoId);
-        knownVideoIdentitiesByPath.set(destPath, destIdentity);
-        knownRealPathsByPath.set(destPath, destPath);
-        sessionRealPathOwners.set(pathKey(destPath), destPath);
+      if (await isPathWithinAnyDir(destPath, libraryRegistry.loadedRoots())) {
+        libraryRegistry.recordScanned(
+          [{ path: destPath, id: newVideoId, fileIdentity: destIdentity }],
+          new Map([[destPath, destPath]]),
+        );
       }
 
       results.push({
@@ -3512,8 +3333,8 @@ ipcMain.handle('copy-videos-to-folder', async (_event, filePaths, targetFolder) 
   });
 
   for (const filePath of validPaths) {
-    const realPath = knownRealPathsByPath.get(filePath) ?? filePath;
-    const expectedIdentity = knownVideoIdentitiesByPath.get(filePath);
+    const realPath = libraryRegistry.scannedRealPathFor(filePath) ?? filePath;
+    const expectedIdentity = libraryRegistry.identityFor(filePath);
     const identityMatches = await matchesFileIdentityAtPath({
       filePath: realPath,
       expectedIdentity,
@@ -3599,17 +3420,12 @@ ipcMain.handle('restore-moved-videos', async (_event, moves) => {
       const restoredIdentity = createFileIdentity(restoredStat);
 
       movedVideoRecordsByDestPath.delete(toPath);
-      knownVideoPaths.delete(toPath);
-      knownVideoIdsByPath.delete(toPath);
-      knownVideoIdentitiesByPath.delete(toPath);
-      sessionRealPathOwners.delete(pathKey(toPath));
-      knownRealPathsByPath.delete(toPath);
+      libraryRegistry.forget(toPath);
 
-      knownVideoPaths.add(fromPath);
-      knownVideoIdsByPath.set(fromPath, record.oldVideoId);
-      knownVideoIdentitiesByPath.set(fromPath, restoredIdentity);
-      knownRealPathsByPath.set(fromPath, record.fromRealPath);
-      sessionRealPathOwners.set(pathKey(record.fromRealPath), fromPath);
+      libraryRegistry.recordScanned(
+        [{ path: fromPath, id: record.oldVideoId, fileIdentity: restoredIdentity }],
+        new Map([[fromPath, record.fromRealPath]]),
+      );
 
       results.push({ path: toPath, fromPath, success: true });
     } catch (err) {
@@ -3727,7 +3543,7 @@ ipcMain.handle('migrate-cache-settings', async (_event, _oldSettings, newSetting
     return { status: 'unchanged', migrated: 0, errors: [] };
   }
 
-  const knownFolders = await getKnownCacheFolders(Array.from(currentScanDirs));
+  const knownFolders = await getKnownCacheFolders(Array.from(libraryRegistry.loadedRoots()));
   if (knownFolders.length === 0) {
     return { status: 'no-cache', migrated: 0, errors: [] };
   }
@@ -3751,9 +3567,7 @@ ipcMain.handle('migrate-cache-settings', async (_event, _oldSettings, newSetting
     return { status: 'cancelled', migrated: 0, errors: [] };
   }
 
-  scanGeneration += 1;
-  cancelProcessing();
-  cancelActiveDuplicateRun();
+  processingRuns.invalidateSession();
   clearDuplicateSessionCache();
   for (const folderPath of knownFolders) cacheService.blockFolder(folderPath, fromOptions);
   let transitionStarted = false;
@@ -3967,8 +3781,8 @@ ipcMain.handle('save-config', async (_event, config) => {
 ipcMain.handle('open-in-explorer', async (_event, filePath) => {
   const allowed = await canRevealInExplorerPath({
     filePath,
-    knownVideoPaths,
-    loadedDirectories: currentScanDirs,
+    knownVideoPaths: { has: libraryRegistry.isKnownPath },
+    loadedDirectories: libraryRegistry.loadedRoots(),
     isPathWithinAnyDir,
   });
   if (!allowed) return false;

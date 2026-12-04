@@ -67,7 +67,7 @@ Download `VideoCull-<version>-arm64.dmg` (Apple silicon), `VideoCull-<version>-x
 
 - FFmpeg comes with VideoCull, as on Windows. Linux needs glibc 2.31 or newer (Ubuntu 20.04, Debian 11, Fedora and later).
 - The macOS app is not notarized yet. After moving it to Applications, run `xattr -cr /Applications/VideoCull.app` once, or allow it under **System Settings > Privacy & Security**. It does not update itself; download new versions from GitHub Releases.
-- On Debian-based Linux, install the .deb with `sudo apt install ./VideoCull-<version>-amd64.deb`; on Fedora, install the .rpm with `sudo dnf install ./VideoCull-<version>-x86_64.rpm`. VideoCull then appears in the app menu, and updates install after asking for your password. If you turn on hardware acceleration (Settings > Processing) on Fedora, install the graphics drivers from RPM Fusion: Fedora's standard drivers leave out H.264 and HEVC, so VideoCull decodes those videos in software. On other Linux, make the AppImage executable (`chmod +x`) and run it. AppImages need FUSE 2, which Ubuntu 22.04 and newer do not install by default: `sudo apt install libfuse2t64`. All Linux packages check GitHub Releases for updates.
+- On Debian-based Linux, install the .deb with `sudo apt install ./VideoCull-<version>-amd64.deb`; on Fedora, install the .rpm with `sudo dnf install ./VideoCull-<version>-x86_64.rpm`. VideoCull then appears in the app menu, and updates install after asking for your password. If you turn on hardware acceleration (Settings > Processing) on Fedora, install the graphics drivers from RPM Fusion: Fedora's standard drivers leave out H.264 and HEVC, so VideoCull decodes those videos in software. On other Linux, make the AppImage executable (`chmod +x`) and run it. If it does not start, run it with `--appimage-extract-and-run`. All Linux packages check GitHub Releases for updates.
 
 The Windows direct-download edition checks GitHub Releases for updates. Both editions share `%APPDATA%\VideoCull`, including settings, review decisions, databases, and the default thumbnail cache. Run only one edition at a time and keep both updated before switching. After confirming the Store edition works, you can uninstall the direct edition without deleting the shared profile or cache.
 
@@ -86,7 +86,7 @@ Every video gets a strip of thumbnails pulled from different points in the file,
 - Filter by exact status, minimum rating, favorites, compatibility, duplicates, file size, and duration
 - Sort videos by name, size, duration, date, rating, resolution, or FPS, and sort photos by name, size, resolution (pixel area), date, or rating
 - Codec/format, resolution/megapixel, FPS, favorite, rating, and compatibility badges
-- `Shift`-click batch selection with range selection, Keep, Delete, Skip, Reset, Clear, Regenerate Thumbnails and Metadata, and `1`–`9`/`0` folder hotkey moves
+- Drag across cards or `Shift`-click to select ranges for batch actions, with Keep, Delete, Skip, Reset, Clear, Regenerate Thumbnails and Metadata, and `1`–`9`/`0` folder hotkey moves
 - Mark all the short videos in the current view for deletion at once, from the Actions menu or the small button beside the Duration filter, with a preview and one Undo (photos are skipped automatically)
 - Right-click quick actions for videos and folders, including reveal/copy-path, status changes, and thumbnail regeneration
 - Per-folder Review button to scope review mode to one folder
@@ -120,7 +120,7 @@ Find likely duplicates across all loaded videos or just the current filtered vie
 - Two visual comparison methods: pHash (strict, few false positives) and visual similarity (catches more alternate encodes and resized copies, with more false positives)
 - Adjustable similarity threshold and sample count; results below roughly 95% deserve careful review
 - Optional mirrored-copy comparison, and matches for copies with black bars, a start shifted by a moment, or damaged stretches
-- Optional **Find Partial Clips**: finds videos that contain part of another, such as an excerpt of a longer recording or a compilation, by comparing sound and then pictures, and shows where the clip lies on a time bar
+- Optional **Find Partial Clips**: finds videos that contain part of another, such as an excerpt of a longer recording or a compilation, by comparing sound and then pictures. Copies and excerpts of one video share a card, each placed on the longest video's timeline with what it is missing, and the list can be filtered by kind and sorted by shared length, similarity, size or space to free
 - Groups come back when you reopen a session
 - Suggested keeper priority based on resolution, bitrate, duration, FPS, file size, and codec
 - Protection rules for videos already marked Keep or Skip
@@ -129,7 +129,7 @@ Find likely duplicates across all loaded videos or just the current filtered vie
 - Optional "run after scan" mode for duplicate detection
 - Never deletes automatically: selected copies are marked Delete and wait for the normal confirmed delete action
 
-Frames are compared at matching points in each file, so duplicate groups do not include clips cut from a longer video. Find Partial Clips lists those separately; it is off by default (Settings > Duplicates) and suggests no keeper, since an excerpt is not interchangeable with its source.
+Frames are compared at matching points in each file, so duplicate groups do not include clips cut from a longer video. Find Partial Clips lists those separately; it is off by default (Settings > Duplicates). Its suggested keeper is experimental and can be turned off: a video is only suggested for deletion when the keeper has all of its footage, since an excerpt is not otherwise interchangeable with its source.
 
 ### Photo Shoot Grouping (Offline ONNX Vision)
 
@@ -151,6 +151,8 @@ Cluster mixed photo folders into coherent shoot sets—even when filenames are r
 ### Thumbnail Generation
 
 - **Configurable frame count**: 1, 2, 4, 6, or 9 thumbnails per video (default: 6)
+- **Short videos**: videos under a length you choose (10 seconds by default) get a single thumbnail
+- **Play from a frame**: `Ctrl`/`Cmd`+click a frame in the grid, or click one in Review, to start playback at that moment
 - **Intro skip**: first frame offset by a configurable delay to avoid black fades (default: 3s)
 - **Parallel processing**: RAM and CPU-aware auto-detect, or set manually up to 32 processes
 - **Cached**: already-processed videos are skipped on rescan when their thumbnail set is complete

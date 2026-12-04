@@ -82,10 +82,10 @@ sudo dnf install ./VideoCull-<version>-x86_64.rpm
 
 Make `VideoCull-<version>-x86_64.AppImage` executable (`chmod +x`) and run it.
 
-AppImages need FUSE 2, which Ubuntu 22.04 and newer do not install by default:
+If the AppImage does not start, your system may lack FUSE support. Run it without FUSE instead:
 
 ```bash
-sudo apt install libfuse2t64
+./VideoCull-<version>-x86_64.AppImage --appimage-extract-and-run
 ```
 
 <Note>
@@ -111,6 +111,8 @@ VideoCull keeps settings, review decisions, databases, and the default thumbnail
 | Linux | `~/.config/VideoCull` |
 
 The default thumbnail cache is the `video-cache` folder inside it.
+
+After an update that brings notable changes, a **What's New** window opens once. It lists the main changes and lets you set some new choices right there; each saves as you click it. It does not open on a new install, and waits while the privacy screen is up or a scan is running. Open it again from **Help > What's New**.
 
 ### Windows
 

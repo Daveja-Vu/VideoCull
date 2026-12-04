@@ -1,16 +1,50 @@
 const path = require('path');
 const fs = require('fs/promises');
 const os = require('os');
+const crypto = require('crypto');
 const { processingPause } = require('./processing-pause');
 const mediaProcess = require('./media-process');
 const photoFast = require('./photo-fast');
 const { isPhotoFile } = require('./scanner');
+const { pathKey } = require('./path-key');
+const { liveThumbDir, genThumbDir } = require('./thumb-dirs');
 const { createRunToken, cancelRun, toFfmpegInputPath } = mediaProcess;
 
 let thumbToken = null;
 let metadataToken = null;
+
+/**
+ * Which files a run must leave alone (a delete, rename or move is about to touch them) and which
+ * it is working on right now. One per run, so a new run starts with nothing skipped.
+ */
+function createRunFiles() {
+  const skipped = new Set();
+  const active = new Map();
+  return {
+    skip(paths) { for (const filePath of paths) skipped.add(pathKey(filePath)); },
+    isSkipped: (filePath) => skipped.has(pathKey(filePath)),
+    begin(filePath) {
+      const key = pathKey(filePath);
+      active.set(key, (active.get(key) ?? 0) + 1);
+      return () => {
+        const left = (active.get(key) ?? 1) - 1;
+        if (left > 0) active.set(key, left);
+        else active.delete(key);
+      };
+    },
+    isActive: (filePath) => active.has(pathKey(filePath)),
+  };
+}
+let thumbFiles = createRunFiles();
+let metadataFiles = createRunFiles();
 const METADATA_SCHEMA_VERSION = 2;
-const SINGLE_THUMBNAIL_VIDEO_DURATION_SECS = 10;
+const DEFAULT_SINGLE_THUMBNAIL_BELOW_SECS = 10;
+
+/** Videos shorter than this get one thumbnail; 0 turns that off. Anything unusable means the default. */
+function resolveSingleThumbnailCutoff(value) {
+  const secs = Number(value);
+  return value != null && Number.isFinite(secs) && secs >= 0 ? secs : DEFAULT_SINGLE_THUMBNAIL_BELOW_SECS;
+}
 // A single-frame seek normally takes well under a second. These limits only stop a hung decoder,
 // or a file on a very slow share, from holding a worker slot for the rest of the run.
 const FRAME_EXTRACTION_TIMEOUT_MS = 120_000;
@@ -141,8 +175,9 @@ function mediaProbeOrNull(filePath, token) {
  * Calculate N evenly-spaced timestamps.
  * Handles very short videos gracefully.
  */
-function calculateTimestamps(duration, count, skipDelaySecs, filePath) {
+function calculateTimestamps(duration, count, skipDelaySecs, singleBelowSecs = DEFAULT_SINGLE_THUMBNAIL_BELOW_SECS, filePath = '') {
   if (isPhotoFile(filePath) || duration <= 0) return [0];
+  if (duration < singleBelowSecs) return [duration * 0.5];
 
   const start = skipDelaySecs;
   const end = duration * 0.97;
@@ -165,14 +200,20 @@ function calculateTimestamps(duration, count, skipDelaySecs, filePath) {
   return timestamps;
 }
 
-function expectedThumbnailCount(duration, count, skipDelaySecs, filePath) {
+function expectedThumbnailCount(duration, count, skipDelaySecs, singleBelowSecs = DEFAULT_SINGLE_THUMBNAIL_BELOW_SECS, filePath = '') {
   if (isPhotoFile(filePath) || duration === 0) return 1;
   if (duration != null && duration > 0) {
     const end = duration * 0.97;
-    if (duration < SINGLE_THUMBNAIL_VIDEO_DURATION_SECS || duration < skipDelaySecs || end <= skipDelaySecs) return 1;
+    if (duration < singleBelowSecs || duration < skipDelaySecs || end <= skipDelaySecs) return 1;
   }
   return count;
 }
+
+/**
+ * A single stored frame is never rebuilt on its own. Changing the cut-off must not regenerate existing
+ * thumbnails silently, and one frame cannot be told apart from a short video's deliberate single frame.
+ */
+const thumbnailSetIncomplete = (storedCount, expectedCount) => storedCount < expectedCount && storedCount !== 1;
 
 async function isNonemptyFile(filePath) {
   try {
@@ -204,6 +245,8 @@ async function getReusableThumbnailPaths(existingNames, videoThumbDir, expectedC
 }
 
 const THUMB_SOURCE_MARKER = '.source';
+// Thumbnails made before frame times were stored are 'legacy' and open Review at the start.
+const THUMB_GENERATION = 'v2-seek-times';
 
 // Thumbnails are only reusable if they were made from the video's current contents. The marker records
 // size:mtime at generation time; folders from before the marker fall back to comparing thumbnail age.
@@ -302,7 +345,8 @@ function createExtractionBudget() {
 }
 
 /**
- * Extract a single frame from a video at a given timestamp, retrying at nearby offsets.
+ * Extract a single frame from a video at a given timestamp, retrying at nearby offsets. Resolves the
+ * path and the time the frame was really taken at (a retry offset, not the requested time).
  * After any attempt times out, no further attempts are made for this video: a decoder that hung
  * once on a file usually hangs again at the next offset.
  */
@@ -337,7 +381,7 @@ async function extractFrame(videoPath, timestamp, outputPath, config, token, bud
         token,
         { timeoutMs: Math.min(FRAME_EXTRACTION_TIMEOUT_MS, budget.remainingMs) },
       );
-      return outputPath;
+      return { path: outputPath, seekSecs: attempts[attemptIndex] };
     } catch (err) {
       if (err?.code === 'ETIMEDOUT') budget.timedOut = true;
       if (budget.timedOut || attemptIndex >= attempts.length - 1 || token.cancelled) throw err;
@@ -352,10 +396,45 @@ async function extractFrame(videoPath, timestamp, outputPath, config, token, bud
  * Returns { thumbnails: string[], durationSecs: number }.
  */
 async function generateThumbnailsForVideo(video, thumbDir, config, token, options = {}) {
+  const liveDir = liveThumbDir(thumbDir, video);
+  if (!options.forceRegenerate) return buildThumbnailsInDir(video, liveDir, config, token, options);
+
+  // A rebuild goes to a folder of its own. The old folder is handed back as `replacedDir` for the caller
+  // to delete once the new rows are committed; a failed or cancelled run removes only its own folder.
+  const genDir = genThumbDir(thumbDir, video.id, crypto.randomUUID().slice(0, 8));
+  const discardGenDir = () => fs.rm(genDir, { recursive: true, force: true }).catch(() => {});
+  let result;
+  try {
+    result = await buildThumbnailsInDir(video, genDir, config, token, options);
+  } catch (err) {
+    await discardGenDir();
+    throw err;
+  }
+  const kept = (await fs.readdir(liveDir).catch(() => []))
+    .filter((name) => name.toLowerCase().endsWith('.jpg'))
+    .sort()
+    .map((name) => path.join(liveDir, name));
+  const expectedCount = expectedThumbnailCount(
+    result.durationSecs,
+    Math.max(1, Number(config.thumbsPerVideo) || 6),
+    config.skipIntroDelaySecs !== undefined ? config.skipIntroDelaySecs : 3,
+    resolveSingleThumbnailCutoff(config.singleThumbnailBelowSecs),
+  );
+  // A rebuild replaces the old frames when it made what was expected, or at least as many as there are.
+  // A partial rebuild must not turn a full set into a few frames.
+  if (result.thumbnails.length >= Math.min(expectedCount, Math.max(1, kept.length)) && result.thumbnails.length > 0) {
+    return { ...result, replacedDir: liveDir };
+  }
+
+  // Keep the frames the video already has; the new, smaller set is discarded.
+  await discardGenDir();
+  return { ...result, thumbnails: kept, thumbSeekSecs: undefined, thumbGeneration: undefined };
+}
+
+async function buildThumbnailsInDir(video, videoThumbDir, config, token, options = {}) {
   const THUMB_COUNT = Math.max(1, Number(config.thumbsPerVideo) || 6);
   const skipDelay = config.skipIntroDelaySecs !== undefined ? config.skipIntroDelaySecs : 3;
 
-  const videoThumbDir = path.join(thumbDir, video.id);
   await fs.mkdir(videoThumbDir, { recursive: true });
   let duration = video.durationSecs;
   let creationTime = video.metadataDate ?? null;
@@ -373,7 +452,7 @@ async function generateThumbnailsForVideo(video, thumbDir, config, token, option
   try {
     const existing = await fs.readdir(videoThumbDir);
     if (!options.forceRegenerate) {
-      const expectedCount = expectedThumbnailCount(duration, THUMB_COUNT, skipDelay, video.path);
+      const expectedCount = expectedThumbnailCount(duration, THUMB_COUNT, skipDelay, resolveSingleThumbnailCutoff(config.singleThumbnailBelowSecs), video.path);
       const reusablePaths = await getReusableThumbnailPaths(existing, videoThumbDir, expectedCount);
       if (reusablePaths && await thumbnailsMatchSource(video, videoThumbDir, reusablePaths)) {
         await fs.writeFile(path.join(videoThumbDir, THUMB_SOURCE_MARKER), `${video.sizeBytes}:${video.date}`).catch(() => {});
@@ -412,7 +491,7 @@ async function generateThumbnailsForVideo(video, thumbDir, config, token, option
     }
   }
 
-  const timestamps = calculateTimestamps(duration, THUMB_COUNT, skipDelay, video.path);
+  const timestamps = calculateTimestamps(duration, THUMB_COUNT, skipDelay, resolveSingleThumbnailCutoff(config.singleThumbnailBelowSecs), video.path);
   const thumbnails = [];
   const budget = createExtractionBudget();
 
@@ -423,9 +502,9 @@ async function generateThumbnailsForVideo(video, thumbDir, config, token, option
     if (token.cancelled) throw new Error('Cancelled');
     const outputPath = path.join(videoThumbDir, `thumb_${String(i + 1).padStart(2, '0')}.jpg`);
     try {
-      await runProcessingActivity(token, () => extractFrame(video.path, timestamp, outputPath, config, token, budget));
+      const frame = await runProcessingActivity(token, () => extractFrame(video.path, timestamp, outputPath, config, token, budget));
       if (await isNonemptyFile(outputPath)) {
-        thumbnails.push({ index: i, path: outputPath });
+        thumbnails.push({ index: i, path: outputPath, seekSecs: frame.seekSecs });
       }
     } catch {
       // Frame extraction failed — continue with remaining frames
@@ -437,14 +516,16 @@ async function generateThumbnailsForVideo(video, thumbDir, config, token, option
   // Keep output order stable even if a future extraction strategy changes ordering.
   thumbnails.sort((a, b) => a.index - b.index);
   const finalPaths = thumbnails.map(t => t.path);
+  const thumbSeekSecs = thumbnails.map(t => t.seekSecs);
 
   // If we got zero thumbnails, try one last desperate attempt at timestamp 0
   if (finalPaths.length === 0) {
     const fallbackPath = path.join(videoThumbDir, 'thumb_01.jpg');
     try {
-      await runProcessingActivity(token, () => extractFrame(video.path, 0, fallbackPath, config, token, budget));
+      const frame = await runProcessingActivity(token, () => extractFrame(video.path, 0, fallbackPath, config, token, budget));
       if (await isNonemptyFile(fallbackPath)) {
         finalPaths.push(fallbackPath);
+        thumbSeekSecs.push(frame.seekSecs);
       }
     } catch { /* truly can't generate thumbnails for this video */ }
   }
@@ -452,7 +533,7 @@ async function generateThumbnailsForVideo(video, thumbDir, config, token, option
   if (token.cancelled) throw new Error('Cancelled');
 
   await fs.writeFile(path.join(videoThumbDir, THUMB_SOURCE_MARKER), `${video.sizeBytes}:${video.date}`).catch(() => {});
-  return { thumbnails: finalPaths, durationSecs: duration, creationTime, videoCodec, audioCodec, videoBitrate, audioBitrate, totalBitrate, containerFormat, width, height, fps, metadataProbeSucceeded };
+  return { thumbnails: finalPaths, thumbSeekSecs, thumbGeneration: THUMB_GENERATION, durationSecs: duration, creationTime, videoCodec, audioCodec, videoBitrate, audioBitrate, totalBitrate, containerFormat, width, height, fps, metadataProbeSucceeded };
 }
 
 async function readMetadataForVideo(video, token) {
@@ -503,6 +584,7 @@ function getConcurrentLimit(config = {}) {
 async function processVideos(videos, thumbDir, config, onProgress, onVideoReady, options = {}) {
   const token = createRunToken();
   thumbToken = token;
+  const files = thumbFiles = createRunFiles();
   const total = videos.length;
   let current = 0;
   const concurrentLimit = getConcurrentLimit(config);
@@ -530,6 +612,12 @@ async function processVideos(videos, thumbDir, config, onProgress, onVideoReady,
             }
             const video = takeNextVideo();
             if (!video) break;
+            if (files.isSkipped(video.path)) {
+              current++;
+              if (onProgress) onProgress({ current, total });
+              continue;
+            }
+            const endFile = files.begin(video.path);
             try {
               const videoThumbRoot = typeof thumbDir === 'function' ? thumbDir(video) : thumbDir;
               const result = await generateThumbnailsForVideo(video, videoThumbRoot, config, token, options);
@@ -550,13 +638,16 @@ async function processVideos(videos, thumbDir, config, onProgress, onVideoReady,
                   result.width,
                   result.height,
                   result.fps,
-                  result.metadataProbeSucceeded
+                  result.metadataProbeSucceeded,
+                  { thumbSeekSecs: result.thumbSeekSecs, thumbGeneration: result.thumbGeneration, replacedDir: result.replacedDir }
                 );
               }
             } catch (err) {
               if (err.message === 'Cancelled') break;
               current++;
               if (onProgress) onProgress({ current, total });
+            } finally {
+              endFile();
             }
           }
         })()
@@ -575,6 +666,7 @@ async function processVideos(videos, thumbDir, config, onProgress, onVideoReady,
 async function processMetadata(videos, config, onProgress, onVideoReady, onVideoFailed) {
   const token = createRunToken();
   metadataToken = token;
+  const files = metadataFiles = createRunFiles();
   const total = videos.length;
   let current = 0;
   const concurrentLimit = getConcurrentLimit(config);
@@ -594,6 +686,12 @@ async function processMetadata(videos, config, onProgress, onVideoReady, onVideo
         }
         const video = takeNextVideo();
         if (!video) break;
+        if (files.isSkipped(video.path)) {
+          current++;
+          if (onProgress) onProgress({ current, total });
+          continue;
+        }
+        const endFile = files.begin(video.path);
         try {
           const result = await runProcessingActivity(token, () => readMetadataForVideo(video, token));
           if (token.cancelled) break;
@@ -609,6 +707,8 @@ async function processMetadata(videos, config, onProgress, onVideoReady, onVideo
           if (onVideoFailed) {
             await onVideoFailed(video.id, err);
           }
+        } finally {
+          endFile();
         }
       }
     })());
@@ -627,6 +727,12 @@ function cancelMetadata() {
   processingPause.wake();
 }
 
+/** Leave these files alone for the rest of the current run. */
+const skipThumbnailFiles = (paths) => thumbFiles.skip(paths);
+const skipMetadataFiles = (paths) => metadataFiles.skip(paths);
+const isThumbnailFileActive = (filePath) => thumbFiles.isActive(filePath);
+const isMetadataFileActive = (filePath) => metadataFiles.isActive(filePath);
+
 /** Cancel all pipelines — used on quit and full rescan. */
 function cancelProcessing() {
   cancelThumbnails();
@@ -640,10 +746,18 @@ module.exports = {
   cancelProcessing,
   cancelThumbnails,
   cancelMetadata,
+  skipThumbnailFiles,
+  skipMetadataFiles,
+  isThumbnailFileActive,
+  isMetadataFileActive,
   getConcurrentLimit,
+  expectedThumbnailCount,
+  resolveSingleThumbnailCutoff,
+  thumbnailSetIncomplete,
   METADATA_SCHEMA_VERSION,
   __test: {
     thumbnailsMatchSource,
+    createRunFiles,
     toFfmpegInputPath,
     getVideoMetadata,
     buildFrameArgs,
