@@ -125,10 +125,11 @@ export default function ShootGroupsView({
   }, [selectedPhotoIds.size]);
 
   const togglePhotoSelection = (groupId: string, photoId: string, orderedIds: string[], shiftKey: boolean) => {
+    const anchor = lastSelectedRef.current;
     setSelectedPhotoIds((prev) => {
       const next = new Set(prev);
-      if (shiftKey && lastSelectedRef.current && lastSelectedRef.current.groupId === groupId) {
-        const startIdx = orderedIds.indexOf(lastSelectedRef.current.photoId);
+      if (shiftKey && anchor && anchor.groupId === groupId) {
+        const startIdx = orderedIds.indexOf(anchor.photoId);
         const endIdx = orderedIds.indexOf(photoId);
         if (startIdx >= 0 && endIdx >= 0) {
           const [lo, hi] = startIdx < endIdx ? [startIdx, endIdx] : [endIdx, startIdx];
@@ -143,7 +144,9 @@ export default function ShootGroupsView({
       else next.add(photoId);
       return next;
     });
-    lastSelectedRef.current = { groupId, photoId };
+    if (!shiftKey || !anchor || anchor.groupId !== groupId) {
+      lastSelectedRef.current = { groupId, photoId };
+    }
   };
 
   const clearSelection = () => {

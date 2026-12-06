@@ -482,6 +482,7 @@
 
 .shoot-photo-tile {
   cursor: grab;
+  user-select: none;
 }
 
 .shoot-photo-tile:active {
