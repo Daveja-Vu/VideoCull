@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import useStore from '../store';
 import { formatDate, isWebRenderablePhoto } from '../utils';
+import { matchesKeybind } from '../keybinds';
 import type { ShootGroup, Video } from '../types';
 import {
   ArrowLeft, Check, CheckSquare, Download, FolderInput, Layers, Merge, Play, Plus, RefreshCw, Scissors, Sparkles, Square, Trash2, X,
@@ -115,14 +116,41 @@ export default function ShootGroupsView({
   useEffect(() => {
     if (selectedPhotoIds.size === 0) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
-      setSelectedPhotoIds(new Set());
-      lastSelectedRef.current = null;
+      const state = useStore.getState();
+      if (state.reviewMode || state.isSettingsModalOpen || document.body.hasAttribute('data-capturing-keybind')) return;
+      if (document.querySelector('.settings-overlay, .shortcuts-overlay, .drop-modal-backdrop, .command-palette-backdrop')) return;
+
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setSelectedPhotoIds(new Set());
+        lastSelectedRef.current = null;
+        return;
+      }
+
+      const s = state.settings;
+      const ids = Array.from(selectedPhotoIds);
+      const applySelectedStatus = (status: 'keep' | 'delete' | 'skipped' | 'pending', label: string) => {
+        e.preventDefault();
+        setVideoStatusesBatch(ids, status);
+        setSelectedPhotoIds(new Set());
+        lastSelectedRef.current = null;
+        pushToast({
+          title: `Marked ${ids.length} ${ids.length === 1 ? 'photo' : 'photos'} as ${label}`,
+          kind: 'info',
+          actionLabel: 'Undo',
+          action: () => undo(),
+        });
+      };
+
+      if (matchesKeybind(e, s.keyDelete)) { applySelectedStatus('delete', 'Delete'); return; }
+      if (matchesKeybind(e, s.keyKeep)) { applySelectedStatus('keep', 'Keep'); return; }
+      if (matchesKeybind(e, s.keySkip)) { applySelectedStatus('skipped', 'Skipped'); return; }
+      if (matchesKeybind(e, s.keyReset)) { applySelectedStatus('pending', 'Pending'); return; }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedPhotoIds.size]);
+  }, [pushToast, selectedPhotoIds, setVideoStatusesBatch, undo]);
 
   const togglePhotoSelection = (groupId: string, photoId: string, orderedIds: string[], shiftKey: boolean) => {
     const anchor = lastSelectedRef.current;
@@ -854,6 +882,25 @@ export default function ShootGroupsView({
                 ))}
               </select>
             )}
+            <button
+              type="button"
+              className="btn btn-outline btn-danger-outline btn-sm"
+              onClick={() => {
+                const ids = Array.from(selectedPhotoIds);
+                setVideoStatusesBatch(ids, 'delete');
+                clearSelection();
+                pushToast({
+                  title: `Marked ${ids.length} ${ids.length === 1 ? 'photo' : 'photos'} as Delete`,
+                  kind: 'info',
+                  actionLabel: 'Undo',
+                  action: () => undo(),
+                });
+              }}
+              title="Mark selected photos for deletion (D)"
+            >
+              <Trash2 size={13} />
+              Delete
+            </button>
             <button
               type="button"
               className="btn btn-outline btn-sm"
