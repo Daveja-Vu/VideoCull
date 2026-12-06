@@ -4,13 +4,18 @@ All notable changes to VideoCull will be documented here.
 
 ## [Unreleased]
 
+## [2.7.0-photo.2] - 2026-12-06
+
+> Experimental photo-support fork based on upstream [StippieDot/VideoCull v2.7.0](https://github.com/StippieDot/VideoCull/releases/tag/v2.7.0). Shares the local `VideoCull` profile/cache directory with upstream; please report fork-specific issues on [Daveja-Vu/VideoCull](https://github.com/Daveja-Vu/VideoCull/issues).
+
 ### Added
+- **Manual Photo Shoot editing (Drag & Drop, Multi-select Split, `D`/`K`/`S`/`R` hotkeys, and Kept → Shoot)**: Drag single or multi-selected photos between shoots, to **Ungrouped**, or onto a **New Shoot** drop zone in Photo Shoot Sets; use subtle hover checkboxes (`Shift`-click for range select) to **Split into New Shoot**, **Move to shoot**, **Delete** (`D`/`K`/`S`/`R`), or **Ungroup** in batches while plain thumbnail clicks always open Review mode; and use the new **Shoot** button on the Sidebar **Keep** card to file kept photos directly into a new or existing shoot (automatically clearing their Keep marks). Manual shoots are preserved by default on Tightness re-clustering and Re-scan via a **Keep manual edits** toggle (uncheck to redo all shoots from scratch).
+- **Hover hotkeys in Grid view (`K`, `D`, `S`, `R`, `1`–`9`/`0`)**: Hover over any photo or video card in Grid view and press your configured Keep (`K`), Delete (`D`), Skip (`S`), Reset (`R`), or folder hotkey (`1`–`9`/`0`) to toggle its status or move it without clicking (and when multiple cards are selected, `K`/`D`/`S`/`R` apply to the selected batch and clear the selection).
 - **Default folder setting & session folder picker memory**: Added a **Default folder** setting under **Settings > General > Startup**, and folder pickers now remember the last-used folder within the current session (falling back to the configured default folder, active session folder, or most recent session instead of `Downloads`).
-- **Hover hotkeys in Grid view (`K`, `D`, `S`, `R`, `1`–`9`/`0`)**: Hover over any photo or video card in Grid view and press your configured Keep (`K`), Delete (`D`), Skip (`S`), Reset (`R`), or folder hotkey (`1`–`9`/`0`) to toggle its status or move it without clicking (and when multiple cards are selected, `K`/`D`/`S`/`R` apply to the selected batch).
-- **Manual Photo Shoot editing (Drag & Drop, Multi-select Split, and Kept → Shoot)**: Drag single or multi-selected photos between shoots, to **Ungrouped**, or onto a **New Shoot** drop zone in Photo Shoot Sets; use subtle hover checkboxes (`Shift`-click for range select) to **Split into New Shoot**, **Move to shoot**, or **Ungroup** in batches; and use the new **Shoot** button on the Sidebar **Keep** card to file kept photos directly into a new or existing shoot (automatically clearing their Keep marks). Manual shoots are preserved by default on Tightness re-clustering and Re-scan via a **Keep manual edits** toggle (uncheck to redo all shoots from scratch).
 
 ### Fixed
-- Disabled ONNX Runtime's built-in Microsoft telemetry (`ORT_DISABLE_TELEMETRY=1`) before loading `onnxruntime-node` so Photo Shoot Grouping never phones home to `mobile.events.data.microsoft.com`.
+- **Privacy**: Disabled ONNX Runtime's built-in Microsoft telemetry (`ORT_DISABLE_TELEMETRY=1`) before loading `onnxruntime-node` so Photo Shoot Grouping never connects to `mobile.events.data.microsoft.com`.
+- Fixed `group-photo-shoots` failing after the v2.7.0 `libraryRegistry` refactor (`currentScanDirs` reference).
 - Exiting Review mode back to the Grid now scrolls directly to the last evaluated photo or video instead of returning to the top of the page.
 
 ## [2.7.0-photo.1] - 2026-12-03
