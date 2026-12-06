@@ -113,6 +113,20 @@ export default function ShootGroupsView({
     [resolvedGroups],
   );
 
+  // Drop any selected IDs whose photos were deleted or removed from the session.
+  useEffect(() => {
+    setSelectedPhotoIds((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (videosById.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [videosById]);
+
   useEffect(() => {
     if (selectedPhotoIds.size === 0) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -657,13 +671,13 @@ export default function ShootGroupsView({
                           type="button"
                           className="shoot-photo-thumb-btn"
                           onClick={(e) => {
-                            if (e.shiftKey || selectedPhotoIds.size > 0) {
-                              togglePhotoSelection(group.id, photo.id, orderedIds, e.shiftKey);
+                            if (e.shiftKey) {
+                              togglePhotoSelection(group.id, photo.id, orderedIds, true);
                               return;
                             }
                             reviewShootGroup(group.id, photo.id);
                           }}
-                          title={selectedPhotoIds.size > 0 ? `Select ${photo.filename}` : `Review ${photo.filename} (drag to move between shoots)`}
+                          title={`Review ${photo.filename} (drag to move, Shift+click or checkbox to select)`}
                         >
                           {thumbSrc ? (
                             <img src={thumbSrc} alt={photo.filename} loading="lazy" draggable={false} />
@@ -795,13 +809,13 @@ export default function ShootGroupsView({
                           type="button"
                           className="shoot-photo-thumb-btn"
                           onClick={(e) => {
-                            if (e.shiftKey || selectedPhotoIds.size > 0) {
-                              togglePhotoSelection('__ungrouped__', photo.id, orderedIds, e.shiftKey);
+                            if (e.shiftKey) {
+                              togglePhotoSelection('__ungrouped__', photo.id, orderedIds, true);
                               return;
                             }
                             reviewShootGroup('__ungrouped__', photo.id);
                           }}
-                          title={selectedPhotoIds.size > 0 ? `Select ${photo.filename}` : `Review ${photo.filename} (drag into a shoot)`}
+                          title={`Review ${photo.filename} (drag into a shoot, Shift+click or checkbox to select)`}
                         >
                           {thumbSrc ? (
                             <img src={thumbSrc} alt={photo.filename} loading="lazy" draggable={false} />
