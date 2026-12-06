@@ -1385,6 +1385,7 @@ const useStore = create<VideoStore>((set, get) => ({
     recentSessions: [],
     reopenLastSession: false,
     rememberWindowSize: true,
+    defaultDirectory: null,
     autoUpdates: true,
     globalMute: false,
     features: { ...DEFAULT_FEATURES },

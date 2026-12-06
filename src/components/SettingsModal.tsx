@@ -688,6 +688,39 @@ export default function SettingsModal({ initialTab = 'general', tabRequestId = 0
                       checked={localSettings.rememberWindowSize}
                       onChange={(checked) => handleChange('rememberWindowSize', checked)}
                     />
+                    <SettingRow
+                      label="Default folder"
+                      help="Starting folder for folder pickers in a new session. Within a session, pickers automatically remember the last folder you chose."
+                      details={localSettings.defaultDirectory
+                        ? <span className="help-text" title={localSettings.defaultDirectory}>{localSettings.defaultDirectory}</span>
+                        : <span className="help-text">Not set — starts in your current or most recent session folder.</span>}
+                    >
+                      {(id) => (
+                        <div className="flex-row">
+                          <button
+                            id={id}
+                            type="button"
+                            className="btn-check-updates"
+                            onClick={async () => {
+                              const picked = await window.electronAPI?.selectDirectory();
+                              if (picked) handleChange('defaultDirectory', picked);
+                            }}
+                          >
+                            <FolderOpen size={14} />
+                            {localSettings.defaultDirectory ? 'Change...' : 'Choose...'}
+                          </button>
+                          {localSettings.defaultDirectory && (
+                            <button
+                              type="button"
+                              className="btn-check-updates"
+                              onClick={() => handleChange('defaultDirectory', null)}
+                            >
+                              Clear
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </SettingRow>
                   </div>
                 </section>
 

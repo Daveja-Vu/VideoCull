@@ -613,6 +613,8 @@ export interface AppSettings {
   recentSessions: RecentSession[];
   reopenLastSession: boolean;
   rememberWindowSize: boolean;
+  /** Optional default starting folder for directory pickers when no folder has been picked in the current session. */
+  defaultDirectory: string | null;
   autoUpdates: boolean;
   globalMute: boolean;
   features: FeatureSettings;

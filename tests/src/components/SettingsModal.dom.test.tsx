@@ -450,7 +450,7 @@ describe('SettingsModal integration behavior', () => {
 
     expect(electronAPI.openLegalFile.mock.calls).toEqual([['license'], ['notices']]);
     expect(electronAPI.openExternalUrl).toHaveBeenCalledWith(
-      expect.stringMatching(/^https:\/\/github\.com\/StippieDot\/VideoCull\/tree\/v\d+\.\d+\.\d+/),
+      expect.stringMatching(/^https:\/\/github\.com\/Daveja-Vu\/VideoCull\/tree\/v\d+\.\d+\.\d+/),
     );
   });
 

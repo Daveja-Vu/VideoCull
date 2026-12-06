@@ -1876,11 +1876,41 @@ function buildReportHtml(videos, dirPaths) {
 // ── IPC Handlers ────────────────────────────────────────────────────────
 
 // 1. Select directory via OS dialog
-// Electron 43+ opens dialogs in Downloads without a defaultPath, so start in the most recent folder.
+// Electron 43+ opens dialogs in Downloads without a defaultPath, so remember the last-used folder
+// within this session, then fall back to the configured defaultDirectory, active session root, or recent sessions.
+let lastPickedDirectory = null;
+
 async function getDirectoryPickerDefaultPath() {
-  const { recentDirectories } = await readJsonFile(CONFIG_FILE, {});
-  for (const dir of Array.isArray(recentDirectories) ? recentDirectories : []) {
-    if (typeof dir !== 'string') continue;
+  const config = await readJsonFile(CONFIG_FILE, {});
+  const candidates = [];
+  if (typeof lastPickedDirectory === 'string' && lastPickedDirectory.trim()) {
+    candidates.push(lastPickedDirectory.trim());
+  }
+  if (typeof config.defaultDirectory === 'string' && config.defaultDirectory.trim()) {
+    candidates.push(config.defaultDirectory.trim());
+  }
+  for (const root of libraryRegistry.loadedRoots()) {
+    candidates.push(root);
+  }
+  if (Array.isArray(config.recentSessions)) {
+    for (const session of config.recentSessions) {
+      if (Array.isArray(session?.folders)) {
+        for (const folder of session.folders) {
+          if (typeof folder === 'string') candidates.push(folder);
+        }
+      }
+    }
+  }
+  if (Array.isArray(config.recentDirectories)) {
+    for (const dir of config.recentDirectories) {
+      if (typeof dir === 'string') candidates.push(dir);
+    }
+  }
+
+  const seen = new Set();
+  for (const dir of candidates) {
+    if (!dir || seen.has(dir)) continue;
+    seen.add(dir);
     try {
       if ((await fs.stat(dir)).isDirectory()) return dir;
     } catch {
@@ -1902,7 +1932,8 @@ ipcMain.handle('select-directory', async () => {
     properties: ['openDirectory'],
     defaultPath: await getDirectoryPickerDefaultPath(),
   });
-  if (result.canceled) return null;
+  if (result.canceled || !result.filePaths[0]) return null;
+  lastPickedDirectory = result.filePaths[0];
   return result.filePaths[0];
 });
 

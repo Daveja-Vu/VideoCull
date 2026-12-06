@@ -196,6 +196,12 @@ export function migrateSettings(raw: Record<string, unknown>): Partial<AppSettin
     result.rememberWindowSize = true;
   }
 
+  if (typeof result.defaultDirectory === 'string' && result.defaultDirectory.trim().length > 0) {
+    result.defaultDirectory = result.defaultDirectory.trim();
+  } else {
+    result.defaultDirectory = null;
+  }
+
   if (result.autoUpdates === undefined || result.autoUpdates === null) {
     result.autoUpdates = true;
   }
