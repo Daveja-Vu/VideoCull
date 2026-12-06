@@ -522,10 +522,10 @@ export default function GridMode({ onReviewFolder, onRegenerateThumbnails }: Gri
 
         if (isSelectionMode && selectedIds.size > 0) {
           const batchIds = Array.from(selectedIds);
-          if (matchesKeybind(event, s.keyKeep)) { event.preventDefault(); state.setVideoStatusesBatch(batchIds, 'keep'); return; }
-          if (matchesKeybind(event, s.keyDelete)) { event.preventDefault(); state.setVideoStatusesBatch(batchIds, 'delete'); return; }
-          if (matchesKeybind(event, s.keySkip)) { event.preventDefault(); state.setVideoStatusesBatch(batchIds, 'skipped'); return; }
-          if (matchesKeybind(event, s.keyReset)) { event.preventDefault(); state.setVideoStatusesBatch(batchIds, 'pending'); return; }
+          if (matchesKeybind(event, s.keyKeep)) { event.preventDefault(); state.setVideoStatusesBatch(batchIds, 'keep'); clearGridSelection(); return; }
+          if (matchesKeybind(event, s.keyDelete)) { event.preventDefault(); state.setVideoStatusesBatch(batchIds, 'delete'); clearGridSelection(); return; }
+          if (matchesKeybind(event, s.keySkip)) { event.preventDefault(); state.setVideoStatusesBatch(batchIds, 'skipped'); clearGridSelection(); return; }
+          if (matchesKeybind(event, s.keyReset)) { event.preventDefault(); state.setVideoStatusesBatch(batchIds, 'pending'); clearGridSelection(); return; }
         } else if (hoveredId) {
           const hoveredVideo = state.videos.find((v) => v.id === hoveredId);
           if (hoveredVideo) {
