@@ -795,4 +795,28 @@ describe('ReviewMode behavior', () => {
     expect(electronAPI.setPhotoFullscreen).not.toHaveBeenCalled();
     expect(root.classList.contains('is-photo-fullscreen')).toBe(false);
   });
+
+  test('exiting Review mode requests grid scroll to the last evaluated photo', async () => {
+    const p1 = makeVideo('p1', { path: '/Photos/p1.jpg', filename: 'p1.jpg', durationSecs: 0 });
+    const p2 = makeVideo('p2', { path: '/Photos/p2.jpg', filename: 'p2.jpg', durationSecs: 0 });
+    const p3 = makeVideo('p3', { path: '/Photos/p3.jpg', filename: 'p3.jpg', durationSecs: 0 });
+    useStore.setState({
+      videos: [p1, p2, p3],
+      filteredVideos: [p1, p2, p3],
+      reviewMode: true,
+      reviewIndex: 0,
+      reviewScopeIds: ['p1', 'p2', 'p3'],
+    });
+
+    render(<ReviewMode />);
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    await waitFor(() => {
+      expect(screen.getByText('p3.jpg')).toBeTruthy();
+    });
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(useStore.getState().reviewMode).toBe(false);
+    expect(useStore.getState().gridVideoJump?.videoId).toBe('p3');
+  });
 });

@@ -1931,10 +1931,37 @@ const useStore = create<VideoStore>((set, get) => ({
     const activeVideo = reviewMode
       ? getVideoByReviewIndex(state.videos, reviewScopeIds, state.filteredVideos, state.reviewIndex)
       : null;
+
+    let nextGridVideoJump = state.gridVideoJump;
+    if (!reviewMode && state.reviewMode && !state.duplicateGroupsMode && !state.shootGroupsMode) {
+      const filteredIds = new Set(state.filteredVideos.map((video) => video.id));
+      const exitingVideo = getVideoByReviewIndex(state.videos, state.reviewScopeIds, state.filteredVideos, state.reviewIndex);
+      let targetId: string | null = exitingVideo && filteredIds.has(exitingVideo.id) ? exitingVideo.id : null;
+      if (!targetId && state.reviewScopeIds && state.reviewScopeIds.length > 0) {
+        const start = Math.max(0, Math.min(state.reviewIndex, state.reviewScopeIds.length - 1));
+        for (let offset = 0; offset < state.reviewScopeIds.length; offset += 1) {
+          const forward = state.reviewScopeIds[start + offset];
+          if (forward && filteredIds.has(forward)) {
+            targetId = forward;
+            break;
+          }
+          const backward = state.reviewScopeIds[start - offset];
+          if (backward && filteredIds.has(backward)) {
+            targetId = backward;
+            break;
+          }
+        }
+      }
+      if (targetId) {
+        nextGridVideoJump = { videoId: targetId, id: (state.gridVideoJump?.id ?? 0) + 1 };
+      }
+    }
+
     set({
       reviewMode,
       reviewScopeIds,
       activeReviewVideoPath: reviewMode ? activeVideo?.path ?? state.activeReviewVideoPath : null,
+      gridVideoJump: nextGridVideoJump,
     });
   },
   setReviewIndex: (reviewIndex: number) => {

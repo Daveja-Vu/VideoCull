@@ -865,8 +865,9 @@ export default function GridMode({ onReviewFolder, onRegenerateThumbnails }: Gri
     const rowIndex = rows.findIndex((row) => row.type !== 'header' && row.videoIds.includes(gridVideoJump.videoId));
     if (rowIndex < 0 || !listRef.current) return;
     listRef.current.scrollToRow({ index: rowIndex, align: 'center' });
+    persistedGridScroll = { directory, offset: listRef.current.element?.scrollTop ?? getRowTop(rowIndex) };
     useStore.setState({ gridVideoJump: null });
-  }, [gridActive, gridVideoJump, rows]);
+  }, [directory, getRowTop, gridActive, gridVideoJump, rows]);
 
   const handleNextFolder = useCallback(() => {
     if (headerIndexes.length === 0) return;
