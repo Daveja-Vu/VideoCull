@@ -119,6 +119,7 @@ export default function VideoCard({ video, style, isSelected = false, showSelect
   return (
     <div
       ref={cardRef}
+      data-video-id={video.id}
       className={`video-card ${statusClass} ${isSelected ? 'card-selected' : ''} ${features.favorites ? 'has-favorite-control' : ''} ${showSelectionControls ? 'has-selection-control' : ''}`}
       style={style}
       onMouseDown={(e) => {

@@ -5,6 +5,7 @@ All notable changes to VideoCull will be documented here.
 ## [Unreleased]
 
 ### Added
+- **Hover hotkeys in Grid view (`K`, `D`, `S`, `R`, `1`–`9`/`0`)**: Hover over any photo or video card in Grid view and press your configured Keep (`K`), Delete (`D`), Skip (`S`), Reset (`R`), or folder hotkey (`1`–`9`/`0`) to toggle its status or move it without clicking (and when multiple cards are selected, `K`/`D`/`S`/`R` apply to the selected batch).
 - **Manual Photo Shoot editing (Drag & Drop, Multi-select Split, and Kept → Shoot)**: Drag single or multi-selected photos between shoots, to **Ungrouped**, or onto a **New Shoot** drop zone in Photo Shoot Sets; use subtle hover checkboxes (`Shift`-click for range select) to **Split into New Shoot**, **Move to shoot**, or **Ungroup** in batches; and use the new **Shoot** button on the Sidebar **Keep** card to file kept photos directly into a new or existing shoot (automatically clearing their Keep marks). Manual shoots are preserved by default on Tightness re-clustering and Re-scan via a **Keep manual edits** toggle (uncheck to redo all shoots from scratch).
 
 ### Fixed

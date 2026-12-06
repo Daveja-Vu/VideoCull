@@ -353,6 +353,7 @@ export default function GridMode({ onReviewFolder, onRegenerateThumbnails }: Gri
   const isGenerating = useStore((s) => s.isGenerating);
   const containerRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const hoveredVideoIdRef = useRef<string | null>(null);
   const listRef = useRef<ListImperativeAPI | null>(null);
   const restoredScrollRef = useRef(false);
   const visibleRowsRef = useRef({ startIndex: 0, stopIndex: 0 });
@@ -493,21 +494,62 @@ export default function GridMode({ onReviewFolder, onRegenerateThumbnails }: Gri
       }
 
       if (
-        isSelectionMode &&
-        !event.ctrlKey &&
-        !event.metaKey &&
-        !event.altKey &&
-        !event.shiftKey &&
+        !targetIsEditable &&
         !useStore.getState().isSettingsModalOpen &&
         !document.body.hasAttribute('data-capturing-keybind') &&
-        (FOLDER_HOTKEY_SLOTS as readonly string[]).includes(event.key)
+        !document.querySelector('.settings-overlay, .shortcuts-overlay, .drop-modal-backdrop, .command-palette-backdrop')
       ) {
-        const slot = event.key as FolderHotkeySlot;
         const state = useStore.getState();
-        if (state.settings.folderHotkeys?.[slot]?.folderPath) {
-          event.preventDefault();
-          void state.moveVideosToHotkeyFolder(slot, Array.from(selectedIds));
-          return;
+        const s = state.settings;
+        const hoveredId = containerRef.current?.querySelector<HTMLElement>('.video-card:hover')?.dataset.videoId
+          ?? hoveredVideoIdRef.current;
+
+        if (
+          !event.ctrlKey &&
+          !event.metaKey &&
+          !event.altKey &&
+          !event.shiftKey &&
+          (FOLDER_HOTKEY_SLOTS as readonly string[]).includes(event.key)
+        ) {
+          const slot = event.key as FolderHotkeySlot;
+          const targetIds = isSelectionMode ? Array.from(selectedIds) : (hoveredId ? [hoveredId] : []);
+          if (targetIds.length > 0 && s.folderHotkeys?.[slot]?.folderPath) {
+            event.preventDefault();
+            void state.moveVideosToHotkeyFolder(slot, targetIds);
+            return;
+          }
+        }
+
+        if (isSelectionMode && selectedIds.size > 0) {
+          const batchIds = Array.from(selectedIds);
+          if (matchesKeybind(event, s.keyKeep)) { event.preventDefault(); state.setVideoStatusesBatch(batchIds, 'keep'); return; }
+          if (matchesKeybind(event, s.keyDelete)) { event.preventDefault(); state.setVideoStatusesBatch(batchIds, 'delete'); return; }
+          if (matchesKeybind(event, s.keySkip)) { event.preventDefault(); state.setVideoStatusesBatch(batchIds, 'skipped'); return; }
+          if (matchesKeybind(event, s.keyReset)) { event.preventDefault(); state.setVideoStatusesBatch(batchIds, 'pending'); return; }
+        } else if (hoveredId) {
+          const hoveredVideo = state.videos.find((v) => v.id === hoveredId);
+          if (hoveredVideo) {
+            if (matchesKeybind(event, s.keyKeep)) {
+              event.preventDefault();
+              state.setVideoStatus(hoveredVideo.id, hoveredVideo.status === 'keep' ? 'pending' : 'keep');
+              return;
+            }
+            if (matchesKeybind(event, s.keyDelete)) {
+              event.preventDefault();
+              state.setVideoStatus(hoveredVideo.id, hoveredVideo.status === 'delete' ? 'pending' : 'delete');
+              return;
+            }
+            if (matchesKeybind(event, s.keySkip)) {
+              event.preventDefault();
+              state.setVideoStatus(hoveredVideo.id, hoveredVideo.status === 'skipped' ? 'pending' : 'skipped');
+              return;
+            }
+            if (matchesKeybind(event, s.keyReset)) {
+              event.preventDefault();
+              state.setVideoStatus(hoveredVideo.id, 'pending');
+              return;
+            }
+          }
         }
       }
 
@@ -1008,7 +1050,18 @@ export default function GridMode({ onReviewFolder, onRegenerateThumbnails }: Gri
   }, [contextMenuVideo, handleCardPlay, handleCopyPath, onRegenerateThumbnails, resetEverything, setVideoStatusesBatch]);
 
   return (
-    <div className="grid-mode" ref={containerRef} tabIndex={-1}>
+    <div
+      className="grid-mode"
+      ref={containerRef}
+      tabIndex={-1}
+      onMouseOver={(event) => {
+        const card = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-video-id]');
+        hoveredVideoIdRef.current = card?.dataset.videoId ?? null;
+      }}
+      onMouseLeave={() => {
+        hoveredVideoIdRef.current = null;
+      }}
+    >
       <div className="grid-toolbar">
         <span className="grid-result-count">
           {formatMediaCountSummary(activeFilteredVideos, searchQuery.trim() ? activeVideos : undefined, activeVideos)}
