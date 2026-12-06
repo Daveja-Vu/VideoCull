@@ -1,3 +1,6 @@
+// Disable ONNX Runtime's built-in Microsoft telemetry before any native module loads.
+process.env.ORT_DISABLE_TELEMETRY = '1';
+
 const { app, crashReporter, dialog } = require('electron');
 const { configureAppProfile } = require('./profile-bootstrap');
 const { acquireEditionGuard, closeEditionGuard } = require('./edition-guard');

@@ -16,6 +16,8 @@ function getOrt() {
   if (cachedOrt === false) return null;
   if (cachedOrt) return cachedOrt;
   try {
+    // Must be set before loading onnxruntime-node so it never connects to mobile.events.data.microsoft.com.
+    process.env.ORT_DISABLE_TELEMETRY = '1';
     cachedOrt = require('onnxruntime-node');
     return cachedOrt;
   } catch (err) {
