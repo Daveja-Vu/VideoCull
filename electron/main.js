@@ -2889,7 +2889,7 @@ ipcMain.handle('delete-shoot-model', async (_event, modelId, hybridModels, optio
 });
 
 ipcMain.handle('group-photo-shoots', (_event, photos, options = {}) => powerManager.trackWork(async () => {
-  if (!Array.isArray(photos) || currentScanDirs.size === 0) {
+  if (!Array.isArray(photos) || libraryRegistry.rootCount() === 0) {
     return { status: 'error', error: 'No loaded photos to group.' };
   }
   const safePhotos = (await comparableVideos(photos)).filter((item) => isPhotoFile(item.path));
