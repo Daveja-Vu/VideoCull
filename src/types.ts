@@ -871,11 +871,15 @@ export interface VideoStore {
   setShootModels: (models: ShootModelStatus[]) => void;
   setShootActiveModelId: (modelId: string) => void;
   setShootGroupingTightness: (tightness: number) => void;
-  applyShootGroupingResult: (result: Pick<ShootGroupingResult, 'groups' | 'ungroupedIds' | 'usedAiModel' | 'activeModelId' | 'modelAvailable' | 'models'>, options?: { openView?: boolean }) => void;
+  applyShootGroupingResult: (result: Pick<ShootGroupingResult, 'groups' | 'ungroupedIds' | 'usedAiModel' | 'activeModelId' | 'modelAvailable' | 'models'>, options?: { openView?: boolean; preserveManual?: boolean }) => void;
   renameShootGroup: (groupId: string, name: string) => void;
+  createShootGroup: (name: string, photoIds: string[]) => string | null;
   mergeShootGroups: (sourceGroupId: string, targetGroupId: string) => void;
   removePhotoFromShootGroup: (groupId: string, photoId: string) => void;
+  removePhotosFromShootGroups: (photoIds: string[]) => void;
   movePhotoToShootGroup: (photoId: string, targetGroupId: string) => void;
+  movePhotosToShootGroup: (photoIds: string[], targetGroupId: string) => void;
+  addKeptPhotosToShoot: (target: { kind: 'existing'; groupId: string } | { kind: 'new'; name: string }) => { count: number; groupId: string; groupName: string } | null;
   reviewShootGroup: (groupId: string, startPhotoId?: string) => void;
   moveShootGroupToSubdirectory: (groupId: string, subfolderName: string) => Promise<boolean>;
   moveKeptVideosToFolder: (targetFolder: string) => Promise<boolean>;
@@ -1053,6 +1057,8 @@ export interface ShootGroup {
   photoIds: string[];
   avgSimilarity: number;
   dateRange: { start: number; end: number } | null;
+  /** True when the user manually created, renamed, merged, split, or edited this shoot. */
+  isManual?: boolean;
 }
 
 export interface ShootEmbeddingCacheStats {

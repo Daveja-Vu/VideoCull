@@ -1373,7 +1373,7 @@ export default function App() {
     return () => { unsub(); };
   }, []);
 
-  const handleGroupPhotoShoots = useCallback(async (options?: { useAiModel?: boolean; modelId?: string; skipAutoDownload?: boolean }) => {
+  const handleGroupPhotoShoots = useCallback(async (options?: { useAiModel?: boolean; modelId?: string; skipAutoDownload?: boolean; preserveManual?: boolean }) => {
     const api = window.electronAPI;
     if (!api?.groupPhotoShoots) return;
     const state = useStore.getState();
@@ -1454,7 +1454,10 @@ export default function App() {
         useGpuAcceleration,
       });
       if (result.status === 'ok') {
-        useStore.getState().applyShootGroupingResult(result, { openView: true });
+        useStore.getState().applyShootGroupingResult(result, {
+          openView: true,
+          preserveManual: options?.preserveManual ?? true,
+        });
       } else if (result.status === 'error') {
         pushToast({
           title: 'Shoot grouping failed',
@@ -1540,14 +1543,14 @@ export default function App() {
     }
   }, [handleDownloadAndRunShootAi, handleGroupPhotoShoots]);
 
-  const handleReclusterPhotoShoots = useCallback(async (tightness: number) => {
+  const handleReclusterPhotoShoots = useCallback(async (tightness: number, preserveManual = true) => {
     useStore.getState().setShootGroupingTightness(tightness);
     const api = window.electronAPI;
     if (!api?.reclusterPhotoShoots) return;
     try {
       const res = await api.reclusterPhotoShoots(tightness);
       if (res.status === 'ok') {
-        useStore.getState().applyShootGroupingResult(res, { openView: false });
+        useStore.getState().applyShootGroupingResult(res, { openView: false, preserveManual });
       }
     } catch {
       // ignore transient recluster error
@@ -1721,7 +1724,7 @@ export default function App() {
                 onRunShootGrouping={(opts) => void handleGroupPhotoShoots(opts)}
                 onDownloadAndRunAi={(modelId) => void handleDownloadAndRunShootAi(modelId)}
                 onSelectModel={(modelId) => void handleSelectShootModel(modelId)}
-                onRecluster={(val) => void handleReclusterPhotoShoots(val)}
+                onRecluster={(val, preserveManual) => void handleReclusterPhotoShoots(val, preserveManual)}
                 onCancelShootGrouping={() => void handleCancelShootGrouping()}
               />
             </div>

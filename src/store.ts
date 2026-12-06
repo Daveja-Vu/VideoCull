@@ -2519,19 +2519,58 @@ const useStore = create<VideoStore>((set, get) => ({
   setShootGroupingTightness: (shootGroupingTightness: number) => set({
     shootGroupingTightness: Math.max(0, Math.min(1, shootGroupingTightness)),
   }),
-  applyShootGroupingResult: (result: Pick<ShootGroupingResult, 'groups' | 'ungroupedIds' | 'usedAiModel' | 'activeModelId' | 'modelAvailable' | 'models'>, options?: { openView?: boolean }) => {
-    const groups = Array.isArray(result.groups) ? result.groups : [];
-    const ungroupedIds = Array.isArray(result.ungroupedIds) ? result.ungroupedIds : [];
+  applyShootGroupingResult: (
+    result: Pick<ShootGroupingResult, 'groups' | 'ungroupedIds' | 'usedAiModel' | 'activeModelId' | 'modelAvailable' | 'models'>,
+    options?: { openView?: boolean; preserveManual?: boolean },
+  ) => {
+    const incomingGroups = Array.isArray(result.groups) ? result.groups : [];
+    const incomingUngrouped = Array.isArray(result.ungroupedIds) ? result.ungroupedIds : [];
     const openView = options?.openView ?? true;
-    set((state) => ({
-      shootGroups: groups,
-      shootUngroupedIds: ungroupedIds,
-      shootGroupingUsedAiModel: Boolean(result.usedAiModel),
-      shootActiveModelId: result.activeModelId ?? state.shootActiveModelId,
-      shootModelAvailable: result.modelAvailable ?? state.shootModelAvailable,
-      shootModels: result.models ?? state.shootModels,
-      ...(openView ? { shootGroupsMode: true, duplicateGroupsMode: false, partialClipsMode: false } : {}),
-    }));
+    const preserveManual = options?.preserveManual ?? true;
+    set((state) => {
+      let finalGroups = incomingGroups;
+      let finalUngrouped = incomingUngrouped;
+
+      if (preserveManual) {
+        const existingPhotoIds = new Set(state.videos.filter((v) => isPhotoPath(v.path)).map((v) => v.id));
+        const manualGroups = state.shootGroups
+          .filter((g) => g.isManual)
+          .map((g) => ({
+            ...g,
+            photoIds: g.photoIds.filter((id) => existingPhotoIds.has(id)),
+          }))
+          .filter((g) => g.photoIds.length > 0);
+
+        if (manualGroups.length > 0) {
+          const lockedIds = new Set(manualGroups.flatMap((g) => g.photoIds));
+          const filteredAiGroups: ShootGroup[] = [];
+          const dissolvedIds: string[] = [];
+          for (const g of incomingGroups) {
+            const remaining = g.photoIds.filter((id) => !lockedIds.has(id));
+            if (remaining.length >= 2) {
+              filteredAiGroups.push({ ...g, photoIds: remaining });
+            } else {
+              dissolvedIds.push(...remaining);
+            }
+          }
+          finalGroups = [...manualGroups, ...filteredAiGroups];
+          finalUngrouped = uniqueVideoIds([
+            ...incomingUngrouped.filter((id) => !lockedIds.has(id)),
+            ...dissolvedIds,
+          ]);
+        }
+      }
+
+      return {
+        shootGroups: finalGroups,
+        shootUngroupedIds: finalUngrouped,
+        shootGroupingUsedAiModel: Boolean(result.usedAiModel),
+        shootActiveModelId: result.activeModelId ?? state.shootActiveModelId,
+        shootModelAvailable: result.modelAvailable ?? state.shootModelAvailable,
+        shootModels: result.models ?? state.shootModels,
+        ...(openView ? { shootGroupsMode: true, duplicateGroupsMode: false, partialClipsMode: false } : {}),
+      };
+    });
   },
   renameShootGroup: (groupId: string, name: string) => {
     const safeFolder = name
@@ -2541,9 +2580,80 @@ const useStore = create<VideoStore>((set, get) => ({
       .slice(0, 80) || 'Shoot';
     set((state) => ({
       shootGroups: state.shootGroups.map((group) => (
-        group.id === groupId ? { ...group, name, suggestedFolderName: safeFolder } : group
+        group.id === groupId ? { ...group, name, suggestedFolderName: safeFolder, isManual: true } : group
       )),
     }));
+  },
+  createShootGroup: (name: string, photoIds: string[]) => {
+    const state = get();
+    const videosById = new Map(state.videos.map((v) => [v.id, v]));
+    const validIds = uniqueVideoIds(photoIds).filter((id) => {
+      const v = videosById.get(id);
+      return Boolean(v && isPhotoPath(v.path));
+    });
+    if (validIds.length === 0) return null;
+
+    const trimmedName = name.trim() || `Shoot ${state.shootGroups.length + 1}`;
+    const safeFolder = trimmedName
+      .replace(/[<>:"/\\|?*\x00-\x1F]/g, '_')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 80) || 'Shoot';
+    const idSet = new Set(validIds);
+
+    let minDate = Infinity;
+    let maxDate = -Infinity;
+    for (const id of validIds) {
+      const v = videosById.get(id);
+      const ts = v ? (v.metadataDate || v.date) : 0;
+      if (ts > 0) {
+        if (ts < minDate) minDate = ts;
+        if (ts > maxDate) maxDate = ts;
+      }
+    }
+    const dateRange = Number.isFinite(minDate) && Number.isFinite(maxDate)
+      ? { start: minDate, end: maxDate }
+      : null;
+
+    const newGroupId = `shoot-manual-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const newGroup: ShootGroup = {
+      id: newGroupId,
+      name: trimmedName,
+      suggestedFolderName: safeFolder,
+      photoIds: validIds,
+      avgSimilarity: 100,
+      dateRange,
+      isManual: true,
+    };
+
+    const dissolvedLeftovers: string[] = [];
+    const remainingGroups: ShootGroup[] = [];
+    for (const group of state.shootGroups) {
+      const remaining = group.photoIds.filter((id) => !idSet.has(id));
+      const changed = remaining.length !== group.photoIds.length;
+      const minKeep = group.isManual ? 1 : 2;
+      if (remaining.length >= minKeep) {
+        remainingGroups.push(changed ? { ...group, photoIds: remaining, isManual: true } : group);
+      } else {
+        dissolvedLeftovers.push(...remaining);
+      }
+    }
+
+    const hadExistingGrouping = state.shootGroups.length > 0 || state.shootUngroupedIds.length > 0;
+    const baseUngrouped = hadExistingGrouping
+      ? state.shootUngroupedIds
+      : state.videos.filter((v) => isPhotoPath(v.path)).map((v) => v.id);
+
+    const nextUngrouped = uniqueVideoIds([
+      ...baseUngrouped.filter((id) => !idSet.has(id)),
+      ...dissolvedLeftovers,
+    ]);
+
+    set({
+      shootGroups: [newGroup, ...remainingGroups],
+      shootUngroupedIds: nextUngrouped,
+    });
+    return newGroupId;
   },
   mergeShootGroups: (sourceGroupId: string, targetGroupId: string) => {
     if (sourceGroupId === targetGroupId) return;
@@ -2565,7 +2675,7 @@ const useStore = create<VideoStore>((set, get) => ({
       return {
         shootGroups: state.shootGroups
           .filter((g) => g.id !== sourceGroupId)
-          .map((g) => (g.id === targetGroupId ? { ...g, photoIds: mergedIds, dateRange, avgSimilarity } : g)),
+          .map((g) => (g.id === targetGroupId ? { ...g, photoIds: mergedIds, dateRange, avgSimilarity, isManual: true } : g)),
       };
     });
   },
@@ -2581,8 +2691,9 @@ const useStore = create<VideoStore>((set, get) => ({
         }
         const remaining = group.photoIds.filter((id) => id !== photoId);
         if (remaining.length !== group.photoIds.length) removed = true;
-        if (remaining.length >= 2) {
-          nextGroups.push({ ...group, photoIds: remaining });
+        const minKeep = group.isManual ? 1 : 2;
+        if (remaining.length >= minKeep) {
+          nextGroups.push({ ...group, photoIds: remaining, isManual: true });
         } else {
           dissolvedLeftovers.push(...remaining);
         }
@@ -2594,7 +2705,38 @@ const useStore = create<VideoStore>((set, get) => ({
       };
     });
   },
+  removePhotosFromShootGroups: (photoIds: string[]) => {
+    const idSet = new Set(photoIds);
+    if (idSet.size === 0) return;
+    set((state) => {
+      const nextGroups: ShootGroup[] = [];
+      const dissolvedLeftovers: string[] = [];
+      let removedAny = false;
+      for (const group of state.shootGroups) {
+        const remaining = group.photoIds.filter((id) => !idSet.has(id));
+        const changed = remaining.length !== group.photoIds.length;
+        if (changed) removedAny = true;
+        const minKeep = group.isManual ? 1 : 2;
+        if (remaining.length >= minKeep) {
+          nextGroups.push(changed ? { ...group, photoIds: remaining, isManual: true } : group);
+        } else {
+          dissolvedLeftovers.push(...remaining);
+        }
+      }
+      if (!removedAny) return state;
+      return {
+        shootGroups: nextGroups,
+        shootUngroupedIds: uniqueVideoIds([...state.shootUngroupedIds, ...photoIds, ...dissolvedLeftovers]),
+      };
+    });
+  },
   movePhotoToShootGroup: (photoId: string, targetGroupId: string) => {
+    get().movePhotosToShootGroup([photoId], targetGroupId);
+  },
+  movePhotosToShootGroup: (photoIds: string[], targetGroupId: string) => {
+    const uniqueIds = uniqueVideoIds(photoIds);
+    if (uniqueIds.length === 0) return;
+    const idSet = new Set(uniqueIds);
     set((state) => {
       const targetExists = state.shootGroups.some((g) => g.id === targetGroupId);
       if (!targetExists) return state;
@@ -2602,19 +2744,21 @@ const useStore = create<VideoStore>((set, get) => ({
       const nextGroups: ShootGroup[] = [];
       for (const group of state.shootGroups) {
         if (group.id === targetGroupId) {
-          const nextIds = group.photoIds.includes(photoId) ? group.photoIds : [...group.photoIds, photoId];
-          nextGroups.push({ ...group, photoIds: nextIds });
+          const nextIds = uniqueVideoIds([...group.photoIds, ...uniqueIds]);
+          nextGroups.push({ ...group, photoIds: nextIds, isManual: true });
         } else {
-          const remaining = group.photoIds.filter((id) => id !== photoId);
-          if (remaining.length >= 2) {
-            nextGroups.push({ ...group, photoIds: remaining });
+          const remaining = group.photoIds.filter((id) => !idSet.has(id));
+          const changed = remaining.length !== group.photoIds.length;
+          const minKeep = group.isManual ? 1 : 2;
+          if (remaining.length >= minKeep) {
+            nextGroups.push(changed ? { ...group, photoIds: remaining, isManual: true } : group);
           } else {
             dissolvedLeftovers.push(...remaining);
           }
         }
       }
       const nextUngrouped = uniqueVideoIds([
-        ...state.shootUngroupedIds.filter((id) => id !== photoId),
+        ...state.shootUngroupedIds.filter((id) => !idSet.has(id)),
         ...dissolvedLeftovers,
       ]);
       return {
@@ -2622,6 +2766,31 @@ const useStore = create<VideoStore>((set, get) => ({
         shootUngroupedIds: nextUngrouped,
       };
     });
+  },
+  addKeptPhotosToShoot: (target) => {
+    const state = get();
+    const keptPhotoIds = state.videos
+      .filter((v) => v.status === 'keep' && isPhotoPath(v.path))
+      .map((v) => v.id);
+    if (keptPhotoIds.length === 0) return null;
+
+    let groupId: string | null = null;
+    let groupName = '';
+    if (target.kind === 'new') {
+      groupId = get().createShootGroup(target.name, keptPhotoIds);
+      if (!groupId) return null;
+      groupName = get().shootGroups.find((g) => g.id === groupId)?.name ?? target.name.trim();
+    } else {
+      const existing = state.shootGroups.find((g) => g.id === target.groupId);
+      if (!existing) return null;
+      get().movePhotosToShootGroup(keptPhotoIds, existing.id);
+      groupId = existing.id;
+      groupName = existing.name;
+    }
+
+    // Clear the Keep mark on the photos now that they've been filed into a shoot.
+    get().setVideoStatusesBatch(keptPhotoIds, 'pending');
+    return { count: keptPhotoIds.length, groupId, groupName };
   },
   reviewShootGroup: (groupId: string, startPhotoId?: string) => {
     const state = get();

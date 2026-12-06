@@ -1,17 +1,17 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import useStore from '../store';
 import { formatDate, isWebRenderablePhoto } from '../utils';
 import type { ShootGroup, Video } from '../types';
 import {
-  ArrowLeft, Check, Download, FolderInput, Layers, Merge, Play, RefreshCw, Sparkles, Trash2, X,
+  ArrowLeft, Check, CheckSquare, Download, FolderInput, Layers, Merge, Play, Plus, RefreshCw, Scissors, Sparkles, Square, Trash2, X,
 } from 'lucide-react';
 import './ShootGroupsView.css';
 
 interface ShootGroupsViewProps {
-  onRunShootGrouping: (options?: { useAiModel?: boolean; modelId?: string }) => void;
+  onRunShootGrouping: (options?: { useAiModel?: boolean; modelId?: string; preserveManual?: boolean }) => void;
   onDownloadAndRunAi: (modelId?: string) => void;
   onSelectModel?: (modelId: string) => void;
-  onRecluster: (tightness: number) => void;
+  onRecluster: (tightness: number, preserveManual?: boolean) => void;
   onCancelShootGrouping: () => void;
 }
 
@@ -57,9 +57,12 @@ export default function ShootGroupsView({
   const progress = useStore((s) => s.shootGroupingProgress);
   const setShootGroupsMode = useStore((s) => s.setShootGroupsMode);
   const renameShootGroup = useStore((s) => s.renameShootGroup);
+  const createShootGroup = useStore((s) => s.createShootGroup);
   const mergeShootGroups = useStore((s) => s.mergeShootGroups);
   const removePhotoFromShootGroup = useStore((s) => s.removePhotoFromShootGroup);
+  const removePhotosFromShootGroups = useStore((s) => s.removePhotosFromShootGroups);
   const movePhotoToShootGroup = useStore((s) => s.movePhotoToShootGroup);
+  const movePhotosToShootGroup = useStore((s) => s.movePhotosToShootGroup);
   const reviewShootGroup = useStore((s) => s.reviewShootGroup);
   const moveShootGroupToSubdirectory = useStore((s) => s.moveShootGroupToSubdirectory);
   const setVideoStatusesBatch = useStore((s) => s.setVideoStatusesBatch);
@@ -71,6 +74,11 @@ export default function ShootGroupsView({
   const [busyMoveGroupId, setBusyMoveGroupId] = useState<string | null>(null);
   const [showUngrouped, setShowUngrouped] = useState(true);
   const [expandedGroupIds, setExpandedGroupIds] = useState<Record<string, boolean>>({});
+  const [preserveManualOnRescan, setPreserveManualOnRescan] = useState(true);
+  const [selectedPhotoIds, setSelectedPhotoIds] = useState<Set<string>>(() => new Set());
+  const lastSelectedRef = useRef<{ groupId: string; photoId: string } | null>(null);
+  const [dragPhotoIds, setDragPhotoIds] = useState<string[] | null>(null);
+  const [dragOverTarget, setDragOverTarget] = useState<string | null>(null);
   const INITIAL_VISIBLE_PHOTOS = 12;
 
   const videosById = useMemo(() => new Map(videos.map((v) => [v.id, v])), [videos]);
@@ -98,6 +106,142 @@ export default function ShootGroupsView({
     () => resolvedGroups.reduce((sum, g) => sum + g.photos.length, 0),
     [resolvedGroups],
   );
+
+  const hasManualEdits = useMemo(
+    () => resolvedGroups.some((g) => Boolean(g.isManual)),
+    [resolvedGroups],
+  );
+
+  useEffect(() => {
+    if (selectedPhotoIds.size === 0) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
+      setSelectedPhotoIds(new Set());
+      lastSelectedRef.current = null;
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedPhotoIds.size]);
+
+  const togglePhotoSelection = (groupId: string, photoId: string, orderedIds: string[], shiftKey: boolean) => {
+    setSelectedPhotoIds((prev) => {
+      const next = new Set(prev);
+      if (shiftKey && lastSelectedRef.current && lastSelectedRef.current.groupId === groupId) {
+        const startIdx = orderedIds.indexOf(lastSelectedRef.current.photoId);
+        const endIdx = orderedIds.indexOf(photoId);
+        if (startIdx >= 0 && endIdx >= 0) {
+          const [lo, hi] = startIdx < endIdx ? [startIdx, endIdx] : [endIdx, startIdx];
+          for (let i = lo; i <= hi; i += 1) {
+            const id = orderedIds[i];
+            if (id) next.add(id);
+          }
+          return next;
+        }
+      }
+      if (next.has(photoId)) next.delete(photoId);
+      else next.add(photoId);
+      return next;
+    });
+    lastSelectedRef.current = { groupId, photoId };
+  };
+
+  const clearSelection = () => {
+    setSelectedPhotoIds(new Set());
+    lastSelectedRef.current = null;
+  };
+
+  const handlePhotoDragStart = (e: React.DragEvent, photoId: string) => {
+    const ids = selectedPhotoIds.has(photoId) ? Array.from(selectedPhotoIds) : [photoId];
+    setDragPhotoIds(ids);
+    e.dataTransfer.effectAllowed = 'move';
+    try {
+      e.dataTransfer.setData('application/x-videocull-photos', JSON.stringify(ids));
+      e.dataTransfer.setData('text/plain', ids.join(','));
+    } catch {
+      // ignore synthetic drag events without full dataTransfer
+    }
+  };
+
+  const handlePhotoDragEnd = () => {
+    setDragPhotoIds(null);
+    setDragOverTarget(null);
+  };
+
+  const extractDraggedIds = (e: React.DragEvent): string[] => {
+    if (dragPhotoIds && dragPhotoIds.length > 0) return dragPhotoIds;
+    try {
+      const raw = e.dataTransfer.getData('application/x-videocull-photos');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed.filter((id): id is string => typeof id === 'string');
+      }
+    } catch {
+      // ignore parse failure
+    }
+    return [];
+  };
+
+  const handleDropOnTarget = (e: React.DragEvent, targetId: string) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const ids = extractDraggedIds(e);
+    setDragPhotoIds(null);
+    setDragOverTarget(null);
+    if (ids.length === 0) return;
+
+    if (targetId === '__new__') {
+      const defaultName = `Shoot ${resolvedGroups.length + 1}`;
+      const createdId = createShootGroup(defaultName, ids);
+      if (createdId) {
+        clearSelection();
+        pushToast({
+          title: `Created "${defaultName}"`,
+          detail: `Moved ${ids.length} ${ids.length === 1 ? 'photo' : 'photos'} into a new shoot set.`,
+          kind: 'success',
+        });
+      }
+      return;
+    }
+
+    if (targetId === '__ungrouped__') {
+      removePhotosFromShootGroups(ids);
+      clearSelection();
+      return;
+    }
+
+    movePhotosToShootGroup(ids, targetId);
+    clearSelection();
+  };
+
+  const handleSplitSelectedToNewShoot = () => {
+    const ids = Array.from(selectedPhotoIds);
+    if (ids.length === 0) return;
+    const defaultName = `Shoot ${resolvedGroups.length + 1}`;
+    const createdId = createShootGroup(defaultName, ids);
+    if (createdId) {
+      clearSelection();
+      pushToast({
+        title: `Created "${defaultName}"`,
+        detail: `Split ${ids.length} ${ids.length === 1 ? 'photo' : 'photos'} into a new shoot set.`,
+        kind: 'success',
+      });
+    }
+  };
+
+  const handleMoveSelectedToShoot = (targetGroupId: string) => {
+    const ids = Array.from(selectedPhotoIds);
+    if (ids.length === 0 || !targetGroupId) return;
+    movePhotosToShootGroup(ids, targetGroupId);
+    clearSelection();
+  };
+
+  const handleUngroupSelected = () => {
+    const ids = Array.from(selectedPhotoIds);
+    if (ids.length === 0) return;
+    removePhotosFromShootGroups(ids);
+    clearSelection();
+  };
 
   const openMovePrompt = (group: ShootGroup) => {
     setMovingGroupId(group.id);
@@ -185,17 +329,32 @@ export default function ShootGroupsView({
               step={5}
               value={Math.round(tightness * 100)}
               disabled={isGrouping}
-              onChange={(e) => onRecluster(Number(e.target.value) / 100)}
+              onChange={(e) => onRecluster(Number(e.target.value) / 100, preserveManualOnRescan)}
               aria-label="Shoot grouping tightness"
             />
             <span className="shoot-tightness-label">Strict</span>
           </label>
+          {hasManualEdits && (
+            <label
+              className="shoot-preserve-manual-toggle"
+              title="When checked, Re-scan and Tightness keep your manually created or edited shoots intact. Uncheck to re-cluster everything from scratch."
+            >
+              <input
+                type="checkbox"
+                checked={preserveManualOnRescan}
+                onChange={(e) => setPreserveManualOnRescan(e.target.checked)}
+              />
+              <span>Keep manual edits</span>
+            </label>
+          )}
           <button
             type="button"
             className="btn btn-outline btn-sm"
             disabled={isGrouping}
-            onClick={() => onRunShootGrouping()}
-            title="Re-analyze photos and refresh shoot sets"
+            onClick={() => onRunShootGrouping({ preserveManual: preserveManualOnRescan })}
+            title={hasManualEdits && !preserveManualOnRescan
+              ? 'Re-analyze all photos from scratch (overwrites manual shoot edits)'
+              : 'Re-analyze photos and refresh shoot sets'}
           >
             <RefreshCw size={13} />
             Re-scan
@@ -252,6 +411,28 @@ export default function ShootGroupsView({
       )}
 
       <div className="shoot-groups-body">
+        {dragPhotoIds && dragPhotoIds.length > 0 && (
+          <div
+            className={`shoot-new-dropzone ${dragOverTarget === '__new__' ? 'is-drag-over' : ''}`}
+            onDragOver={(e) => {
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'move';
+              if (dragOverTarget !== '__new__') setDragOverTarget('__new__');
+            }}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                setDragOverTarget((cur) => (cur === '__new__' ? null : cur));
+              }
+            }}
+            onDrop={(e) => handleDropOnTarget(e, '__new__')}
+          >
+            <Plus size={15} />
+            <span>
+              Drop {dragPhotoIds.length === 1 ? 'photo' : `${dragPhotoIds.length} photos`} here to create a new shoot set
+            </span>
+          </div>
+        )}
+
         {!isGrouping && resolvedGroups.length === 0 && (
           <div className="shoot-groups-empty">
             <Layers size={28} />
@@ -272,7 +453,22 @@ export default function ShootGroupsView({
           const isBusyMoving = busyMoveGroupId === group.id;
 
           return (
-            <section key={group.id} className="shoot-group-card">
+            <section
+              key={group.id}
+              className={`shoot-group-card ${dragOverTarget === group.id ? 'is-drag-over' : ''}`}
+              onDragOver={(e) => {
+                if (!dragPhotoIds) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'move';
+                if (dragOverTarget !== group.id) setDragOverTarget(group.id);
+              }}
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                  setDragOverTarget((cur) => (cur === group.id ? null : cur));
+                }
+              }}
+              onDrop={(e) => handleDropOnTarget(e, group.id)}
+            >
               <div className="shoot-group-card-header">
                 <div className="shoot-group-meta">
                   <input
@@ -289,8 +485,12 @@ export default function ShootGroupsView({
                     }}
                     aria-label={`Shoot set name for ${group.name || `Shoot ${groupIndex + 1}`}`}
                   />
-                  <span className="shoot-meta-pill">{group.photos.length} photos</span>
-                  <span className="shoot-meta-pill">{group.avgSimilarity}% match</span>
+                  <span className="shoot-meta-pill">{group.photos.length} {group.photos.length === 1 ? 'photo' : 'photos'}</span>
+                  {group.isManual ? (
+                    <span className="shoot-meta-pill shoot-meta-pill-manual" title="Manually created or edited shoot">Manual</span>
+                  ) : (
+                    <span className="shoot-meta-pill">{group.avgSimilarity}% match</span>
+                  )}
                   {dateSpan && <span className="shoot-meta-pill">{dateSpan}</span>}
                   {(keepCount > 0 || deleteCount > 0) && (
                     <span className="shoot-meta-pill">
@@ -408,54 +608,84 @@ export default function ShootGroupsView({
               )}
 
               <div className="shoot-photo-strip">
-                {(expandedGroupIds[group.id] ? group.photos : group.photos.slice(0, INITIAL_VISIBLE_PHOTOS)).map((photo) => {
-                  const thumbSrc = getPhotoThumbSrc(photo);
-                  return (
-                    <div key={photo.id} className={`shoot-photo-tile status-${photo.status}`}>
-                      <button
-                        type="button"
-                        className="shoot-photo-thumb-btn"
-                        onClick={() => reviewShootGroup(group.id, photo.id)}
-                        title={`Review ${photo.filename}`}
+                {(() => {
+                  const visiblePhotos = expandedGroupIds[group.id] ? group.photos : group.photos.slice(0, INITIAL_VISIBLE_PHOTOS);
+                  const orderedIds = group.photos.map((p) => p.id);
+                  return visiblePhotos.map((photo) => {
+                    const thumbSrc = getPhotoThumbSrc(photo);
+                    const isSelected = selectedPhotoIds.has(photo.id);
+                    return (
+                      <div
+                        key={photo.id}
+                        className={`shoot-photo-tile status-${photo.status} ${isSelected ? 'is-selected' : ''} ${selectedPhotoIds.size > 0 ? 'selection-active' : ''}`}
+                        draggable
+                        onDragStart={(e) => handlePhotoDragStart(e, photo.id)}
+                        onDragEnd={handlePhotoDragEnd}
                       >
-                        {thumbSrc ? (
-                          <img src={thumbSrc} alt={photo.filename} loading="lazy" />
-                        ) : (
-                          <span className="shoot-photo-placeholder">No preview</span>
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        className="shoot-photo-remove-btn"
-                        title="Remove photo from this shoot set"
-                        aria-label={`Remove ${photo.filename} from ${group.name}`}
-                        onClick={() => removePhotoFromShootGroup(group.id, photo.id)}
-                      >
-                        <X size={11} />
-                      </button>
-                      <div className="shoot-photo-caption" title={photo.filename}>
-                        <span className="shoot-photo-name">{photo.filename}</span>
-                        {resolvedGroups.length > 1 && (
-                          <select
-                            className="shoot-photo-reassign"
-                            value=""
-                            aria-label={`Move ${photo.filename} to another set`}
-                            onChange={(e) => {
-                              if (e.target.value) movePhotoToShootGroup(photo.id, e.target.value);
-                            }}
-                          >
-                            <option value="">Move...</option>
-                            {resolvedGroups
-                              .filter((other) => other.id !== group.id)
-                              .map((other) => (
-                                <option key={other.id} value={other.id}>{other.name}</option>
-                              ))}
-                          </select>
-                        )}
+                        <button
+                          type="button"
+                          className="shoot-photo-thumb-btn"
+                          onClick={(e) => {
+                            if (e.shiftKey || selectedPhotoIds.size > 0) {
+                              togglePhotoSelection(group.id, photo.id, orderedIds, e.shiftKey);
+                              return;
+                            }
+                            reviewShootGroup(group.id, photo.id);
+                          }}
+                          title={selectedPhotoIds.size > 0 ? `Select ${photo.filename}` : `Review ${photo.filename} (drag to move between shoots)`}
+                        >
+                          {thumbSrc ? (
+                            <img src={thumbSrc} alt={photo.filename} loading="lazy" draggable={false} />
+                          ) : (
+                            <span className="shoot-photo-placeholder">No preview</span>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          className={`shoot-photo-select-btn ${isSelected ? 'is-selected' : ''}`}
+                          title={isSelected ? `Deselect ${photo.filename}` : `Select ${photo.filename} (Shift+click for range)`}
+                          aria-label={isSelected ? `Deselect ${photo.filename}` : `Select ${photo.filename}`}
+                          aria-pressed={isSelected}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            togglePhotoSelection(group.id, photo.id, orderedIds, e.shiftKey);
+                          }}
+                        >
+                          {isSelected ? <CheckSquare size={14} /> : <Square size={14} />}
+                        </button>
+                        <button
+                          type="button"
+                          className="shoot-photo-remove-btn"
+                          title="Remove photo from this shoot set"
+                          aria-label={`Remove ${photo.filename} from ${group.name}`}
+                          onClick={() => removePhotoFromShootGroup(group.id, photo.id)}
+                        >
+                          <X size={11} />
+                        </button>
+                        <div className="shoot-photo-caption" title={photo.filename}>
+                          <span className="shoot-photo-name">{photo.filename}</span>
+                          {resolvedGroups.length > 1 && (
+                            <select
+                              className="shoot-photo-reassign"
+                              value=""
+                              aria-label={`Move ${photo.filename} to another set`}
+                              onChange={(e) => {
+                                if (e.target.value) movePhotoToShootGroup(photo.id, e.target.value);
+                              }}
+                            >
+                              <option value="">Move...</option>
+                              {resolvedGroups
+                                .filter((other) => other.id !== group.id)
+                                .map((other) => (
+                                  <option key={other.id} value={other.id}>{other.name}</option>
+                                ))}
+                            </select>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
+                    );
+                  });
+                })()}
               </div>
               {group.photos.length > INITIAL_VISIBLE_PHOTOS && (
                 <div className="shoot-group-more-row">
@@ -474,8 +704,22 @@ export default function ShootGroupsView({
           );
         })}
 
-        {ungroupedPhotos.length > 0 && (
-          <section className="shoot-group-card shoot-ungrouped-card">
+        {(ungroupedPhotos.length > 0 || (dragPhotoIds && dragPhotoIds.length > 0)) && (
+          <section
+            className={`shoot-group-card shoot-ungrouped-card ${dragOverTarget === '__ungrouped__' ? 'is-drag-over' : ''}`}
+            onDragOver={(e) => {
+              if (!dragPhotoIds) return;
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'move';
+              if (dragOverTarget !== '__ungrouped__') setDragOverTarget('__ungrouped__');
+            }}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                setDragOverTarget((cur) => (cur === '__ungrouped__' ? null : cur));
+              }
+            }}
+            onDrop={(e) => handleDropOnTarget(e, '__ungrouped__')}
+          >
             <div className="shoot-group-card-header">
               <div className="shoot-group-meta">
                 <button
@@ -489,60 +733,143 @@ export default function ShootGroupsView({
                 </button>
               </div>
               <div className="shoot-group-actions">
-                <button
-                  type="button"
-                  className="btn btn-outline btn-sm"
-                  onClick={() => reviewShootGroup('__ungrouped__')}
-                >
-                  <Play size={13} />
-                  Review Ungrouped
-                </button>
+                {ungroupedPhotos.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-sm"
+                    onClick={() => reviewShootGroup('__ungrouped__')}
+                  >
+                    <Play size={13} />
+                    Review Ungrouped
+                  </button>
+                )}
               </div>
             </div>
-            {showUngrouped && (
+            {showUngrouped && ungroupedPhotos.length > 0 && (
               <div className="shoot-photo-strip">
-                {ungroupedPhotos.map((photo) => {
-                  const thumbSrc = getPhotoThumbSrc(photo);
-                  return (
-                    <div key={photo.id} className={`shoot-photo-tile status-${photo.status}`}>
-                      <button
-                        type="button"
-                        className="shoot-photo-thumb-btn"
-                        onClick={() => reviewShootGroup('__ungrouped__', photo.id)}
-                        title={`Review ${photo.filename}`}
+                {(() => {
+                  const orderedIds = ungroupedPhotos.map((p) => p.id);
+                  return ungroupedPhotos.map((photo) => {
+                    const thumbSrc = getPhotoThumbSrc(photo);
+                    const isSelected = selectedPhotoIds.has(photo.id);
+                    return (
+                      <div
+                        key={photo.id}
+                        className={`shoot-photo-tile status-${photo.status} ${isSelected ? 'is-selected' : ''} ${selectedPhotoIds.size > 0 ? 'selection-active' : ''}`}
+                        draggable
+                        onDragStart={(e) => handlePhotoDragStart(e, photo.id)}
+                        onDragEnd={handlePhotoDragEnd}
                       >
-                        {thumbSrc ? (
-                          <img src={thumbSrc} alt={photo.filename} loading="lazy" />
-                        ) : (
-                          <span className="shoot-photo-placeholder">No preview</span>
-                        )}
-                      </button>
-                      <div className="shoot-photo-caption" title={photo.filename}>
-                        <span className="shoot-photo-name">{photo.filename}</span>
-                        {resolvedGroups.length > 0 && (
-                          <select
-                            className="shoot-photo-reassign"
-                            value=""
-                            aria-label={`Assign ${photo.filename} to a shoot set`}
-                            onChange={(e) => {
-                              if (e.target.value) movePhotoToShootGroup(photo.id, e.target.value);
-                            }}
-                          >
-                            <option value="">Add to...</option>
-                            {resolvedGroups.map((group) => (
-                              <option key={group.id} value={group.id}>{group.name}</option>
-                            ))}
-                          </select>
-                        )}
+                        <button
+                          type="button"
+                          className="shoot-photo-thumb-btn"
+                          onClick={(e) => {
+                            if (e.shiftKey || selectedPhotoIds.size > 0) {
+                              togglePhotoSelection('__ungrouped__', photo.id, orderedIds, e.shiftKey);
+                              return;
+                            }
+                            reviewShootGroup('__ungrouped__', photo.id);
+                          }}
+                          title={selectedPhotoIds.size > 0 ? `Select ${photo.filename}` : `Review ${photo.filename} (drag into a shoot)`}
+                        >
+                          {thumbSrc ? (
+                            <img src={thumbSrc} alt={photo.filename} loading="lazy" draggable={false} />
+                          ) : (
+                            <span className="shoot-photo-placeholder">No preview</span>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          className={`shoot-photo-select-btn ${isSelected ? 'is-selected' : ''}`}
+                          title={isSelected ? `Deselect ${photo.filename}` : `Select ${photo.filename} (Shift+click for range)`}
+                          aria-label={isSelected ? `Deselect ${photo.filename}` : `Select ${photo.filename}`}
+                          aria-pressed={isSelected}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            togglePhotoSelection('__ungrouped__', photo.id, orderedIds, e.shiftKey);
+                          }}
+                        >
+                          {isSelected ? <CheckSquare size={14} /> : <Square size={14} />}
+                        </button>
+                        <div className="shoot-photo-caption" title={photo.filename}>
+                          <span className="shoot-photo-name">{photo.filename}</span>
+                          {resolvedGroups.length > 0 && (
+                            <select
+                              className="shoot-photo-reassign"
+                              value=""
+                              aria-label={`Assign ${photo.filename} to a shoot set`}
+                              onChange={(e) => {
+                                if (e.target.value) movePhotoToShootGroup(photo.id, e.target.value);
+                              }}
+                            >
+                              <option value="">Add to...</option>
+                              {resolvedGroups.map((group) => (
+                                <option key={group.id} value={group.id}>{group.name}</option>
+                              ))}
+                            </select>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
+                    );
+                  });
+                })()}
               </div>
             )}
           </section>
         )}
       </div>
+
+      {selectedPhotoIds.size > 0 && (
+        <div className="shoot-selection-bar" role="region" aria-label="Selected shoot photos actions">
+          <span className="shoot-selection-count">
+            {selectedPhotoIds.size} {selectedPhotoIds.size === 1 ? 'photo' : 'photos'} selected
+          </span>
+          <div className="shoot-selection-actions">
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={handleSplitSelectedToNewShoot}
+              title="Create a new shoot set containing the selected photos"
+            >
+              <Scissors size={13} />
+              Split into New Shoot
+            </button>
+            {resolvedGroups.length > 0 && (
+              <select
+                className="shoot-merge-select"
+                value=""
+                aria-label="Move selected photos to an existing shoot"
+                onChange={(e) => {
+                  if (e.target.value) handleMoveSelectedToShoot(e.target.value);
+                }}
+              >
+                <option value="">Move to shoot...</option>
+                {resolvedGroups.map((group) => (
+                  <option key={group.id} value={group.id}>
+                    {group.name} ({group.photos.length})
+                  </option>
+                ))}
+              </select>
+            )}
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              onClick={handleUngroupSelected}
+              title="Remove selected photos from their shoot sets"
+            >
+              Ungroup
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={clearSelection}
+              title="Clear selection (Esc)"
+            >
+              Clear
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -957,7 +957,12 @@ export default function Sidebar({
   const setIsDeleting = useStore((s) => s.setIsDeleting);
   const moveKeptVideosToFolder = useStore((s) => s.moveKeptVideosToFolder);
   const copyKeptVideosToFolder = useStore((s) => s.copyKeptVideosToFolder);
+  const shootGroups = useStore((s) => s.shootGroups);
+  const addKeptPhotosToShoot = useStore((s) => s.addKeptPhotosToShoot);
   const [isTransferringKept, setIsTransferringKept] = useState<'move' | 'copy' | null>(null);
+  const [showKeptShootPicker, setShowKeptShootPicker] = useState(false);
+  const [keptShootTarget, setKeptShootTarget] = useState<string>('__new__');
+  const [keptNewShootName, setKeptNewShootName] = useState('');
   const [showRecents, setShowRecents] = useState(false);
   const switcherRef = useRef<HTMLButtonElement>(null);
   const [switcherAt, setSwitcherAt] = useState<{ x: number; y: number } | null>(null);
@@ -1076,36 +1081,124 @@ export default function Sidebar({
     }
   };
 
+  const keptPhotoCount = useStore((s) => s.videos.reduce((count, v) => (v.status === 'keep' && isPhotoPath(v.path) ? count + 1 : count), 0));
+
+  const openKeptShootPicker = () => {
+    setKeptShootTarget(shootGroups.length > 0 ? shootGroups[0]!.id : '__new__');
+    setKeptNewShootName(`Shoot ${shootGroups.length + 1}`);
+    setShowKeptShootPicker((prev) => !prev);
+  };
+
+  const confirmAddKeptToShoot = () => {
+    if (keptPhotoCount === 0) return;
+    const result = keptShootTarget === '__new__'
+      ? addKeptPhotosToShoot({ kind: 'new', name: keptNewShootName.trim() || `Shoot ${shootGroups.length + 1}` })
+      : addKeptPhotosToShoot({ kind: 'existing', groupId: keptShootTarget });
+    if (!result) return;
+    setShowKeptShootPicker(false);
+    setKeptNewShootName('');
+    onNotify({
+      title: `Added ${result.count} ${result.count === 1 ? 'photo' : 'photos'} to "${result.groupName}"`,
+      detail: 'Cleared Keep mark on added photos.',
+      kind: 'success',
+      ...(!shootGroupsMode ? { actionLabel: 'View Shoots', action: () => setShootGroupsMode(true) } : {}),
+    });
+  };
+
   const keepCard = stats.total > 0 && stats.keep > 0 ? (
-    <div className="sidebar-keep-card">
-      <Check size={15} aria-hidden="true" />
-      <span className="sidebar-keep-summary">
-        <span className="sidebar-keep-count">{stats.keep.toLocaleString()} kept</span>
-      </span>
-      <div className="sidebar-keep-actions">
-        <button
-          type="button"
-          className="sidebar-keep-btn"
-          onClick={() => void handleKeepTransfer('move')}
-          disabled={isTransferringKept !== null || isScanning || isDeleting}
-          title="Move all Keep-marked files to a chosen folder (can be undone)"
-          aria-label={`Move ${stats.keep} kept files to folder`}
-        >
-          <FolderInput size={12} aria-hidden="true" />
-          {isTransferringKept === 'move' ? 'Moving...' : 'Move'}
-        </button>
-        <button
-          type="button"
-          className="sidebar-keep-btn"
-          onClick={() => void handleKeepTransfer('copy')}
-          disabled={isTransferringKept !== null || isScanning || isDeleting}
-          title="Copy all Keep-marked files to a chosen folder"
-          aria-label={`Copy ${stats.keep} kept files to folder`}
-        >
-          <Copy size={12} aria-hidden="true" />
-          {isTransferringKept === 'copy' ? 'Copying...' : 'Copy'}
-        </button>
+    <div className="sidebar-keep-card-shell">
+      <div className="sidebar-keep-card">
+        <Check size={15} aria-hidden="true" />
+        <span className="sidebar-keep-summary">
+          <span className="sidebar-keep-count">{stats.keep.toLocaleString()} kept</span>
+        </span>
+        <div className="sidebar-keep-actions">
+          {keptPhotoCount > 0 && (
+            <button
+              type="button"
+              className={`sidebar-keep-btn ${showKeptShootPicker ? 'is-active' : ''}`}
+              onClick={openKeptShootPicker}
+              disabled={isTransferringKept !== null || isScanning || isDeleting}
+              title={`Add ${keptPhotoCount} kept ${keptPhotoCount === 1 ? 'photo' : 'photos'} to a new or existing shoot (clears Keep mark)`}
+              aria-label={`Add ${keptPhotoCount} kept photos to shoot`}
+              aria-expanded={showKeptShootPicker}
+            >
+              <Layers size={12} aria-hidden="true" />
+              Shoot
+            </button>
+          )}
+          <button
+            type="button"
+            className="sidebar-keep-btn"
+            onClick={() => void handleKeepTransfer('move')}
+            disabled={isTransferringKept !== null || isScanning || isDeleting}
+            title="Move all Keep-marked files to a chosen folder (can be undone)"
+            aria-label={`Move ${stats.keep} kept files to folder`}
+          >
+            <FolderInput size={12} aria-hidden="true" />
+            {isTransferringKept === 'move' ? 'Moving...' : 'Move'}
+          </button>
+          <button
+            type="button"
+            className="sidebar-keep-btn"
+            onClick={() => void handleKeepTransfer('copy')}
+            disabled={isTransferringKept !== null || isScanning || isDeleting}
+            title="Copy all Keep-marked files to a chosen folder"
+            aria-label={`Copy ${stats.keep} kept files to folder`}
+          >
+            <Copy size={12} aria-hidden="true" />
+            {isTransferringKept === 'copy' ? 'Copying...' : 'Copy'}
+          </button>
+        </div>
       </div>
+      {showKeptShootPicker && keptPhotoCount > 0 && (
+        <div className="sidebar-keep-shoot-picker">
+          <select
+            className="sidebar-select sidebar-keep-shoot-select"
+            aria-label="Target shoot for kept photos"
+            value={keptShootTarget}
+            onChange={(e) => setKeptShootTarget(e.target.value)}
+          >
+            <option value="__new__">+ New shoot...</option>
+            {shootGroups.map((group) => (
+              <option key={group.id} value={group.id}>
+                {group.name} ({group.photoIds.length})
+              </option>
+            ))}
+          </select>
+          {keptShootTarget === '__new__' && (
+            <input
+              type="text"
+              className="sidebar-keep-shoot-input"
+              aria-label="New shoot name"
+              value={keptNewShootName}
+              onChange={(e) => setKeptNewShootName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') confirmAddKeptToShoot();
+                if (e.key === 'Escape') setShowKeptShootPicker(false);
+              }}
+              placeholder={`Shoot ${shootGroups.length + 1}`}
+              autoFocus
+            />
+          )}
+          <div className="sidebar-keep-shoot-footer">
+            <button
+              type="button"
+              className="sidebar-keep-btn sidebar-keep-shoot-confirm"
+              onClick={confirmAddKeptToShoot}
+            >
+              Add {keptPhotoCount} {keptPhotoCount === 1 ? 'photo' : 'photos'}
+            </button>
+            <button
+              type="button"
+              className="sidebar-keep-btn"
+              onClick={() => setShowKeptShootPicker(false)}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   ) : null;
 

@@ -4,6 +4,12 @@ All notable changes to VideoCull will be documented here.
 
 ## [Unreleased]
 
+### Added
+- **Manual Photo Shoot editing (Drag & Drop, Multi-select Split, and Kept → Shoot)**: Drag single or multi-selected photos between shoots, to **Ungrouped**, or onto a **New Shoot** drop zone in Photo Shoot Sets; use subtle hover checkboxes (`Shift`-click for range select) to **Split into New Shoot**, **Move to shoot**, or **Ungroup** in batches; and use the new **Shoot** button on the Sidebar **Keep** card to file kept photos directly into a new or existing shoot (automatically clearing their Keep marks). Manual shoots are preserved by default on Tightness re-clustering and Re-scan via a **Keep manual edits** toggle (uncheck to redo all shoots from scratch).
+
+### Fixed
+- Exiting Review mode back to the Grid now scrolls directly to the last evaluated photo or video instead of returning to the top of the page.
+
 ## [2.7.0-photo.1] - 2026-12-03
 
 > Experimental photo-support fork based on upstream [StippieDot/VideoCull v2.7.0](https://github.com/StippieDot/VideoCull/releases/tag/v2.7.0). Shares the local `VideoCull` profile/cache directory with upstream; please report fork-specific issues on [Daveja-Vu/VideoCull](https://github.com/Daveja-Vu/VideoCull/issues).

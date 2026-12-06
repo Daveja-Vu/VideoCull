@@ -1533,11 +1533,17 @@
   cursor: not-allowed;
 }
 
+.sidebar-keep-card-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 .sidebar-keep-card {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 7px 8px 7px 11px;
+  gap: 6px;
+  padding: 7px 8px 7px 10px;
   border: 1px solid rgba(52, 211, 153, 0.25);
   border-radius: var(--radius-sm);
   background: var(--color-keep-dim, rgba(52, 211, 153, 0.1));
@@ -1574,16 +1580,63 @@
 .sidebar-keep-btn {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 4px 8px;
+  gap: 3px;
+  padding: 4px 6px;
   border: 1px solid rgba(52, 211, 153, 0.35);
   border-radius: var(--radius-sm);
   background: rgba(52, 211, 153, 0.14);
   color: inherit;
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
   cursor: pointer;
-  transition: var(--transition);
+}
+
+.sidebar-keep-btn.is-active {
+  background: rgba(52, 211, 153, 0.28);
+  border-color: rgba(52, 211, 153, 0.65);
+}
+
+.sidebar-keep-shoot-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(52, 211, 153, 0.28);
+  background: var(--bg-card);
+}
+
+.sidebar-keep-shoot-select {
+  width: 100%;
+  font-size: 12px;
+}
+
+.sidebar-keep-shoot-input {
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.sidebar-keep-shoot-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.sidebar-keep-shoot-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  color: var(--color-keep, #34d399);
+}
+
+.sidebar-keep-shoot-confirm {
+  background: rgba(52, 211, 153, 0.24);
+  border-color: rgba(52, 211, 153, 0.55);
 }
 
 .sidebar-keep-btn:hover:not(:disabled) {
