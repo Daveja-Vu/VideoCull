@@ -30,6 +30,9 @@ Huge thanks to the original author, **[StippieDot](https://github.com/StippieDot
 
 Upstream VideoCull is focused on local video collections. This fork explores extending the same fast, local-first culling workflow to **photos alongside videos**—adding native photo scanning and EXIF thumbnailing, full-resolution focus-check zoom and edge-to-edge fullscreen viewing, offline ONNX vision clustering to group photos by shoot, and faster keyboard/sidebar tools for organizing kept files into folders.
 
+> [!NOTE]
+> **Platform Support:** This fork is developed and primarily tested on **macOS** (Apple Silicon). Pre-built Windows and Linux packages are generated via GitHub Actions for convenience, but they receive limited hands-on testing and may experience platform-specific quirks or issues.
+
 ---
 
 ## What's Different in This Fork
