@@ -530,6 +530,18 @@ export default function GridMode({ onReviewFolder, onRegenerateThumbnails }: Gri
             }
             return;
           }
+          if ((event.key === 'PageDown' || event.key === 'PageUp') && rows.length > 0 && listRef.current?.element) {
+            event.preventDefault();
+            const el = listRef.current.element;
+            const pageStep = Math.max(cardHeight + GAP, Math.round(el.clientHeight * 0.85));
+            const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+            const nextTop = event.key === 'PageDown'
+              ? Math.min(maxScroll, el.scrollTop + pageStep)
+              : Math.max(0, el.scrollTop - pageStep);
+            el.scrollTop = nextTop;
+            persistedGridScroll = { directory, offset: nextTop };
+            return;
+          }
         }
 
         if (
@@ -599,7 +611,7 @@ export default function GridMode({ onReviewFolder, onRegenerateThumbnails }: Gri
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [clearGridSelection, directory, gridActive, isSelectionMode, keySearch, rows.length, searchQuery, selectedIds, setSearchQuery]);
+  }, [cardHeight, clearGridSelection, directory, gridActive, isSelectionMode, keySearch, rows.length, searchQuery, selectedIds, setSearchQuery]);
 
   const getRowTop = useCallback((rowIndex: number) => {
     let top = 0;

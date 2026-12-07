@@ -3705,8 +3705,24 @@ ipcMain.handle('set-photo-fullscreen', async (_event, enabled) => {
   if (photoFullscreenActive) {
     photoFullscreenActive = false;
     if (!wasFullscreenBeforePhoto) {
-      if (isMac) mainWindow.setSimpleFullScreen(false);
-      else mainWindow.setFullScreen(false);
+      if (isMac) {
+        mainWindow.setSimpleFullScreen(false);
+        // Work around Electron/macOS bug #54816 where setSimpleFullScreen(false) with the cursor
+        // over the window desynchronizes AppKit's NSTrackingArea and freezes mousemove/:hover.
+        // A 1px bounds nudge forces NSView.updateTrackingAreas immediately.
+        setTimeout(() => {
+          if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isSimpleFullScreen() || mainWindow.isFullScreen()) return;
+          const b = mainWindow.getBounds();
+          mainWindow.setBounds({ ...b, width: b.width + 1 });
+          setTimeout(() => {
+            if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isSimpleFullScreen() || mainWindow.isFullScreen()) return;
+            mainWindow.setBounds(b);
+            refocusWindow();
+          }, 25);
+        }, 40);
+      } else {
+        mainWindow.setFullScreen(false);
+      }
     }
     wasFullscreenBeforePhoto = false;
     refocusWindow();
