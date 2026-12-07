@@ -3671,17 +3671,37 @@ ipcMain.handle('migrate-cache-settings', async (_event, _oldSettings, newSetting
 // 8. Open video in default system player
 let wasFullscreenBeforePhoto = false;
 let photoFullscreenActive = false;
+let photoFullscreenRevealTimer = null;
 
 ipcMain.handle('set-photo-fullscreen', async (_event, enabled) => {
   if (!mainWindow || mainWindow.isDestroyed()) return false;
   const wantFullscreen = Boolean(enabled);
   const isMac = process.platform === 'darwin';
 
+  if (photoFullscreenRevealTimer) {
+    clearTimeout(photoFullscreenRevealTimer);
+    photoFullscreenRevealTimer = null;
+  }
+
   const refocusWindow = () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     mainWindow.show();
     mainWindow.focus();
     mainWindow.webContents.focus();
+  };
+
+  // Work around Electron/macOS bug #54816: toggling setSimpleFullScreen while the cursor
+  // is over the window mutates NSWindowStyleMaskTitled and breaks AppKit's NSTrackingArea,
+  // freezing mousemove/:hover until the cursor leaves and re-enters the window.
+  // Ordering the window out briefly and showing it again forces AppKit to rebuild tracking
+  // areas and deliver a fresh mouseEntered event.
+  const toggleMacSimpleFullScreen = (enter) => {
+    mainWindow.setSimpleFullScreen(enter);
+    mainWindow.hide();
+    photoFullscreenRevealTimer = setTimeout(() => {
+      photoFullscreenRevealTimer = null;
+      refocusWindow();
+    }, 30);
   };
 
   if (wantFullscreen) {
@@ -3692,8 +3712,11 @@ ipcMain.handle('set-photo-fullscreen', async (_event, enabled) => {
       photoFullscreenActive = true;
     }
     if (!wasFullscreenBeforePhoto) {
-      if (isMac) mainWindow.setSimpleFullScreen(true);
-      else mainWindow.setFullScreen(true);
+      if (isMac) {
+        toggleMacSimpleFullScreen(true);
+        return true;
+      }
+      mainWindow.setFullScreen(true);
     }
     refocusWindow();
     setImmediate(refocusWindow);
@@ -3704,27 +3727,15 @@ ipcMain.handle('set-photo-fullscreen', async (_event, enabled) => {
 
   if (photoFullscreenActive) {
     photoFullscreenActive = false;
-    if (!wasFullscreenBeforePhoto) {
-      if (isMac) {
-        mainWindow.setSimpleFullScreen(false);
-        // Work around Electron/macOS bug #54816 where setSimpleFullScreen(false) with the cursor
-        // over the window desynchronizes AppKit's NSTrackingArea and freezes mousemove/:hover.
-        // A 1px bounds nudge forces NSView.updateTrackingAreas immediately.
-        setTimeout(() => {
-          if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isSimpleFullScreen() || mainWindow.isFullScreen()) return;
-          const b = mainWindow.getBounds();
-          mainWindow.setBounds({ ...b, width: b.width + 1 });
-          setTimeout(() => {
-            if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isSimpleFullScreen() || mainWindow.isFullScreen()) return;
-            mainWindow.setBounds(b);
-            refocusWindow();
-          }, 25);
-        }, 40);
-      } else {
-        mainWindow.setFullScreen(false);
-      }
-    }
+    const shouldExit = !wasFullscreenBeforePhoto;
     wasFullscreenBeforePhoto = false;
+    if (shouldExit) {
+      if (isMac) {
+        toggleMacSimpleFullScreen(false);
+        return false;
+      }
+      mainWindow.setFullScreen(false);
+    }
     refocusWindow();
     setImmediate(refocusWindow);
     setTimeout(refocusWindow, 60);
