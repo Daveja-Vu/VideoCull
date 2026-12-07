@@ -229,3 +229,7 @@ These entries retain a compact audit trail for issues removed from the active ba
 | Conservative scanner throughput | File stat work was largely serial and slowed scans of very large libraries. | 10-06-2026 in `c82deb9` |
 | Module-level duplicate scroll state | Duplicate-list scroll position lived in fragile module-level state. | 01-06-2026 in `420015f` |
 | Missing ignored-pairs management | Ignored duplicate pairs could only be restored during the short undo window. | 01-06-2026 in `0e709d0` |
+
+## Fork To-Do
+
+- **Prune orphaned caches (folders that no longer exist on disk):** Add a one-click action in **Settings > Library & cache** that inspects cached folder entries in `video-cache`, identifies source folders that no longer exist on disk (skipping unmounted external/network drives safely), previews total reclaimable size, and removes orphaned SQLite databases and thumbnail folders.

@@ -504,6 +504,26 @@ export default function GridMode({ onReviewFolder, onRegenerateThumbnails }: Gri
         const hoveredId = containerRef.current?.querySelector<HTMLElement>('.video-card:hover')?.dataset.videoId
           ?? hoveredVideoIdRef.current;
 
+        if (!event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+          if (event.key === 'Home' && rows.length > 0 && listRef.current) {
+            event.preventDefault();
+            listRef.current.scrollToRow({ index: 0, align: 'start' });
+            if (listRef.current.element) listRef.current.element.scrollTop = 0;
+            persistedGridScroll = { directory, offset: 0 };
+            return;
+          }
+          if (event.key === 'End' && rows.length > 0 && listRef.current) {
+            event.preventDefault();
+            listRef.current.scrollToRow({ index: rows.length - 1, align: 'end' });
+            const el = listRef.current.element;
+            if (el) {
+              el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
+              persistedGridScroll = { directory, offset: el.scrollTop };
+            }
+            return;
+          }
+        }
+
         if (
           !event.ctrlKey &&
           !event.metaKey &&
@@ -571,7 +591,7 @@ export default function GridMode({ onReviewFolder, onRegenerateThumbnails }: Gri
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [clearGridSelection, gridActive, isSelectionMode, keySearch, searchQuery, selectedIds, setSearchQuery]);
+  }, [clearGridSelection, directory, gridActive, isSelectionMode, keySearch, rows.length, searchQuery, selectedIds, setSearchQuery]);
 
   const getRowTop = useCallback((rowIndex: number) => {
     let top = 0;
