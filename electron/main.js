@@ -3672,16 +3672,25 @@ ipcMain.handle('migrate-cache-settings', async (_event, _oldSettings, newSetting
 let wasFullscreenBeforePhoto = false;
 let photoFullscreenActive = false;
 let photoFullscreenRevealTimer = null;
+let photoFullscreenNudgeWindow = null;
+
+function cleanupPhotoFullscreenNudge() {
+  if (photoFullscreenRevealTimer) {
+    clearTimeout(photoFullscreenRevealTimer);
+    photoFullscreenRevealTimer = null;
+  }
+  if (photoFullscreenNudgeWindow && !photoFullscreenNudgeWindow.isDestroyed()) {
+    photoFullscreenNudgeWindow.destroy();
+  }
+  photoFullscreenNudgeWindow = null;
+}
 
 ipcMain.handle('set-photo-fullscreen', async (_event, enabled) => {
   if (!mainWindow || mainWindow.isDestroyed()) return false;
   const wantFullscreen = Boolean(enabled);
   const isMac = process.platform === 'darwin';
 
-  if (photoFullscreenRevealTimer) {
-    clearTimeout(photoFullscreenRevealTimer);
-    photoFullscreenRevealTimer = null;
-  }
+  cleanupPhotoFullscreenNudge();
 
   const refocusWindow = () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -3693,17 +3702,39 @@ ipcMain.handle('set-photo-fullscreen', async (_event, enabled) => {
   // Work around Electron/macOS bug #54816: toggling setSimpleFullScreen while the cursor
   // is over the window mutates NSWindowStyleMaskTitled and breaks AppKit's NSTrackingArea,
   // freezing mousemove/:hover until the cursor leaves and re-enters the window.
-  // Briefly toggling setIgnoreMouseEvents across the transition resets WindowServer pointer
-  // hit-testing (mouseExited/mouseEntered) without hiding the window or flashing the desktop.
+  // Briefly placing a tiny, nearly-invisible (opacity 0.01) hit-testable helper window
+  // directly under the cursor cycles mouseExited/resignKeyWindow -> mouseEntered/becomeKeyWindow
+  // without hiding mainWindow or flashing the desktop.
   const toggleMacSimpleFullScreen = (enter) => {
-    mainWindow.setIgnoreMouseEvents(true);
     mainWindow.setSimpleFullScreen(enter);
     photoFullscreenRevealTimer = setTimeout(() => {
       photoFullscreenRevealTimer = null;
       if (!mainWindow || mainWindow.isDestroyed()) return;
-      mainWindow.setIgnoreMouseEvents(false);
-      refocusWindow();
-    }, 30);
+      const cursor = screen.getCursorScreenPoint();
+      const nudge = new BrowserWindow({
+        x: Math.round(cursor.x) - 2,
+        y: Math.round(cursor.y) - 2,
+        width: 4,
+        height: 4,
+        frame: false,
+        hasShadow: false,
+        resizable: false,
+        movable: false,
+        minimizable: false,
+        maximizable: false,
+        skipTaskbar: true,
+        alwaysOnTop: true,
+        opacity: 0.01,
+        show: true,
+      });
+      photoFullscreenNudgeWindow = nudge;
+      photoFullscreenRevealTimer = setTimeout(() => {
+        photoFullscreenRevealTimer = null;
+        if (!nudge.isDestroyed()) nudge.destroy();
+        if (photoFullscreenNudgeWindow === nudge) photoFullscreenNudgeWindow = null;
+        refocusWindow();
+      }, 25);
+    }, 20);
   };
 
   if (wantFullscreen) {
