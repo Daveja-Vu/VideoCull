@@ -3710,12 +3710,12 @@ ipcMain.handle('set-photo-fullscreen', async (_event, enabled) => {
     photoFullscreenRevealTimer = setTimeout(() => {
       photoFullscreenRevealTimer = null;
       if (!mainWindow || mainWindow.isDestroyed()) return;
-      const cursor = screen.getCursorScreenPoint();
+      const bounds = mainWindow.getBounds();
       const nudge = new BrowserWindow({
-        x: Math.round(cursor.x) - 2,
-        y: Math.round(cursor.y) - 2,
-        width: 4,
-        height: 4,
+        x: bounds.x,
+        y: bounds.y,
+        width: Math.max(4, bounds.width),
+        height: Math.max(4, bounds.height),
         frame: false,
         hasShadow: false,
         resizable: false,
@@ -3726,6 +3726,12 @@ ipcMain.handle('set-photo-fullscreen', async (_event, enabled) => {
         alwaysOnTop: true,
         opacity: 0.01,
         show: true,
+      });
+      // Forward rapid keypresses (e.g. fast double-Esc) that land during the 25ms handoff.
+      nudge.webContents.on('before-input-event', (event, input) => {
+        if (input.type !== 'keyDown' || !mainWindow || mainWindow.isDestroyed()) return;
+        event.preventDefault();
+        mainWindow.webContents.sendInputEvent({ type: 'keyDown', keyCode: input.key });
       });
       photoFullscreenNudgeWindow = nudge;
       photoFullscreenRevealTimer = setTimeout(() => {
