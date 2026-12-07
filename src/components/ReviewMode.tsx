@@ -1039,7 +1039,7 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
         e.preventDefault();
         if (isPlaying) setIsPlaying(false);
         else if (isPhoto && photoZoom > PHOTO_MIN_ZOOM) resetPhotoZoom();
-        else if (isPhoto && isPhotoFullscreen) setPhotoFullscreen(false);
+        else if (isPhoto && (isPhotoFullscreen || isPhotoFullscreenRef.current)) setPhotoFullscreen(false);
         else close();
         return;
       }

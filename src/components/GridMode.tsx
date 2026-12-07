@@ -384,6 +384,14 @@ export default function GridMode({ onReviewFolder, onRegenerateThumbnails }: Gri
   );
   const directoriesKey = useMemo(() => directories.join('\0'), [directories]);
 
+  const prevGridActiveRef = useRef(gridActive);
+  useEffect(() => {
+    if (gridActive && !prevGridActiveRef.current) {
+      containerRef.current?.focus({ preventScroll: true });
+    }
+    prevGridActiveRef.current = gridActive;
+  }, [gridActive]);
+
   const initialScrollOffset = useMemo(() => {
     if (persistedGridScroll.directory !== directory) return 0;
     return persistedGridScroll.offset;

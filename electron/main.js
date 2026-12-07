@@ -3679,6 +3679,7 @@ ipcMain.handle('set-photo-fullscreen', async (_event, enabled) => {
 
   const refocusWindow = () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
+    mainWindow.show();
     mainWindow.focus();
     mainWindow.webContents.focus();
   };
@@ -3697,6 +3698,7 @@ ipcMain.handle('set-photo-fullscreen', async (_event, enabled) => {
     refocusWindow();
     setImmediate(refocusWindow);
     setTimeout(refocusWindow, 60);
+    setTimeout(refocusWindow, 180);
     return true;
   }
 
@@ -3710,6 +3712,7 @@ ipcMain.handle('set-photo-fullscreen', async (_event, enabled) => {
     refocusWindow();
     setImmediate(refocusWindow);
     setTimeout(refocusWindow, 60);
+    setTimeout(refocusWindow, 180);
   }
   return false;
 });
