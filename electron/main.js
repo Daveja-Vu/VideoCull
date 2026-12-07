@@ -3693,13 +3693,15 @@ ipcMain.handle('set-photo-fullscreen', async (_event, enabled) => {
   // Work around Electron/macOS bug #54816: toggling setSimpleFullScreen while the cursor
   // is over the window mutates NSWindowStyleMaskTitled and breaks AppKit's NSTrackingArea,
   // freezing mousemove/:hover until the cursor leaves and re-enters the window.
-  // Ordering the window out briefly and showing it again forces AppKit to rebuild tracking
-  // areas and deliver a fresh mouseEntered event.
+  // Briefly toggling setIgnoreMouseEvents across the transition resets WindowServer pointer
+  // hit-testing (mouseExited/mouseEntered) without hiding the window or flashing the desktop.
   const toggleMacSimpleFullScreen = (enter) => {
+    mainWindow.setIgnoreMouseEvents(true);
     mainWindow.setSimpleFullScreen(enter);
-    mainWindow.hide();
     photoFullscreenRevealTimer = setTimeout(() => {
       photoFullscreenRevealTimer = null;
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      mainWindow.setIgnoreMouseEvents(false);
       refocusWindow();
     }, 30);
   };
