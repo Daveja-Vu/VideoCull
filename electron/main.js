@@ -3077,7 +3077,8 @@ ipcMain.handle('group-photo-shoots', (_event, photos, options = {}) => powerMana
   if (!Array.isArray(photos) || libraryRegistry.rootCount() === 0) {
     return { status: 'error', error: 'No loaded photos to group.' };
   }
-  const safePhotos = (await comparableVideos(photos)).filter((item) => isPhotoFile(item.path));
+  const { videos: safeCandidates } = await comparableVideos(photos, 'group-photo-shoots');
+  const safePhotos = safeCandidates.filter((item) => isPhotoFile(item.path));
   if (safePhotos.length < 2) {
     const models = await getAllShootModelStatuses(app.getPath('userData'));
     return {
