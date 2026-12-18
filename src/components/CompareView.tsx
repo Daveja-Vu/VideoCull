@@ -663,28 +663,27 @@ export default function CompareView() {
           handlePairDecision(videoB, videoA);
           return;
         }
-        const hoveredVideo = hoveredSideRef.current === 'a'
-          ? videoA
-          : hoveredSideRef.current === 'b'
-            ? videoB
-            : null;
-        if (hoveredVideo) {
+        const hoveredSide = hoveredSideRef.current;
+        if (hoveredSide) {
+          const hoveredVideo = hoveredSide === 'a' ? videoA : videoB;
+          const otherVideo = hoveredSide === 'a' ? videoB : videoA;
           if (matchesKeybind(event, keyKeep)) {
             event.preventDefault();
             event.stopPropagation();
-            toggleStatus(hoveredVideo, 'keep');
+            handlePairDecision(hoveredVideo, otherVideo);
             return;
           }
           if (matchesKeybind(event, keyDelete)) {
             event.preventDefault();
             event.stopPropagation();
-            toggleStatus(hoveredVideo, 'delete');
+            handlePairDecision(otherVideo, hoveredVideo);
             return;
           }
           if (matchesKeybind(event, keyReset)) {
             event.preventDefault();
             event.stopPropagation();
             setVideoStatus(hoveredVideo.id, 'pending');
+            pushToast({ title: 'Reset to Pending', detail: hoveredVideo.filename, kind: 'info' });
             return;
           }
         }
