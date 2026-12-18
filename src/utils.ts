@@ -1,4 +1,4 @@
-import type { FolderFilter, ResolutionBucket, Video } from './types';
+import type { FolderFilter, MegapixelBucket, ResolutionBucket, Video } from './types';
 
 /**
  * Format bytes to a human-readable string.
@@ -348,6 +348,41 @@ export function getResolutionBucket(
   if (tier === 1080) return '1080p';
   if (tier === 720) return '720p';
   return 'sd';
+}
+
+export const MEGAPIXEL_BUCKETS: readonly { id: MegapixelBucket; label: string }[] = [
+  { id: '24mp+', label: '24+ MP' },
+  { id: '12mp', label: '12–24 MP' },
+  { id: '5mp', label: '5–12 MP' },
+  { id: '1mp', label: '1–5 MP' },
+  { id: '<1mp', label: '< 1 MP' },
+];
+
+export function createEmptyMegapixelCounts(): Record<MegapixelBucket, number> {
+  return { '24mp+': 0, '12mp': 0, '5mp': 0, '1mp': 0, '<1mp': 0 };
+}
+
+export function getPhotoMegapixels(
+  width: number | null | undefined,
+  height: number | null | undefined,
+): number | null {
+  if (!width || !height || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return null;
+  }
+  return (width * height) / 1_000_000;
+}
+
+export function getMegapixelBucket(
+  width: number | null | undefined,
+  height: number | null | undefined,
+): MegapixelBucket | null {
+  const mp = getPhotoMegapixels(width, height);
+  if (mp === null) return null;
+  if (mp >= 24) return '24mp+';
+  if (mp >= 12) return '12mp';
+  if (mp >= 5) return '5mp';
+  if (mp >= 1) return '1mp';
+  return '<1mp';
 }
 
 /**

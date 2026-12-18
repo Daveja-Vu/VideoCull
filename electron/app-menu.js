@@ -347,7 +347,9 @@ function viewMenu(state, actions) {
         click: () => send('toggle-mute'),
       }] : []),
       { label: 'Toggle Dark / Light Theme', click: () => send('toggle-theme') },
-      { role: 'togglefullscreen', label: 'Full Screen' },
+      state.platform === 'darwin'
+        ? { role: 'togglefullscreen' }
+        : { role: 'togglefullscreen', label: 'Full Screen' },
       // Reloading drops the open session and review position, so it is a development tool only.
       ...(state.isDev ? /** @type {Electron.MenuItemConstructorOptions[]} */ ([
         { type: 'separator' },

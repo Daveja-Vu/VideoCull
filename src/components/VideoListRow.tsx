@@ -4,6 +4,7 @@ import {
   CheckSquare,
   Film,
   Heart,
+  Image as ImageIcon,
   Play,
   SkipForward,
   Square,
@@ -68,7 +69,8 @@ function VideoListRow({
   const toggleFavorite = useStore((s) => s.toggleFavorite);
   const features = useStore((s) => s.settings.features);
 
-  const incompatible = features.compatibilityCheck && video.compatible === false;
+  const isPhoto = isPhotoPath(video.path);
+  const incompatible = !isPhoto && features.compatibilityCheck && video.compatible === false;
   const thumbSrc = video.thumbnails[0]
     ? `thumb://local/${encodeURIComponent(video.thumbnails[0])}`
     : video.osThumbnail ?? null;
@@ -118,17 +120,21 @@ function VideoListRow({
                 event.stopPropagation();
                 onPlay(video, event);
               }}
-              title="Play video"
-              aria-label={`Play ${video.filename}`}
+              title={isPhoto ? 'View photo' : 'Play video'}
+              aria-label={isPhoto ? `View ${video.filename}` : `Play ${video.filename}`}
             >
               {thumbSrc ? (
                 <img src={thumbSrc} alt="" draggable={false} decoding="async" />
+              ) : isPhoto ? (
+                <ImageIcon size={13} className="list-row-thumb-fallback" aria-hidden="true" />
               ) : (
                 <Film size={13} className="list-row-thumb-fallback" aria-hidden="true" />
               )}
-              <span className="list-row-thumb-play" aria-hidden="true">
-                <Play size={10} fill="currentColor" />
-              </span>
+              {!isPhoto && (
+                <span className="list-row-thumb-play" aria-hidden="true">
+                  <Play size={10} fill="currentColor" />
+                </span>
+              )}
             </button>
 
             <div className="list-row-main">
@@ -165,14 +171,12 @@ function VideoListRow({
           </div>
         );
 
-      case 'duration': {
-        const isPhoto = isPhotoPath(video.path);
+      case 'duration':
         return (
           <div key={col.id} className={`list-cell list-cell-num${isPhoto ? ' list-cell-muted' : ''}${alignClass}`} style={cellStyle}>
             {isPhoto ? '--' : formatDuration(video.durationSecs)}
           </div>
         );
-      }
 
       case 'size':
         return (
@@ -182,7 +186,7 @@ function VideoListRow({
         );
 
       case 'resolution': {
-        const resLabel = formatResolutionLabel(video.width, video.height);
+        const resLabel = formatResolutionLabel(video.width, video.height, isPhoto);
         return (
           <div
             key={col.id}
@@ -196,7 +200,7 @@ function VideoListRow({
       }
 
       case 'codec': {
-        const codec = formatCodecLabel(video.videoCodec);
+        const codec = isPhoto ? '' : formatCodecLabel(video.videoCodec);
         return (
           <div
             key={col.id}
@@ -209,7 +213,7 @@ function VideoListRow({
       }
 
       case 'fps': {
-        const fps = formatFps(video.fps);
+        const fps = isPhoto ? '' : formatFps(video.fps);
         return (
           <div
             key={col.id}
@@ -222,7 +226,7 @@ function VideoListRow({
       }
 
       case 'bitrate': {
-        const bps = video.totalBitrate ?? video.videoBitrate;
+        const bps = isPhoto ? null : (video.totalBitrate ?? video.videoBitrate);
         const label = formatBitrate(bps);
         return (
           <div

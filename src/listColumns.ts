@@ -28,6 +28,7 @@ export interface ListColumnDef {
   sortField?: SortField;
   defaultSortOrder?: SortOrder;
   requires?: 'ratings' | 'favorites' | 'codecBadges';
+  videoOnly?: boolean;
 }
 
 export interface ListColumnState {
@@ -44,12 +45,12 @@ export const LIST_COLUMNS: readonly ListColumnDef[] = [
   { id: 'folder', label: 'Folder', defaultVisible: false, defaultWidth: 160, minWidth: 90, maxWidth: 420, sortField: 'folder', defaultSortOrder: 'asc' },
   { id: 'status', label: 'Status', defaultVisible: true, defaultWidth: 86, minWidth: 68, maxWidth: 140, sortField: 'status', defaultSortOrder: 'asc' },
   { id: 'date', label: 'Date', defaultVisible: false, defaultWidth: 102, minWidth: 84, maxWidth: 180, sortField: 'date', defaultSortOrder: 'desc' },
-  { id: 'duration', label: 'Duration', defaultVisible: true, defaultWidth: 92, minWidth: 74, maxWidth: 130, align: 'right', sortField: 'duration', defaultSortOrder: 'desc' },
+  { id: 'duration', label: 'Duration', defaultVisible: true, defaultWidth: 92, minWidth: 74, maxWidth: 130, align: 'right', sortField: 'duration', defaultSortOrder: 'desc', videoOnly: true },
   { id: 'size', label: 'Size', defaultVisible: true, defaultWidth: 86, minWidth: 66, maxWidth: 140, align: 'right', sortField: 'size', defaultSortOrder: 'desc' },
   { id: 'resolution', label: 'Resolution', defaultVisible: true, defaultWidth: 106, minWidth: 86, maxWidth: 150, align: 'right', sortField: 'resolution', defaultSortOrder: 'desc', requires: 'codecBadges' },
-  { id: 'codec', label: 'Codec', defaultVisible: true, defaultWidth: 76, minWidth: 60, maxWidth: 140, sortField: 'codec', defaultSortOrder: 'asc', requires: 'codecBadges' },
-  { id: 'fps', label: 'FPS', defaultVisible: true, defaultWidth: 62, minWidth: 50, maxWidth: 110, align: 'right', sortField: 'fps', defaultSortOrder: 'desc', requires: 'codecBadges' },
-  { id: 'bitrate', label: 'Bitrate', defaultVisible: false, defaultWidth: 90, minWidth: 70, maxWidth: 150, align: 'right', sortField: 'bitrate', defaultSortOrder: 'desc', requires: 'codecBadges' },
+  { id: 'codec', label: 'Codec', defaultVisible: true, defaultWidth: 76, minWidth: 60, maxWidth: 140, sortField: 'codec', defaultSortOrder: 'asc', requires: 'codecBadges', videoOnly: true },
+  { id: 'fps', label: 'FPS', defaultVisible: true, defaultWidth: 62, minWidth: 50, maxWidth: 110, align: 'right', sortField: 'fps', defaultSortOrder: 'desc', requires: 'codecBadges', videoOnly: true },
+  { id: 'bitrate', label: 'Bitrate', defaultVisible: false, defaultWidth: 90, minWidth: 70, maxWidth: 150, align: 'right', sortField: 'bitrate', defaultSortOrder: 'desc', requires: 'codecBadges', videoOnly: true },
   { id: 'type', label: 'Type', defaultVisible: false, defaultWidth: 66, minWidth: 54, maxWidth: 120, sortField: 'type', defaultSortOrder: 'asc' },
   { id: 'favorite', label: 'Fav', defaultVisible: true, defaultWidth: 52, minWidth: 44, maxWidth: 80, align: 'center', requires: 'favorites' },
   { id: 'rating', label: 'Rating', defaultVisible: true, defaultWidth: 78, minWidth: 64, maxWidth: 130, align: 'right', sortField: 'rating', defaultSortOrder: 'desc', requires: 'ratings' },
@@ -110,7 +111,12 @@ export function saveListColumnState(state: ListColumnState): void {
   }
 }
 
-export function isColumnAvailableForFeatures(col: ListColumnDef, features: Pick<FeatureSettings, 'ratings' | 'favorites' | 'codecBadges'>): boolean {
+export function isColumnAvailableForFeatures(
+  col: ListColumnDef,
+  features: Pick<FeatureSettings, 'ratings' | 'favorites' | 'codecBadges'>,
+  photoOnly = false,
+): boolean {
+  if (photoOnly && col.videoOnly) return false;
   if (col.requires === 'codecBadges') return features.codecBadges;
   if (col.requires === 'ratings') return features.ratings;
   if (col.requires === 'favorites') return features.favorites;
@@ -124,12 +130,13 @@ export function resolveRenderedColumns(
   features: Pick<FeatureSettings, 'ratings' | 'favorites' | 'codecBadges'>,
   containerWidth: number,
   scrollbarWidth = LIST_SCROLLBAR_GUTTER,
+  photoOnly = false,
 ): { columns: RenderedListColumn[]; totalWidth: number } {
   const columns: RenderedListColumn[] = [];
   let baseWidth = 0;
 
   for (const col of LIST_COLUMNS) {
-    if (!isColumnAvailableForFeatures(col, features)) continue;
+    if (!isColumnAvailableForFeatures(col, features, photoOnly)) continue;
     if (!col.locked && !state.visible[col.id]) continue;
     const width = clampColumnWidth(col.id, state.widths[col.id] ?? col.defaultWidth);
     columns.push({ ...col, width });
@@ -164,16 +171,19 @@ export function getSortFieldLabel(field: SortField): string {
 export function getAvailableSortOptions(
   features: Pick<FeatureSettings, 'ratings' | 'codecBadges'>,
   groupByFolder: boolean,
+  photoOnly = false,
 ): SortField[] {
   return [
     'name',
     ...(!groupByFolder ? ['folder' as const] : []),
     'status',
     'size',
-    'duration',
+    ...(!photoOnly ? ['duration' as const] : []),
     'date',
     'type',
     ...(features.ratings ? ['rating' as const] : []),
-    ...(features.codecBadges ? ['resolution' as const, 'codec' as const, 'fps' as const, 'bitrate' as const] : []),
+    ...(features.codecBadges
+      ? (photoOnly ? ['resolution' as const] : ['resolution' as const, 'codec' as const, 'fps' as const, 'bitrate' as const])
+      : []),
   ];
 }

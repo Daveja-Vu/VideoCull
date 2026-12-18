@@ -517,6 +517,9 @@ export default function GridMode({ onReviewFolder, onRegenerateThumbnails, onCom
   const searchQuery = useStore((s) => s.searchQuery);
   const setSearchQuery = useStore((s) => s.setSearchQuery);
   const statusFilter = useStore((s) => s.statusFilter);
+  const mediaMode = useStore((s) => s.mediaMode);
+  const mediaTypeFilter = useStore((s) => s.mediaTypeFilter);
+  const isPhotoOnlyView = mediaMode === 'photos' || (mediaMode === 'both' && mediaTypeFilter === 'photos');
   const keySearch = useStore((s) => s.settings.keySearch);
   const selectionGesture = useStore((s) => s.settings.selectionGesture ?? 'shift');
   const reviewMode = useStore((s) => s.reviewMode);
@@ -1258,8 +1261,8 @@ export default function GridMode({ onReviewFolder, onRegenerateThumbnails, onCom
   const columnWidth = (dimensions.width - GAP * (columnCount + 1)) / columnCount;
 
   const { columns: renderedColumns, totalWidth: totalTableWidth } = useMemo(
-    () => resolveRenderedColumns(columnState, features, dimensions.width),
-    [columnState, dimensions.width, features],
+    () => resolveRenderedColumns(columnState, features, dimensions.width, LIST_SCROLLBAR_GUTTER, isPhotoOnlyView),
+    [columnState, dimensions.width, features, isPhotoOnlyView],
   );
 
   useEffect(() => () => resizeCleanupRef.current?.(), []);
@@ -1389,7 +1392,7 @@ export default function GridMode({ onReviewFolder, onRegenerateThumbnails, onCom
 
   const sortMenuItems = useMemo<AppMenuItem[]>(() => [
     { type: 'heading', key: 'sort-videos-heading', label: 'Sort videos by' },
-    ...getAvailableSortOptions(features, groupByFolder).map((field) => ({
+    ...getAvailableSortOptions(features, groupByFolder, isPhotoOnlyView).map((field) => ({
       type: 'item' as const,
       key: `sort:${field}`,
       label: getSortFieldLabel(field),
@@ -1447,7 +1450,7 @@ export default function GridMode({ onReviewFolder, onRegenerateThumbnails, onCom
 
   const columnMenuItems = useMemo<AppMenuItem[]>(() => {
     const toggleItems: AppMenuItem[] = LIST_COLUMNS
-      .filter((col) => isColumnAvailableForFeatures(col, features))
+      .filter((col) => isColumnAvailableForFeatures(col, features, isPhotoOnlyView))
       .map((col) => ({
         type: 'item',
         key: `col:${col.id}`,
@@ -1894,7 +1897,7 @@ export default function GridMode({ onReviewFolder, onRegenerateThumbnails, onCom
       <div className="grid-list-shell" ref={listShellRef}>
         {activeFilteredVideos.length === 0 ? (
           <div className="grid-empty">
-            <p>{searchQuery.trim() && !nonSearchFiltersActive ? 'No videos match your search.' : 'No videos match your current filters.'}</p>
+            <p>{searchQuery.trim() && !nonSearchFiltersActive ? 'No items match your search.' : 'No items match your current filters.'}</p>
             {searchQuery.trim() && !nonSearchFiltersActive ? (
               <button type="button" className="btn btn-outline" onClick={() => setSearchQuery('')}>Clear search</button>
             ) : (

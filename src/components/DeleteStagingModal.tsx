@@ -265,7 +265,7 @@ export default function DeleteStagingModal() {
           <h2 id={confirmStep ? 'delete-staging-confirm-title' : 'delete-staging-title'}>
             {confirmStep
               ? (confirmStep.kind === 'retry' ? 'Files in use' : `${destName} unavailable`)
-              : 'Delete marked videos'}
+              : 'Delete marked items'}
           </h2>
           {!confirmStep && (
             <p className="delete-staging-subtitle">
@@ -332,7 +332,7 @@ export default function DeleteStagingModal() {
             <div className="delete-staging-warning-banner">
               <WifiOff size={15} />
               <span>
-                {offlineMarked.length} marked {offlineMarked.length === 1 ? 'video is' : 'videos are'} offline and will stay skipped until the folder is reachable.
+                {offlineMarked.length} marked {offlineMarked.length === 1 ? 'item is' : 'items are'} offline and will stay skipped until the folder is reachable.
               </span>
             </div>
           )}
@@ -344,8 +344,8 @@ export default function DeleteStagingModal() {
                 type="search"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Filter marked videos"
-                aria-label="Filter marked videos"
+                placeholder="Filter marked items"
+                aria-label="Filter marked items"
               />
             </label>
             <button
@@ -366,10 +366,10 @@ export default function DeleteStagingModal() {
             </button>
           </div>
 
-          <div className="delete-staging-tree" role="group" aria-label="Videos marked for deletion">
+          <div className="delete-staging-tree" role="group" aria-label="Items marked for deletion">
             {folderGroups.length === 0 ? (
               <div className="delete-staging-empty">
-                {markedVideos.length === 0 ? 'No videos are currently marked for deletion.' : 'No marked videos match your filter.'}
+                {markedVideos.length === 0 ? 'No items are currently marked for deletion.' : 'No marked items match your filter.'}
               </div>
             ) : folderGroups.map((group) => {
               const allOnlineIncluded = group.onlineVideos.length > 0 && group.includedCount === group.onlineVideos.length;

@@ -208,7 +208,7 @@ describe('GridMode search', () => {
     renderGrid();
 
     await userEvent.type(screen.getByRole('searchbox', { name: /search videos/i }), 'missing');
-    expect(await screen.findByText('No videos match your search.')).toBeTruthy();
+    expect(await screen.findByText('No items match your search.')).toBeTruthy();
 
     await userEvent.click(screen.getByText('Clear search'));
 

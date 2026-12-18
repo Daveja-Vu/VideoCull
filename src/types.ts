@@ -250,9 +250,11 @@ export interface VideoStats {
 export interface SidebarAggregates {
   maxSizeBytes: number;
   maxDurationSeconds: number;
+  maxPhotoMegapixels: number;
   duplicateCount: number;
   incompatibleCount: number;
   resolutionCounts: Record<ResolutionBucket, number>;
+  megapixelCounts: Record<MegapixelBucket, number>;
 }
 
 export type ToastKind = 'info' | 'success' | 'warning' | 'error';
@@ -308,6 +310,7 @@ export type MediaTypeFilter = 'all' | 'videos' | 'photos';
 export type MediaMode = 'videos' | 'photos' | 'both';
 export type RatingFilter = 0 | 1 | 2 | 3 | 4 | 5;
 export type ResolutionBucket = '4k+' | '1440p' | '1080p' | '720p' | 'sd';
+export type MegapixelBucket = '24mp+' | '12mp' | '5mp' | '1mp' | '<1mp';
 export type CacheLocationMode = 'centralised' | 'per-drive' | 'distributed';
 export type DuplicateMatchType = 'exact' | 'phash' | 'visual' | 'mixed' | null;
 export type DuplicateComparisonMode = 'phash' | 'visual';
@@ -734,6 +737,9 @@ export interface VideoStore {
   incompatibleFilter: boolean;
   duplicateFilter: boolean;
   resolutionFilter: ResolutionBucket[];
+  megapixelFilter: MegapixelBucket[];
+  minMegapixelsFilter: number;
+  maxMegapixelsFilter: number | null;
   groupByFolder: boolean;
   folderSortBy: FolderSortField;
   folderSortOrder: SortOrder;
@@ -867,6 +873,9 @@ export interface VideoStore {
   setDuplicateFilter: (val: boolean) => void;
   toggleResolutionFilter: (bucket: ResolutionBucket) => void;
   setResolutionFilter: (buckets: ResolutionBucket[]) => void;
+  toggleMegapixelFilter: (bucket: MegapixelBucket) => void;
+  setMegapixelFilter: (buckets: MegapixelBucket[]) => void;
+  setMegapixelsFilterRange: (minMp: number, maxMp: number | null) => void;
   clearFilters: () => void;
   setGroupByFolder: (val: boolean) => void;
   setGridTopFolder: (folderPath: string | null) => void;

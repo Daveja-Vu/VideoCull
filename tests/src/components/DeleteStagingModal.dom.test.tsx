@@ -138,7 +138,7 @@ describe('DeleteStagingModal', () => {
 
     render(<DeleteStagingModal />);
 
-    expect(await screen.findByText(/1 marked video is offline/i)).toBeTruthy();
+    expect(await screen.findByText(/1 marked item is offline/i)).toBeTruthy();
     const moveButton = screen.getByRole('button', { name: /move 1 to recycle bin/i });
     await userEvent.click(moveButton);
 
@@ -203,7 +203,7 @@ describe('DeleteStagingModal', () => {
     getStoreApi().setState({ videos: [v1, v2], filteredVideos: [v1, v2] });
     render(<DeleteStagingModal />);
 
-    await userEvent.type(screen.getByRole('searchbox', { name: /filter marked videos/i }), 'alpha');
+    await userEvent.type(screen.getByRole('searchbox', { name: /filter marked items/i }), 'alpha');
     expect(screen.getByText(/1 selected hidden by filter/i)).toBeTruthy();
 
     // Uncheck all only unchecks the visible filtered row (alpha), leaving beta selected.

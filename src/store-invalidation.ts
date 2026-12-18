@@ -32,7 +32,7 @@ export type ViewInvalidationState = Pick<
   | 'sortBy'
   | 'groupByFolder'
   | 'folderSortBy'
-> & Partial<Pick<VideoStore, 'photoSortBy'>>;
+> & Partial<Pick<VideoStore, 'photoSortBy' | 'megapixelFilter' | 'minMegapixelsFilter' | 'maxMegapixelsFilter'>>;
 
 function hasActiveSizeFilter(state: ViewInvalidationState) {
   return state.minSizeFilter > 0 || state.maxSizeFilter !== null;
@@ -79,7 +79,14 @@ export function changeAffectsCurrentView(
         if (state.duplicateFilter || state.duplicateGroupsMode) return true;
         break;
       case 'resolution':
-        if (state.resolutionFilter.length > 0 || state.sortBy === 'resolution' || state.photoSortBy === 'resolution') return true;
+        if (
+          state.resolutionFilter.length > 0
+          || (state.megapixelFilter?.length ?? 0) > 0
+          || (state.minMegapixelsFilter ?? 0) > 0
+          || (state.maxMegapixelsFilter ?? null) !== null
+          || state.sortBy === 'resolution'
+          || state.photoSortBy === 'resolution'
+        ) return true;
         break;
       case 'fps':
         if (state.sortBy === 'fps') return true;

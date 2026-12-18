@@ -15,7 +15,7 @@ import RangeSlider from './RangeSlider';
 import { formatKeybind } from '../keybinds';
 import { DEFAULT_KEYBINDS } from '../keybind-defaults';
 import { runAppCommand } from '../appCommands';
-import { formatSize, formatRecentPath, isPhotoPath, modKeyName, RESOLUTION_BUCKETS } from '../utils';
+import { formatSize, formatRecentPath, isPhotoPath, MEGAPIXEL_BUCKETS, modKeyName, RESOLUTION_BUCKETS } from '../utils';
 import AppMenu, { type AppMenuItem } from './AppMenu';
 import ContextMenu from './ContextMenu';
 import { PRODUCT } from '../product';
@@ -512,6 +512,12 @@ function SidebarFiltersSection({
   const resolutionFilter = useStore((s) => s.resolutionFilter);
   const toggleResolutionFilter = useStore((s) => s.toggleResolutionFilter);
   const setResolutionFilter = useStore((s) => s.setResolutionFilter);
+  const megapixelFilter = useStore((s) => s.megapixelFilter);
+  const toggleMegapixelFilter = useStore((s) => s.toggleMegapixelFilter);
+  const setMegapixelFilter = useStore((s) => s.setMegapixelFilter);
+  const minMegapixelsFilter = useStore((s) => s.minMegapixelsFilter);
+  const maxMegapixelsFilter = useStore((s) => s.maxMegapixelsFilter);
+  const setMegapixelsFilterRange = useStore((s) => s.setMegapixelsFilterRange);
   const hasAnyFilter = useStore(hasActiveFilters);
   const features = useStore((s) => s.settings.features);
   const filteredVideoCount = useStore((s) => s.filteredVideos.length);
@@ -541,6 +547,13 @@ function SidebarFiltersSection({
     min: 0,
     max: durationRangeMax,
   };
+  const megapixelRangeMax = sidebarAggregates.maxPhotoMegapixels > 0
+    ? Math.max(1, Math.ceil(sidebarAggregates.maxPhotoMegapixels))
+    : 0;
+  const megapixelRange = {
+    min: 0,
+    max: megapixelRangeMax,
+  };
 
   const effectiveMinSize = sizeRange.max > sizeRange.min
     ? clamp(minSizeFilter > 0 ? minSizeFilter : sizeRange.min, sizeRange.min, sizeRange.max)
@@ -554,18 +567,45 @@ function SidebarFiltersSection({
   const effectiveMaxDuration = durationRange.max > durationRange.min
     ? clamp(maxDurationFilter ?? durationRange.max, effectiveMinDuration, durationRange.max)
     : durationRange.max;
+  const effectiveMinMp = megapixelRange.max > megapixelRange.min
+    ? clamp(minMegapixelsFilter > 0 ? minMegapixelsFilter : megapixelRange.min, megapixelRange.min, megapixelRange.max)
+    : megapixelRange.min;
+  const effectiveMaxMp = megapixelRange.max > megapixelRange.min
+    ? clamp(maxMegapixelsFilter ?? megapixelRange.max, effectiveMinMp, megapixelRange.max)
+    : megapixelRange.max;
   const hasSizeRange = sizeRange.max > sizeRange.min;
   const hasDurationRange = durationRange.max > durationRange.min;
+  const hasMegapixelRange = megapixelRange.max > megapixelRange.min;
   const hasSizeFilter = minSizeFilter > 0 || maxSizeFilter !== null;
   const hasDurationFilter = minDurationFilter > 0 || maxDurationFilter !== null;
+  const hasMegapixelFilter = minMegapixelsFilter > 0 || maxMegapixelsFilter !== null;
   const hasRatingFilter = minRatingFilter > 0;
   const duplicateCount = sidebarAggregates.duplicateCount;
   const incompatibleCount = sidebarAggregates.incompatibleCount;
   const hasIncompatibleVideos = incompatibleCount > 0;
-  const visibleResolutionBuckets = RESOLUTION_BUCKETS.filter(
-    (bucket) => sidebarAggregates.resolutionCounts[bucket.id] > 0 || resolutionFilter.includes(bucket.id),
-  );
+  const isPhotoOnlyView = mediaMode === 'photos' || (mediaMode === 'both' && mediaTypeFilter === 'photos');
+  const isVideoOnlyView = mediaMode === 'videos' || (mediaMode === 'both' && mediaTypeFilter === 'videos');
+  const visibleResolutionBuckets = isPhotoOnlyView
+    ? []
+    : RESOLUTION_BUCKETS.filter(
+      (bucket) => sidebarAggregates.resolutionCounts[bucket.id] > 0 || resolutionFilter.includes(bucket.id),
+    );
+  const visibleMegapixelBuckets = isVideoOnlyView
+    ? []
+    : MEGAPIXEL_BUCKETS.filter(
+      (bucket) => sidebarAggregates.megapixelCounts[bucket.id] > 0 || megapixelFilter.includes(bucket.id),
+    );
   const filteredSummary = `${filteredVideoCount.toLocaleString()} / ${videoCount.toLocaleString()}`;
+
+  const snapMegapixels = (val: number): number => {
+    if (val <= 0) return 0;
+    if (val < 2) return Math.round(val * 10) / 10;
+    if (val < 10) return Math.round(val * 2) / 2;
+    return Math.round(val);
+  };
+  const formatMegapixelsInput = (mp: number): string => (
+    mp < 2 && mp > 0 ? `${mp.toFixed(1)} MP` : `${Math.round(mp * 10) / 10} MP`
+  );
 
   const updateSizeRange = (nextMin: number, nextMax: number) => {
     const safeMin = clamp(Math.min(nextMin, nextMax), sizeRange.min, sizeRange.max);
@@ -577,6 +617,12 @@ function SidebarFiltersSection({
     const safeMin = clamp(Math.min(nextMin, nextMax), durationRange.min, durationRange.max);
     const safeMax = clamp(Math.max(nextMin, nextMax), safeMin, durationRange.max);
     setDurationFilterRange(safeMin <= durationRange.min ? 0 : safeMin, safeMax >= durationRange.max ? null : safeMax);
+  };
+
+  const updateMegapixelRange = (nextMin: number, nextMax: number) => {
+    const safeMin = clamp(Math.min(nextMin, nextMax), megapixelRange.min, megapixelRange.max);
+    const safeMax = clamp(Math.max(nextMin, nextMax), safeMin, megapixelRange.max);
+    setMegapixelsFilterRange(safeMin <= megapixelRange.min ? 0 : safeMin, safeMax >= megapixelRange.max ? null : safeMax);
   };
 
   const clearFilters = useStore((s) => s.clearFilters);
@@ -676,7 +722,7 @@ function SidebarFiltersSection({
                   className={`pill ${favoritesFilter ? 'pill-active' : ''}`}
                   aria-pressed={favoritesFilter}
                   onClick={() => setFavoritesFilter(!favoritesFilter)}
-                  title={favoritesFilter ? 'Clear favorites filter' : 'Show only favorite videos'}
+                  title={favoritesFilter ? 'Clear favorites filter' : 'Show only favorite items'}
                 >
                   <Heart size={12} /> Favorites
                   {favoritesFilter && <X size={11} className="pill-clear-icon" />}
@@ -701,7 +747,7 @@ function SidebarFiltersSection({
                   className={`pill ${duplicateFilter ? 'pill-active' : ''}`}
                   aria-pressed={duplicateFilter}
                   onClick={() => setDuplicateFilter(!duplicateFilter)}
-                  title={duplicateFilter ? 'Clear duplicates filter' : 'Show only duplicate videos'}
+                  title={duplicateFilter ? 'Clear duplicates filter' : 'Show only duplicate items'}
                 >
                   <CopyCheck size={12} />
                   <span className="pill-text">Duplicates</span>
@@ -741,51 +787,85 @@ function SidebarFiltersSection({
             />
           </div>
 
-          <div className="filter-field">
-            <div className="filter-field-heading">
-              <span className="filter-input-label">Duration</span>
-              <span className="filter-field-actions">
-                <button
-                  type="button"
-                  className="filter-reset-btn"
-                  onClick={onMarkShortVideos}
-                  title="Mark short videos for deletion…"
-                  aria-label="Mark short videos for deletion"
-                >
-                  <ListChecks size={12} />
-                </button>
-                {hasDurationFilter && (
+          {!isPhotoOnlyView && (
+            <div className="filter-field">
+              <div className="filter-field-heading">
+                <span className="filter-input-label">Duration</span>
+                <span className="filter-field-actions">
                   <button
                     type="button"
                     className="filter-reset-btn"
-                    onClick={() => setDurationFilterRange(0, null)}
-                    title="Reset duration filter"
-                    aria-label="Reset duration filter"
+                    onClick={onMarkShortVideos}
+                    title="Mark short videos for deletion…"
+                    aria-label="Mark short videos for deletion"
+                  >
+                    <ListChecks size={12} />
+                  </button>
+                  {hasDurationFilter && (
+                    <button
+                      type="button"
+                      className="filter-reset-btn"
+                      onClick={() => setDurationFilterRange(0, null)}
+                      title="Reset duration filter"
+                      aria-label="Reset duration filter"
+                    >
+                      <X size={12} />
+                    </button>
+                  )}
+                </span>
+              </div>
+              <RangeSlider
+                min={durationRange.min}
+                max={durationRange.max}
+                low={effectiveMinDuration}
+                high={effectiveMaxDuration}
+                curve={DURATION_CURVE}
+                snap={snapSeconds}
+                format={formatDurationInput}
+                onChange={updateDurationRange}
+                lowLabel="Minimum duration"
+                highLabel="Maximum duration"
+                disabled={!hasDurationRange}
+              />
+            </div>
+          )}
+
+          {!isVideoOnlyView && (isPhotoOnlyView || hasMegapixelRange) && (
+            <div className="filter-field">
+              <div className="filter-field-heading">
+                <span className="filter-input-label">{isPhotoOnlyView ? 'Resolution (MP)' : 'Photo resolution (MP)'}</span>
+                {hasMegapixelFilter && (
+                  <button
+                    type="button"
+                    className="filter-reset-btn"
+                    onClick={() => setMegapixelsFilterRange(0, null)}
+                    title="Reset megapixel filter"
+                    aria-label="Reset megapixel filter"
                   >
                     <X size={12} />
                   </button>
                 )}
-              </span>
+              </div>
+              <RangeSlider
+                min={megapixelRange.min}
+                max={megapixelRange.max}
+                low={effectiveMinMp}
+                high={effectiveMaxMp}
+                curve={2.5}
+                snap={snapMegapixels}
+                format={formatMegapixelsInput}
+                onChange={updateMegapixelRange}
+                lowLabel="Minimum photo megapixels"
+                highLabel="Maximum photo megapixels"
+                disabled={!hasMegapixelRange}
+              />
             </div>
-            <RangeSlider
-              min={durationRange.min}
-              max={durationRange.max}
-              low={effectiveMinDuration}
-              high={effectiveMaxDuration}
-              curve={DURATION_CURVE}
-              snap={snapSeconds}
-              format={formatDurationInput}
-              onChange={updateDurationRange}
-              lowLabel="Minimum duration"
-              highLabel="Maximum duration"
-              disabled={!hasDurationRange}
-            />
-          </div>
+          )}
 
           {visibleResolutionBuckets.length > 0 && (
             <div className="filter-field">
               <div className="filter-field-heading">
-                <span className="filter-input-label">Resolution</span>
+                <span className="filter-input-label">{visibleMegapixelBuckets.length > 0 ? 'Video resolution' : 'Resolution'}</span>
                 {resolutionFilter.length > 0 && (
                   <button
                     type="button"
@@ -810,6 +890,44 @@ function SidebarFiltersSection({
                       aria-pressed={isActive}
                       onClick={() => toggleResolutionFilter(bucket.id)}
                       title={isActive ? `Clear ${bucket.label} filter` : `Show ${bucket.label} videos`}
+                    >
+                      <span className="pill-text">{bucket.label}</span>
+                      {isActive ? <X size={11} className="pill-clear-icon" /> : <span className="pill-count">{count.toLocaleString()}</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {visibleMegapixelBuckets.length > 0 && (
+            <div className="filter-field">
+              <div className="filter-field-heading">
+                <span className="filter-input-label">{visibleResolutionBuckets.length > 0 ? 'Photo megapixels' : 'Megapixels'}</span>
+                {megapixelFilter.length > 0 && (
+                  <button
+                    type="button"
+                    className="filter-reset-btn"
+                    onClick={() => setMegapixelFilter([])}
+                    title="Reset megapixel filter"
+                    aria-label="Reset megapixel filter"
+                  >
+                    <X size={12} />
+                  </button>
+                )}
+              </div>
+              <div className="filter-pills filter-pills-extra" role="group" aria-label="Photo megapixel filter">
+                {visibleMegapixelBuckets.map((bucket) => {
+                  const isActive = megapixelFilter.includes(bucket.id);
+                  const count = sidebarAggregates.megapixelCounts[bucket.id];
+                  return (
+                    <button
+                      key={bucket.id}
+                      type="button"
+                      className={`pill ${isActive ? 'pill-active' : ''}`}
+                      aria-pressed={isActive}
+                      onClick={() => toggleMegapixelFilter(bucket.id)}
+                      title={isActive ? `Clear ${bucket.label} filter` : `Show ${bucket.label} photos`}
                     >
                       <span className="pill-text">{bucket.label}</span>
                       {isActive ? <X size={11} className="pill-clear-icon" /> : <span className="pill-count">{count.toLocaleString()}</span>}

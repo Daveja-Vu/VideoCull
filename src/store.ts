@@ -7,7 +7,7 @@ import type {
   ShootGroup, ShootGroupingProgress, ShootGroupingResult, ShootModelStatus,
   Video, VideoReviewChanges, VideoReviewUpdate, VideoStatus, VideoStats, SidebarAggregates, VideoStore, ThumbReadyEvent,
   ScanProgress, ThumbProgress, UndoEntry,
-  StatusFilter, MediaTypeFilter, MediaMode, SortField, PhotoSortField, SortOrder, FolderSortField, ViewSortState, FolderFilter, RatingFilter, ResolutionBucket, FolderHotkeySlot,
+  StatusFilter, MediaTypeFilter, MediaMode, SortField, PhotoSortField, SortOrder, FolderSortField, ViewSortState, FolderFilter, RatingFilter, ResolutionBucket, MegapixelBucket, FolderHotkeySlot,
   ToastInput, ToastKind, SavedSession, PartialClipKind, QueuedAction,
 } from './types';
 import { queuedActionKey } from './actionQueue';
@@ -16,12 +16,15 @@ import { checkSessionFolders, folderKey, pruneRecentSessions, rememberSession, s
 import { recordDevPerf } from './perf-dev';
 import { changeAffectsCurrentView, patchFilteredVideosPreservingOrder, type InvalidationField } from './store-invalidation';
 import {
+  createEmptyMegapixelCounts,
   createEmptyResolutionCounts,
   detectVideoCompatibility,
   folderInsideTest,
   formatCodecLabel,
   formatFileType,
   formatRecentPath,
+  getMegapixelBucket,
+  getPhotoMegapixels,
   getResolutionBucket,
   isFolderInside,
   isPhotoPath,
@@ -105,6 +108,9 @@ const FOLDER_COLLATOR = new Intl.Collator();
 type FilterInputs = Pick<VideoStore, 'videos' | 'searchQuery' | 'statusFilter' | 'minSizeFilter' | 'maxSizeFilter' | 'minDurationFilter' | 'maxDurationFilter' | 'folderFilter' | 'minRatingFilter' | 'favoritesFilter' | 'incompatibleFilter' | 'duplicateFilter' | 'resolutionFilter'> & {
   mediaTypeFilter?: MediaTypeFilter;
   mediaMode?: MediaMode;
+  megapixelFilter?: MegapixelBucket[];
+  minMegapixelsFilter?: number;
+  maxMegapixelsFilter?: number | null;
 };
 
 /** The videos every filter lets through, in session order. */
@@ -184,8 +190,33 @@ function applyFilters(state: FilterInputs): Video[] {
   if (state.resolutionFilter.length > 0) {
     const allowed = new Set(state.resolutionFilter);
     filtered = filtered.filter((v) => {
+      if (isPhotoPath(v.path)) return false;
       const bucket = getResolutionBucket(v.width, v.height);
       return bucket !== null && allowed.has(bucket);
+    });
+  }
+
+  if (state.megapixelFilter && state.megapixelFilter.length > 0) {
+    const allowed = new Set(state.megapixelFilter);
+    filtered = filtered.filter((v) => {
+      if (!isPhotoPath(v.path)) return false;
+      const bucket = getMegapixelBucket(v.width, v.height);
+      return bucket !== null && allowed.has(bucket);
+    });
+  }
+
+  const minMp = Math.max(0, state.minMegapixelsFilter ?? 0);
+  const maxMp = state.maxMegapixelsFilter === undefined || state.maxMegapixelsFilter === null
+    ? null
+    : Math.max(minMp, state.maxMegapixelsFilter);
+  if (minMp > 0 || maxMp !== null) {
+    filtered = filtered.filter((v) => {
+      if (!isPhotoPath(v.path)) return false;
+      const mp = getPhotoMegapixels(v.width, v.height);
+      if (mp === null) return false;
+      if (minMp > 0 && mp < minMp) return false;
+      if (maxMp !== null && mp > maxMp + 1e-6) return false;
+      return true;
     });
   }
   return filtered;
@@ -446,9 +477,11 @@ function computeStats(videos: Video[]): VideoStats {
 function computeSidebarAggregates(videos: Video[]): SidebarAggregates {
   let maxSizeBytes = 0;
   let maxDurationSeconds = 0;
+  let maxPhotoMegapixels = 0;
   let duplicateCount = 0;
   let incompatibleCount = 0;
   const resolutionCounts = createEmptyResolutionCounts();
+  const megapixelCounts = createEmptyMegapixelCounts();
 
   for (const video of videos) {
     if (Number.isFinite(video.sizeBytes) && video.sizeBytes > maxSizeBytes) {
@@ -459,16 +492,25 @@ function computeSidebarAggregates(videos: Video[]): SidebarAggregates {
     }
     if (video.duplicateGroupId) duplicateCount += 1;
     if (video.compatible === false) incompatibleCount += 1;
-    const bucket = getResolutionBucket(video.width, video.height);
-    if (bucket) resolutionCounts[bucket] += 1;
+    if (isPhotoPath(video.path)) {
+      const mp = getPhotoMegapixels(video.width, video.height);
+      if (mp !== null && mp > maxPhotoMegapixels) maxPhotoMegapixels = mp;
+      const mpBucket = getMegapixelBucket(video.width, video.height);
+      if (mpBucket) megapixelCounts[mpBucket] += 1;
+    } else {
+      const bucket = getResolutionBucket(video.width, video.height);
+      if (bucket) resolutionCounts[bucket] += 1;
+    }
   }
 
   return {
     maxSizeBytes,
     maxDurationSeconds,
+    maxPhotoMegapixels,
     duplicateCount,
     incompatibleCount,
     resolutionCounts,
+    megapixelCounts,
   };
 }
 
@@ -917,6 +959,9 @@ const useStore = create<VideoStore>((set, get) => ({
   incompatibleFilter: false,
   duplicateFilter: false,
   resolutionFilter: [],
+  megapixelFilter: [],
+  minMegapixelsFilter: 0,
+  maxMegapixelsFilter: null,
   groupByFolder: true,
   folderSortBy: 'name',
   folderSortOrder: 'asc',
@@ -1025,7 +1070,7 @@ const useStore = create<VideoStore>((set, get) => ({
 
   // ── Statistics ──
   stats: { total: 0, pending: 0, skipped: 0, keep: 0, delete: 0, totalSize: 0, deleteSize: 0 },
-  sidebarAggregates: { maxSizeBytes: 0, maxDurationSeconds: 0, duplicateCount: 0, incompatibleCount: 0, resolutionCounts: createEmptyResolutionCounts() },
+  sidebarAggregates: { maxSizeBytes: 0, maxDurationSeconds: 0, maxPhotoMegapixels: 0, duplicateCount: 0, incompatibleCount: 0, resolutionCounts: createEmptyResolutionCounts(), megapixelCounts: createEmptyMegapixelCounts() },
 
   // ── Notifications ──
   toasts: [],
@@ -1056,6 +1101,9 @@ const useStore = create<VideoStore>((set, get) => ({
       searchQuery: '',
       folderFilter: null,
       resolutionFilter: [],
+      megapixelFilter: [],
+      minMegapixelsFilter: 0,
+      maxMegapixelsFilter: null,
       reviewMode: false,
       reviewIndex: 0,
       reviewScopeIds: null,
@@ -1108,6 +1156,9 @@ const useStore = create<VideoStore>((set, get) => ({
       searchQuery: '',
       folderFilter: null,
       resolutionFilter: [],
+      megapixelFilter: [],
+      minMegapixelsFilter: 0,
+      maxMegapixelsFilter: null,
       reviewMode: false,
       reviewIndex: 0,
       reviewScopeIds: null,
@@ -1232,6 +1283,9 @@ const useStore = create<VideoStore>((set, get) => ({
       searchQuery: '',
       folderFilter: null,
       resolutionFilter: [],
+      megapixelFilter: [],
+      minMegapixelsFilter: 0,
+      maxMegapixelsFilter: null,
       reviewMode: false,
       reviewIndex: 0,
       reviewScopeIds: null,
@@ -1512,6 +1566,24 @@ const useStore = create<VideoStore>((set, get) => ({
     set((current) => applyFilterPatch(current, { resolutionFilter }));
   },
 
+  toggleMegapixelFilter: (bucket: MegapixelBucket) => {
+    const current = get();
+    const next = current.megapixelFilter.includes(bucket)
+      ? current.megapixelFilter.filter((item) => item !== bucket)
+      : [...current.megapixelFilter, bucket];
+    set(applyFilterPatch(current, { megapixelFilter: next }));
+  },
+
+  setMegapixelFilter: (megapixelFilter: MegapixelBucket[]) => {
+    set((current) => applyFilterPatch(current, { megapixelFilter }));
+  },
+
+  setMegapixelsFilterRange: (minMp: number, maxMp: number | null) => {
+    const safeMin = Math.max(0, Number.isFinite(minMp) ? Math.round(minMp * 10) / 10 : 0);
+    const safeMax = maxMp === null ? null : Math.max(safeMin, Number.isFinite(maxMp) ? Math.round(maxMp * 10) / 10 : safeMin);
+    set((current) => applyFilterPatch(current, { minMegapixelsFilter: safeMin, maxMegapixelsFilter: safeMax }));
+  },
+
   clearFilters: () => {
     const cleared: Partial<VideoStore> = {
       searchQuery: '',
@@ -1522,6 +1594,9 @@ const useStore = create<VideoStore>((set, get) => ({
       incompatibleFilter: false,
       duplicateFilter: false,
       resolutionFilter: [],
+      megapixelFilter: [],
+      minMegapixelsFilter: 0,
+      maxMegapixelsFilter: null,
       minRatingFilter: 0 as RatingFilter,
       minSizeFilter: 0,
       maxSizeFilter: null,
@@ -3139,6 +3214,9 @@ export function hasNonSearchFilters(state: VideoStore): boolean {
     || state.incompatibleFilter
     || state.duplicateFilter
     || state.resolutionFilter.length > 0
+    || state.megapixelFilter.length > 0
+    || state.minMegapixelsFilter > 0
+    || state.maxMegapixelsFilter !== null
     || state.minRatingFilter > 0
     || state.minSizeFilter > 0
     || state.maxSizeFilter !== null
@@ -3199,6 +3277,9 @@ export function videosOutsideFolderFilter(state: VideoStore): Video[] {
     incompatibleFilter: state.incompatibleFilter,
     duplicateFilter: state.duplicateFilter,
     resolutionFilter: state.resolutionFilter,
+    megapixelFilter: state.megapixelFilter,
+    minMegapixelsFilter: state.minMegapixelsFilter,
+    maxMegapixelsFilter: state.maxMegapixelsFilter,
   };
   const cached = outsideFolderFilterCache;
   if (cached && (Object.keys(inputs) as Array<keyof FilterInputs>).every((key) => cached.inputs[key] === inputs[key])) {
