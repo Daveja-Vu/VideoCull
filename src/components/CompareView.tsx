@@ -121,6 +121,13 @@ export default function CompareView() {
   const duplicateGroups = useStore((s) => s.duplicateGroups);
   const keyComparePrevGroup = useStore((s) => s.settings.keyComparePrevGroup ?? DEFAULT_KEYBINDS.keyComparePrevGroup);
   const keyCompareNextGroup = useStore((s) => s.settings.keyCompareNextGroup ?? DEFAULT_KEYBINDS.keyCompareNextGroup);
+  const keyCompareKeepA = useStore((s) => s.settings.keyCompareKeepA ?? DEFAULT_KEYBINDS.keyCompareKeepA);
+  const keyCompareKeepBoth = useStore((s) => s.settings.keyCompareKeepBoth ?? DEFAULT_KEYBINDS.keyCompareKeepBoth);
+  const keyCompareKeepB = useStore((s) => s.settings.keyCompareKeepB ?? DEFAULT_KEYBINDS.keyCompareKeepB);
+  const keyKeep = useStore((s) => s.settings.keyKeep ?? DEFAULT_KEYBINDS.keyKeep);
+  const keyDelete = useStore((s) => s.settings.keyDelete ?? DEFAULT_KEYBINDS.keyDelete);
+  const keyReset = useStore((s) => s.settings.keyReset ?? DEFAULT_KEYBINDS.keyReset);
+  const hoveredSideRef = useRef<'a' | 'b' | null>(null);
 
   useKeyScope('compare-view', Boolean(compareSession));
 
@@ -548,6 +555,53 @@ export default function CompareView() {
   const canGoPrevGroup = currentDuplicateGroupIndex > 0;
   const canGoNextGroup = currentDuplicateGroupIndex >= 0 && currentDuplicateGroupIndex < validDuplicateGroups.length - 1;
 
+  const isPhotoCompare = Boolean(videoA && videoB && isPhotoPath(videoA.path) && isPhotoPath(videoB.path));
+
+  const toggleStatus = useCallback((video: Video, status: VideoStatus) => {
+    setVideoStatus(video.id, video.status === status ? 'pending' : status);
+  }, [setVideoStatus]);
+
+  const handlePairDecision = useCallback((keepVideo: Video, deleteVideo: Video) => {
+    const undo = runWithUndoAction(() => {
+      applyStatusEdits(`Keep ${keepVideo.filename}`, [
+        { videoId: keepVideo.id, status: 'keep' },
+        { videoId: deleteVideo.id, status: 'delete' },
+      ]);
+    });
+    pushToast({
+      title: 'Comparison decision applied',
+      detail: `Kept ${keepVideo.filename}, marked ${deleteVideo.filename} for deletion.`,
+      kind: 'success',
+      ...undo,
+    });
+    if (canGoNextGroup) {
+      openDuplicateGroupAt(currentDuplicateGroupIndex + 1);
+    } else {
+      closeCompare();
+    }
+  }, [applyStatusEdits, canGoNextGroup, closeCompare, currentDuplicateGroupIndex, openDuplicateGroupAt, pushToast]);
+
+  const handleKeepBoth = useCallback(() => {
+    if (!videoA || !videoB) return;
+    const undo = runWithUndoAction(() => {
+      applyStatusEdits('Keep both', [
+        { videoId: videoA.id, status: 'keep' },
+        { videoId: videoB.id, status: 'keep' },
+      ]);
+    });
+    pushToast({
+      title: isPhotoCompare ? 'Kept both photos' : 'Kept both videos',
+      detail: `${videoA.filename} and ${videoB.filename}`,
+      kind: 'success',
+      ...undo,
+    });
+    if (canGoNextGroup) {
+      openDuplicateGroupAt(currentDuplicateGroupIndex + 1);
+    } else {
+      closeCompare();
+    }
+  }, [applyStatusEdits, canGoNextGroup, closeCompare, currentDuplicateGroupIndex, isPhotoCompare, openDuplicateGroupAt, pushToast, videoA, videoB]);
+
   useEffect(() => {
     if (!compareSession) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -589,6 +643,51 @@ export default function CompareView() {
           openDuplicateGroupAt(currentDuplicateGroupIndex + 1);
         }
         return;
+      }
+      if (videoA && videoB) {
+        if (matchesKeybind(event, keyCompareKeepA)) {
+          event.preventDefault();
+          event.stopPropagation();
+          handlePairDecision(videoA, videoB);
+          return;
+        }
+        if (matchesKeybind(event, keyCompareKeepBoth)) {
+          event.preventDefault();
+          event.stopPropagation();
+          handleKeepBoth();
+          return;
+        }
+        if (matchesKeybind(event, keyCompareKeepB)) {
+          event.preventDefault();
+          event.stopPropagation();
+          handlePairDecision(videoB, videoA);
+          return;
+        }
+        const hoveredVideo = hoveredSideRef.current === 'a'
+          ? videoA
+          : hoveredSideRef.current === 'b'
+            ? videoB
+            : null;
+        if (hoveredVideo) {
+          if (matchesKeybind(event, keyKeep)) {
+            event.preventDefault();
+            event.stopPropagation();
+            toggleStatus(hoveredVideo, 'keep');
+            return;
+          }
+          if (matchesKeybind(event, keyDelete)) {
+            event.preventDefault();
+            event.stopPropagation();
+            toggleStatus(hoveredVideo, 'delete');
+            return;
+          }
+          if (matchesKeybind(event, keyReset)) {
+            event.preventDefault();
+            event.stopPropagation();
+            setVideoStatus(hoveredVideo.id, 'pending');
+            return;
+          }
+        }
       }
       if (event.key === ' ' && !(target instanceof HTMLButtonElement)) {
         event.preventDefault();
@@ -639,63 +738,29 @@ export default function CompareView() {
     closeCompare,
     compareSession,
     currentDuplicateGroupIndex,
+    handleKeepBoth,
+    handlePairDecision,
     handleSwapSides,
+    keyCompareKeepA,
+    keyCompareKeepB,
+    keyCompareKeepBoth,
     keyCompareNextGroup,
     keyComparePrevGroup,
+    keyDelete,
+    keyKeep,
+    keyReset,
     openDuplicateGroupAt,
     seekBoth,
+    setVideoStatus,
     stepFrames,
+    toggleStatus,
     toggleSyncPlay,
     validDuplicateGroups.length,
+    videoA,
+    videoB,
   ]);
 
   if (!compareSession || !videoA || !videoB || !winners) return null;
-
-  const isPhotoCompare = isPhotoPath(videoA.path) && isPhotoPath(videoB.path);
-
-  const toggleStatus = (video: Video, status: VideoStatus) => {
-    setVideoStatus(video.id, video.status === status ? 'pending' : status);
-  };
-
-  const handlePairDecision = (keepVideo: Video, deleteVideo: Video) => {
-    const undo = runWithUndoAction(() => {
-      applyStatusEdits(`Keep ${keepVideo.filename}`, [
-        { videoId: keepVideo.id, status: 'keep' },
-        { videoId: deleteVideo.id, status: 'delete' },
-      ]);
-    });
-    pushToast({
-      title: 'Comparison decision applied',
-      detail: `Kept ${keepVideo.filename}, marked ${deleteVideo.filename} for deletion.`,
-      kind: 'success',
-      ...undo,
-    });
-    if (canGoNextGroup) {
-      openDuplicateGroupAt(currentDuplicateGroupIndex + 1);
-    } else {
-      closeCompare();
-    }
-  };
-
-  const handleKeepBoth = () => {
-    const undo = runWithUndoAction(() => {
-      applyStatusEdits('Keep both', [
-        { videoId: videoA.id, status: 'keep' },
-        { videoId: videoB.id, status: 'keep' },
-      ]);
-    });
-    pushToast({
-      title: isPhotoCompare ? 'Kept both photos' : 'Kept both videos',
-      detail: `${videoA.filename} and ${videoB.filename}`,
-      kind: 'success',
-      ...undo,
-    });
-    if (canGoNextGroup) {
-      openDuplicateGroupAt(currentDuplicateGroupIndex + 1);
-    } else {
-      closeCompare();
-    }
-  };
 
   const renderPane = (
     side: 'a' | 'b',
@@ -722,7 +787,12 @@ export default function CompareView() {
     const isSuggestedKeeper = compareSession.suggestedKeeperId === video.id;
 
     return (
-      <section className={`compare-pane compare-pane-${side}`} aria-label={`Compare video ${side.toUpperCase()}`}>
+      <section
+        className={`compare-pane compare-pane-${side}`}
+        aria-label={`Compare video ${side.toUpperCase()}`}
+        onMouseEnter={() => { hoveredSideRef.current = side; }}
+        onMouseLeave={() => { if (hoveredSideRef.current === side) hoveredSideRef.current = null; }}
+      >
         <div className="compare-pane-bar">
           <span className="compare-pane-tag">{side.toUpperCase()}</span>
           {candidates.length >= 3 ? (
@@ -1052,14 +1122,16 @@ export default function CompareView() {
               type="button"
               className="compare-decision-btn keep-a"
               onClick={() => handlePairDecision(videoA, videoB)}
+              title={`Keep A · Delete B (${formatKeybind(keyCompareKeepA)})`}
             >
-              <Check size={14} />
+              {compareSession.suggestedKeeperId === videoA.id && <Check size={14} />}
               Keep A · Delete B
             </button>
             <button
               type="button"
               className="compare-decision-btn keep-both"
               onClick={handleKeepBoth}
+              title={`Keep Both (${formatKeybind(keyCompareKeepBoth)})`}
             >
               Keep Both
             </button>
@@ -1067,8 +1139,9 @@ export default function CompareView() {
               type="button"
               className="compare-decision-btn keep-b"
               onClick={() => handlePairDecision(videoB, videoA)}
+              title={`Keep B · Delete A (${formatKeybind(keyCompareKeepB)})`}
             >
-              <Check size={14} />
+              {compareSession.suggestedKeeperId === videoB.id && <Check size={14} />}
               Keep B · Delete A
             </button>
           </div>

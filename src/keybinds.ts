@@ -32,7 +32,8 @@ export type KeybindSettingKey =
   | 'keySeekBack' | 'keySeekForward' | 'keySpeedDown' | 'keySpeedUp'
   | 'keyBookmark' | 'keyFavorite' | 'keyRatingUp' | 'keyRatingDown' | 'keyShowHelp'
   | 'keyGlobalMute' | 'keyToggleTheme' | 'keySearch'
-  | 'keyComparePrevGroup' | 'keyCompareNextGroup';
+  | 'keyComparePrevGroup' | 'keyCompareNextGroup'
+  | 'keyCompareKeepA' | 'keyCompareKeepBoth' | 'keyCompareKeepB';
 
 export const ALL_SHORTCUTS: ShortcutDef[] = [
   { id: 'keyPrevVideo',          description: 'Previous video',            group: 'Review mode', section: 'Navigation', context: 'not-playing' },
@@ -56,6 +57,9 @@ export const ALL_SHORTCUTS: ShortcutDef[] = [
   { id: 'keyBookmark',           description: 'Bookmark current position', group: 'Review mode', section: 'While playing', context: 'playing' },
   { id: 'keyComparePrevGroup',   description: 'Previous duplicate group',  group: 'Compare', section: 'Navigation' },
   { id: 'keyCompareNextGroup',   description: 'Next duplicate group',      group: 'Compare', section: 'Navigation' },
+  { id: 'keyCompareKeepA',       description: 'Keep A · Delete B',         group: 'Compare', section: 'Decisions' },
+  { id: 'keyCompareKeepBoth',    description: 'Keep Both',                 group: 'Compare', section: 'Decisions' },
+  { id: 'keyCompareKeepB',       description: 'Keep B · Delete A',         group: 'Compare', section: 'Decisions' },
   { id: 'keyShowHelp',           description: 'Show keyboard shortcuts',   group: 'Global', section: 'App' },
   { id: 'keyGlobalMute',         description: 'Toggle global mute',        group: 'Global', section: 'App' },
   { id: 'keyToggleTheme',        description: 'Toggle color theme',        group: 'Global', section: 'App' },

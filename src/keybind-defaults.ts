@@ -63,6 +63,9 @@ export const DEFAULT_KEYBINDS: Record<KeybindSettingKey, Keybind> = {
   keySearch:             kb('f', { ctrl: true }),
   keyComparePrevGroup:   kb('['),
   keyCompareNextGroup:   kb(']'),
+  keyCompareKeepA:       kb('1'),
+  keyCompareKeepBoth:    kb('2'),
+  keyCompareKeepB:       kb('3'),
 };
 
 // SYNC NOTE: These defaults are duplicated in electron/duplicate-utils.js (DEFAULT_DUPLICATE_SETTINGS).

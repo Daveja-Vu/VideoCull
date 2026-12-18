@@ -331,7 +331,29 @@ const DuplicateRowItem = memo(function DuplicateRowItem({
           onChange={() => onToggleSelection(video)}
         />
       </label>
-      {thumbnailSrc && <img src={thumbnailSrc} alt="" />}
+      {thumbnailSrc && (
+        <img
+          src={thumbnailSrc}
+          alt=""
+          style={groupVideoIds.length >= 2 ? { cursor: 'pointer' } : undefined}
+          title={groupVideoIds.length >= 2 ? 'Compare side by side' : undefined}
+          onClick={() => {
+            if (groupVideoIds.length < 2) return;
+            const keeperId = suggestedKeeperId && groupVideoIds.includes(suggestedKeeperId)
+              ? suggestedKeeperId
+              : groupVideoIds[0]!;
+            const otherId = video.id !== keeperId
+              ? video.id
+              : (groupVideoIds.find((id) => id !== keeperId) ?? groupVideoIds[1]!);
+            useStore.getState().openCompare(keeperId, otherId, {
+              candidateIds: groupVideoIds,
+              suggestedKeeperId,
+              duplicateGroupId: groupId,
+              title: 'Compare duplicate group',
+            });
+          }}
+        />
+      )}
       <div className="duplicate-row-copy">
         <div className="duplicate-row-title">
           <strong>{video.filename}</strong>
@@ -424,6 +446,22 @@ const DuplicateGalleryCard = memo(function DuplicateGalleryCard({
         showSelectionControls
         isSelected={isSelected}
         onToggleSelect={() => onToggleSelection(video)}
+        onClick={() => {
+          if (groupVideoIds.length < 2) return;
+          const group = useStore.getState().duplicateGroups.find((g) => g.id === groupId);
+          const keeperId = group?.suggestedKeeperId && groupVideoIds.includes(group.suggestedKeeperId)
+            ? group.suggestedKeeperId
+            : groupVideoIds[0]!;
+          const otherId = video.id !== keeperId
+            ? video.id
+            : (groupVideoIds.find((id) => id !== keeperId) ?? groupVideoIds[1]!);
+          useStore.getState().openCompare(keeperId, otherId, {
+            candidateIds: groupVideoIds,
+            suggestedKeeperId: group?.suggestedKeeperId ?? null,
+            duplicateGroupId: groupId,
+            title: 'Compare duplicate group',
+          });
+        }}
         onPlay={() => onPlayVideo(video.id, groupVideoIds)}
         resolutionTitle={formatPictureSizeNote(video.width, video.height, pictureSize)}
         metricFlags={flags}

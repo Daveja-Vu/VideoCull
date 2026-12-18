@@ -534,7 +534,7 @@ describe('SettingsModal integration behavior', () => {
     render(<SettingsModal initialTab="shortcuts" />);
 
     expect(screen.getAllByRole('heading', { level: 4 }).map((heading) => heading.textContent))
-      .toEqual(['Navigation', 'Decisions', 'Playback', 'While playing', 'Navigation', 'App', 'Folders & search']);
+      .toEqual(['Navigation', 'Decisions', 'Playback', 'While playing', 'Navigation', 'Decisions', 'App', 'Folders & search']);
     expect(document.querySelectorAll('.keybind-row')).toHaveLength(ALL_SHORTCUTS.length);
     expect(screen.queryByText('while playing')).toBeNull();
     expect(screen.getAllByText('not playing')).toHaveLength(2);

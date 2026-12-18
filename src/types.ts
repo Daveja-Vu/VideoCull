@@ -692,6 +692,9 @@ export interface AppSettings {
   keySearch: Keybind;
   keyComparePrevGroup: Keybind;
   keyCompareNextGroup: Keybind;
+  keyCompareKeepA: Keybind;
+  keyCompareKeepBoth: Keybind;
+  keyCompareKeepB: Keybind;
 }
 
 // ── Store State ────────────────────────────────────────────────────
