@@ -272,4 +272,4 @@ These entries retain a compact audit trail for issues removed from the active ba
 ## Fork To-Do
 
 - **Prune orphaned caches (folders that no longer exist on disk):** Add a one-click action in **Settings > Library & cache** that inspects cached folder entries in `video-cache`, identifies source folders that no longer exist on disk (skipping unmounted external/network drives safely), previews total reclaimable size, and removes orphaned SQLite databases and thumbnail folders.
-- **Side-by-side Compare View for photos:** Extend upstream's `CompareView` (currently video-only) to support comparing 2 photos side by side with synchronized 100% zoom/pan, resolution/megapixel/EXIF metadata comparison, and one-click Keep/Delete decisions.
+- **Synchronized 100% zoom/pan in photo Compare View:** Add synchronized focus-check zoom & pan when comparing two photos side by side in `CompareView`.

@@ -4,12 +4,23 @@ All notable changes to VideoCull will be documented here.
 
 ## [Unreleased]
 
-### Photo Support Fork (`2.8.1-photo.1`)
-- Merged upstream **VideoCull v2.8.0 & v2.8.1** (Side-by-Side Compare View, Details List View, Workspace Switcher, Collapsible Sidebar Rail, Docked Folder Explorer, Folder-Grouped Delete Staging, Modular Searchable Settings, Open-from-Cache startup, Action Queue, mouse-wheel Review scrubbing, 3-state Loop toggle, file drag-out, and ~15× faster duplicate fingerprinting).
-- Added **Shoots** as a 4th workspace tab alongside **Library · Duplicates · Clips** (including in the collapsed sidebar rail).
-- Migrated fork settings into the new modular Settings tabs (**Remember window size & position** and **Default folder** in General, **Photo Spacebar action** in Grid & review, **Folder Hotkeys** in Keyboard shortcuts, and a dedicated **Photo shoots** tab, all indexed in Settings search).
-- Preserved **Remember window size & position** when enabled, falling back to upstream's maximized startup default when disabled.
-- Updated Details List View to render photo rows cleanly and limited video-only **Compare 2** to video selections.
+## [2.8.1-photo.1] - 2026-12-18
+
+### Photo Support Fork
+- **Merged upstream VideoCull v2.8.0 & v2.8.1** (Side-by-Side Compare View, Details List View, Workspace Switcher, Collapsible Sidebar Rail, Docked Folder Explorer, Folder-Grouped Delete Staging, Modular Searchable Settings, Open-from-Cache startup, Action Queue, mouse-wheel Review scrubbing, 3-state Loop toggle, file drag-out, and ~15× faster duplicate fingerprinting).
+- **Photo Side-by-Side Compare & Duplicate Triage**:
+  - Full-resolution photo rendering in Compare View (with thumbnail fallback for non-web-native formats), photo-specific metadata (pixel dimensions, megapixels with winner highlight, file size, format, date), and a clean decision-only footer for photo pairs.
+  - Clicking a thumbnail in Duplicates (List or Gallery) opens side-by-side Compare directly.
+  - Configurable Compare shortcuts (**Settings → Keyboard shortcuts → Compare**): `[` / `]` to step between duplicate groups, `1` / `2` / `3` for **Keep A · Delete B** / **Keep Both** / **Keep B · Delete A**, plus hovering either pane and pressing `K` / `D` to decide the pair with Undo toast and auto-advance to the next group.
+  - Checkmark badge now appears only on the recommended keeper button.
+- **Photo Shoots Workspace**:
+  - Added **Shoots** as a 4th tab in the Workspace Switcher (`Library · Duplicates · Clips · Shoots`) and collapsed sidebar rail.
+  - Added a centered pre-run **Group photos into shoots** empty state matching Duplicates, renamed *Tightness / Loose* to **Strictness / Broad → Strict**, and added a live percentage readout next to the slider.
+- **Photo Filters, List View & Cosmetics**:
+  - Replaced the Duration slider with a **Resolution (MP)** range slider and added **Megapixel** quick-filter pills (`24+ MP`, `12–24 MP`, `5–12 MP`, `1–5 MP`, `< 1 MP`) in Photo mode.
+  - Adapted Details List View for photos (auto-hides video-only columns in Photo mode, displays photo megapixels, and uses `--` for video-only fields in Both mode).
+  - Added a one-click **`×`** button on the Sidebar **Keep** card to clear all Keep marks back to Pending (with Undo).
+  - Preserved **Remember window size & position** when enabled (falling back to upstream's maximized startup default when disabled), migrated all fork settings into the modular searchable Settings tabs, updated Delete Staging and Grid wording to be media-neutral (*items*), and removed the duplicate macOS View → Full Screen menu item.
 
 ## [2.8.1] - 2026-12-17
 
