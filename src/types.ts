@@ -12,6 +12,8 @@ export interface VideoReviewUpdate {
 }
 
 export interface Video {
+  /** Its folder could not be reached on the last check; shown from the cache, dimmed (roadmap L.4). */
+  offline?: boolean;
   id: string;
   filename: string;
   path: string;
@@ -59,6 +61,8 @@ export type MediaProbeVideoInput = Pick<Video, 'id' | 'filename' | 'path' | 'siz
 export interface ScanProgress {
   found: number;
   currentFile: string;
+  /** Set by the renderer while the cache is read, before the walk starts; main never sends it. */
+  opening?: boolean;
 }
 
 export interface ScanSummary {
@@ -71,6 +75,10 @@ export interface ScanSummary {
 export type ScanDirectoryResult = Video[] | {
   videos: Video[];
   summary?: ScanSummary;
+  /** Folders the walk could not list; their cached videos stay, as offline. */
+  offlineFolders?: string[];
+  /** Folders listed with files that could not be read; their own cached videos stay as they are. */
+  incompleteFolders?: string[];
 };
 
 export interface ThumbProgress {
@@ -176,6 +184,8 @@ export interface ThumbReadyEvent {
 export type DeleteFailureReason =
   | 'changed'
   | 'unverifiable'
+  /** Shown from the cache and not yet confirmed by the folder check. */
+  | 'not-checked'
   | 'out-of-scope'
   | 'in-use'
   | 'permission'
@@ -242,6 +252,7 @@ export interface SidebarAggregates {
   maxDurationSeconds: number;
   duplicateCount: number;
   incompatibleCount: number;
+  resolutionCounts: Record<ResolutionBucket, number>;
 }
 
 export type ToastKind = 'info' | 'success' | 'warning' | 'error';
@@ -280,18 +291,39 @@ export type MenuAction =
   | 'toggle-group-by-folder' | 'toggle-mute' | 'toggle-privacy' | 'toggle-theme' | 'undo' | 'redo' | 'zoom-in' | 'zoom-out'
   | `sort:${SortField}` | `sort-order:${SortOrder}` | `open-recent:${string}` | `reveal-folder:${string}` | `remove-folder:${string}`;
 
-export type SortField = 'name' | 'size' | 'duration' | 'date' | 'rating' | 'resolution' | 'fps';
+export type SortField = 'name' | 'size' | 'duration' | 'date' | 'rating' | 'resolution' | 'fps' | 'status' | 'codec' | 'bitrate' | 'type' | 'folder';
 export type PhotoSortField = 'name' | 'size' | 'resolution' | 'date' | 'rating';
-export type FolderSortField = 'name' | 'size';
+export type FolderSortField = 'name' | 'size' | 'unreviewed';
 export type SortOrder = 'asc' | 'desc';
+
+export interface ViewSortState {
+  sortBy: SortField;
+  sortOrder: SortOrder;
+  groupByFolder: boolean;
+  folderSortBy: FolderSortField;
+  folderSortOrder: SortOrder;
+}
 export type StatusFilter = 'all' | VideoStatus;
 export type MediaTypeFilter = 'all' | 'videos' | 'photos';
 export type MediaMode = 'videos' | 'photos' | 'both';
 export type RatingFilter = 0 | 1 | 2 | 3 | 4 | 5;
+export type ResolutionBucket = '4k+' | '1440p' | '1080p' | '720p' | 'sd';
 export type CacheLocationMode = 'centralised' | 'per-drive' | 'distributed';
 export type DuplicateMatchType = 'exact' | 'phash' | 'visual' | 'mixed' | null;
 export type DuplicateComparisonMode = 'phash' | 'visual';
 export type DuplicateViewMode = 'rows' | 'gallery';
+export type GridViewMode = 'grid' | 'list';
+
+export interface CompareSession {
+  aId: string;
+  bId: string;
+  candidateIds?: string[];
+  syncOffsetsById?: Record<string, { offsetSecs: number; anchorMasterSecs: number }>;
+  initialOffsetBSecs?: number;
+  initialTimeSecs?: number;
+  suggestedKeeperId?: string | null;
+  title?: string;
+}
 export type DuplicateSortField = 'similarity' | 'groupSize' | 'totalSize';
 export type PartialClipSortField = 'sharedLength' | 'similarity' | 'videoCount' | 'spaceToFree' | 'totalSize';
 /** What a partial clip card shows, as its badge names it: Same video, Fully inside, Shares, Same sound. */
@@ -565,6 +597,9 @@ export interface RecentSession extends SavedSession {
 }
 
 import type { Keybind } from './keybinds';
+import type { QueuedAction } from './actionQueue';
+
+export type { QueuedAction };
 
 export type ColorTheme = 'dark' | 'light';
 export type PhotoSpacebarAction = 'fullscreen' | 'external';
@@ -594,6 +629,9 @@ export interface AppSettings {
   keepReviewControlsVisible: boolean;
   seekStepSecs: number;
   photoSpacebarAction: PhotoSpacebarAction;
+  wheelSeek: boolean;
+  wheelSeekSensitivity: number;
+  loopPlayback: boolean;
   maxConcurrent: number | 'auto';
   cpuThreadsLimited: boolean;
   /** How to select several cards: Shift-click a range, drag over them, or both. */
@@ -660,16 +698,22 @@ export interface VideoStore {
 
   // Videos
   videos: Video[];
+  videosById: Record<string, Video>;
   filteredVideos: Video[];
 
   // Scanning
   isScanning: boolean;
+  /** The folders of a session opened from the cache are being walked for changes (ADR-0008). */
+  isVerifying: boolean;
   scanProgress: ScanProgress;
   isDeleting: boolean;
 
   // Thumbnail generation
   isGenerating: boolean;
   genProgress: ThumbProgress;
+
+  // Queued long-running actions
+  queuedActions: QueuedAction[];
 
   // Filters & Sort
   searchQuery: string;
@@ -689,6 +733,7 @@ export interface VideoStore {
   favoritesFilter: boolean;
   incompatibleFilter: boolean;
   duplicateFilter: boolean;
+  resolutionFilter: ResolutionBucket[];
   groupByFolder: boolean;
   folderSortBy: FolderSortField;
   folderSortOrder: SortOrder;
@@ -696,6 +741,7 @@ export interface VideoStore {
   // Settings
   settings: AppSettings;
   isSettingsModalOpen: boolean;
+  deleteStagingOpen: boolean;
 
   // View Mode
   reviewMode: boolean;
@@ -744,6 +790,9 @@ export interface VideoStore {
   lastDuplicateMethod: DuplicateComparisonMode | null;
   gridSelectionIds: Set<string>;
   gridSelectionAnchorId: string | null;
+  gridViewMode: GridViewMode;
+  viewSortState: Record<GridViewMode, ViewSortState>;
+  compareSession: CompareSession | null;
   // Card sizing
   cardScale: number;
 
@@ -789,9 +838,11 @@ export interface VideoStore {
   markFolderReachability: (reachable: string[], missing: string[]) => void;
   setIncludeSubfolders: (val: boolean) => void;
   setMediaMode: (mode: MediaMode) => void;
-  setVideos: (videos: Video[]) => void;
+  /** keepView: keep Review and the selection (a background check's result), instead of starting over. */
+  setVideos: (videos: Video[], options?: { keepView?: boolean }) => void;
   updateVideoThumbnailsBatch: (batch: ThumbReadyEvent[]) => void;
   setVideoStatus: (videoId: string, status: VideoStatus) => void;
+  applyStatusEdits: (label: string, edits: Array<{ videoId: string; status: VideoStatus }>) => void;
   /** Sets the videos to Pending and clears their bookmarks, and their rating and favourite when shown. */
   resetVideoDecisions: (videoIds: string[]) => void;
   /** Reverts the newest edit and says so in a toast; null when there is nothing to undo. */
@@ -801,7 +852,7 @@ export interface VideoStore {
   setSearchQuery: (query: string) => void;
   setStatusFilter: (filter: StatusFilter) => void;
   setMediaTypeFilter: (filter: MediaTypeFilter) => void;
-  setSortBy: (sortBy: SortField) => void;
+  setSortBy: (sortBy: SortField, sortOrder?: SortOrder) => void;
   setSortOrder: (sortOrder: SortOrder) => void;
   setPhotoSortBy: (sortBy: PhotoSortField) => void;
   setPhotoSortOrder: (sortOrder: SortOrder) => void;
@@ -814,6 +865,8 @@ export interface VideoStore {
   setFavoritesFilter: (val: boolean) => void;
   setIncompatibleFilter: (val: boolean) => void;
   setDuplicateFilter: (val: boolean) => void;
+  toggleResolutionFilter: (bucket: ResolutionBucket) => void;
+  setResolutionFilter: (buckets: ResolutionBucket[]) => void;
   clearFilters: () => void;
   setGroupByFolder: (val: boolean) => void;
   setGridTopFolder: (folderPath: string | null) => void;
@@ -823,6 +876,7 @@ export interface VideoStore {
   setFolderSortBy: (sortBy: FolderSortField) => void;
   setFolderSortOrder: (order: SortOrder) => void;
   setIsScanning: (val: boolean) => void;
+  setIsVerifying: (val: boolean) => void;
   setIsDeleting: (val: boolean) => void;
   setScanProgress: (progress: ScanProgress) => void;
   setIsGenerating: (val: boolean) => void;
@@ -849,7 +903,14 @@ export interface VideoStore {
   clearIgnoredDuplicatePairs: () => void;
   setDuplicateProgress: (progress: DuplicateProgress | null) => void;
   setIsFindingDuplicates: (val: boolean) => void;
+  enqueueAction: (action: QueuedAction) => boolean;
+  removeQueuedAction: (id: string) => void;
+  shiftQueuedAction: () => QueuedAction | null;
+  clearQueuedActions: () => void;
   setDuplicateViewMode: (mode: DuplicateViewMode) => void;
+  setGridViewMode: (mode: GridViewMode) => void;
+  openCompare: (aId: string, bId: string, options?: Omit<CompareSession, 'aId' | 'bId'>) => void;
+  closeCompare: () => void;
   setDuplicatePathFilter: (pathFilter: string) => void;
   setDuplicateMinSimilarity: (similarity: number) => void;
   setDuplicateSortBy: (sortBy: DuplicateSortField) => void;
@@ -910,6 +971,7 @@ export interface VideoStore {
 
   // Settings Actions
   setIsSettingsModalOpen: (val: boolean) => void;
+  setDeleteStagingOpen: (open: boolean) => void;
   updateSettings: (newSettings: Partial<AppSettings>) => void;
   saveSettings: () => Promise<void>;
   loadSettings: () => Promise<void>;
@@ -975,6 +1037,8 @@ export interface PerfRunSnapshot {
   durationMs: number;
   counters: Record<string, PerfCounterSample>;
   timings: Record<string, PerfTimingSample>;
+  /** How long the main process was held up during the run, in ms. */
+  eventLoopDelay: { maxMs: number; p99Ms: number; meanMs: number };
   finishedAt: number;
 }
 
@@ -1049,6 +1113,12 @@ export interface RendererIdleDiagnosticsSnapshot {
 export interface IdleDiagnosticsSnapshot {
   main: MainIdleDiagnosticsSnapshot | undefined;
   renderer: RendererIdleDiagnosticsSnapshot;
+}
+
+/** Payload for initiating an OS drag-out of one or more video files. */
+export interface StartFileDragPayload {
+  filePaths: string[];
+  thumbnailPath?: string | null;
 }
 
 /** Bundled legal documents the About panel can open. */
@@ -1139,6 +1209,10 @@ export interface ElectronAPI {
   validateDroppedPath: (droppedPath: string) => Promise<{ valid: boolean; isDirectory: boolean }>;
   /** Resolves false when the path was refused or could not be shown. */
   openInExplorer: (filePath: string) => Promise<boolean>;
+  /** Starts an OS drag-out copy of one or more validated scanned video files. */
+  startFileDrag: (payload: StartFileDragPayload) => void;
+  /** The cached rows of a folder, shown before the walk; empty when the cache has none to offer. */
+  loadCachedFolder: (dirPath: string, includeSubfolders: boolean, options?: { mediaMode?: MediaMode }) => Promise<{ videos: Video[]; reachable?: boolean }>;
   scanDirectory: (dirPath: string, includeSubfolders: boolean, options?: { mediaMode?: MediaMode }) => Promise<ScanDirectoryResult>;
   resetLoadedDirectories: () => Promise<boolean>;
   /** Unloads one of several loaded folders without a rescan; false when main refused. */

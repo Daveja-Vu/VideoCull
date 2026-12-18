@@ -6,6 +6,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import userEvent from '@testing-library/user-event';
 import useStore from '../../src/store';
 import { copyTextToClipboard } from '../../src/components/ContextMenu';
+import { finishOutboundFileDrag, startVideoFileDrag } from '../../src/fileDrag';
+import { RELEASES } from '../../src/whats-new';
 import { resetPerfDevMock } from '../helpers/perfDevMock';
 import { makeDuplicateGroup, makeVideo } from '../helpers/videoFactory';
 import type {
@@ -21,9 +23,14 @@ vi.mock('../../src/components/Sidebar', async () => {
   const storeModule = await import('../../src/store');
   const MockSidebar = (props: {
     onFindDuplicates?: () => void;
+    onFindPartialClips?: () => void;
     onSwitchDuplicateMethod?: () => void;
     onCloseSession?: () => void;
     onToggleTheme?: () => void;
+    collapsed?: boolean;
+    onCollapsedChange?: (collapsed: boolean) => void;
+    folderPaneOpen?: boolean;
+    onToggleFolderPane?: () => void;
   }) => {
     const duplicateProgress = storeModule.default((state) => state.duplicateProgress);
     return ReactModule.createElement(ReactModule.Fragment, null,
@@ -40,6 +47,15 @@ vi.mock('../../src/components/Sidebar', async () => {
           onClick: props.onFindDuplicates,
         },
         'Find duplicates'
+      ),
+      ReactModule.createElement(
+        'button',
+        {
+          type: 'button',
+          'data-testid': 'sidebar-find-partial-clips',
+          onClick: props.onFindPartialClips,
+        },
+        'Find partial clips'
       ),
       ReactModule.createElement(
         'button',
@@ -67,6 +83,26 @@ vi.mock('../../src/components/Sidebar', async () => {
           onClick: props.onToggleTheme,
         },
         'Toggle theme'
+      ),
+      ReactModule.createElement(
+        'button',
+        {
+          type: 'button',
+          'data-testid': 'sidebar-toggle-folder-pane',
+          'data-collapsed': String(Boolean(props.collapsed)),
+          'data-folder-open': String(Boolean(props.folderPaneOpen)),
+          onClick: props.onToggleFolderPane,
+        },
+        'Toggle folder pane'
+      ),
+      ReactModule.createElement(
+        'button',
+        {
+          type: 'button',
+          'data-testid': 'sidebar-toggle-collapsed',
+          onClick: () => props.onCollapsedChange?.(!props.collapsed),
+        },
+        'Toggle sidebar collapsed'
       )
     );
   };
@@ -77,13 +113,14 @@ vi.mock('../../src/components/GridMode', async () => {
   const ReactModule = await import('react');
   const storeModule = await import('../../src/store');
   let mountCount = 0;
-  const MockGridMode = (props: { onReviewFolder?: (folderPath: string) => void }) => {
+  const MockGridMode = (props: { onReviewFolder?: (folderPath: string) => void; onRegenerateThumbnails?: (videos: Video[]) => void }) => {
     const mountIdRef = ReactModule.useRef<number | null>(null);
     if (mountIdRef.current === null) {
       mountCount += 1;
       mountIdRef.current = mountCount;
     }
-    const firstVideo = storeModule.default((state) => state.videos[0] ?? null);
+    const allVideos = storeModule.default((state) => state.videos);
+    const firstVideo = allVideos[0] ?? null;
     const text = firstVideo
       ? `thumbs:${firstVideo.thumbnails.length}|codec:${firstVideo.videoCodec ?? 'none'}|compat:${firstVideo.compatible ? 'yes' : 'no'}`
       : 'empty';
@@ -93,7 +130,17 @@ vi.mock('../../src/components/GridMode', async () => {
         type: 'button',
         'data-testid': 'grid-review-folder',
         onClick: () => props.onReviewFolder?.('D:\\Media\\Trips'),
-      }, 'Review folder'));
+      }, 'Review folder'),
+      ReactModule.createElement('button', {
+        type: 'button',
+        'data-testid': 'grid-regen-small',
+        onClick: () => props.onRegenerateThumbnails?.(allVideos.slice(0, 2)),
+      }, 'Regen small'),
+      ReactModule.createElement('button', {
+        type: 'button',
+        'data-testid': 'grid-regen-large',
+        onClick: () => props.onRegenerateThumbnails?.(allVideos.slice(0, 12)),
+      }, 'Regen large'));
   };
   return { default: MockGridMode };
 });
@@ -203,14 +250,18 @@ function createElectronApiMock() {
     cancelDuplicateDetection: vi.fn().mockResolvedValue(undefined),
     resetLoadedDirectories: vi.fn().mockResolvedValue(undefined),
     unloadDirectory: vi.fn().mockResolvedValue(true),
+    loadCachedFolder: vi.fn().mockResolvedValue({ videos: [] }),
     scanDirectory: vi.fn().mockResolvedValue([]),
     processMetadata: vi.fn().mockResolvedValue(true),
     generateThumbnails: vi.fn().mockResolvedValue(true),
     openInExplorer: vi.fn().mockResolvedValue(true),
+    startFileDrag: vi.fn(),
     openVideo: vi.fn().mockResolvedValue(true),
     batchDelete: vi.fn().mockResolvedValue([]),
     permanentlyDelete: vi.fn().mockResolvedValue([]),
     findDuplicates: vi.fn().mockResolvedValue({ status: 'ok', groups: [], videos: [], stats: { groupCount: 0, duplicateVideoCount: 0, exactGroupCount: 0, similarityGroupCount: 0 } }),
+    findPartialClips: vi.fn().mockResolvedValue({ status: 'ok', clips: [], stats: null }),
+    loadDuplicateResults: vi.fn().mockResolvedValue({ status: 'none' }),
     chooseReportScope: vi.fn().mockResolvedValue('all'),
     exportReport: vi.fn().mockResolvedValue('saved'),
     installUpdate: vi.fn().mockResolvedValue(true),
@@ -293,6 +344,7 @@ describe('App renderer behavior', () => {
   });
 
   afterEach(() => {
+    finishOutboundFileDrag();
     cleanup();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
@@ -597,6 +649,78 @@ describe('App renderer behavior', () => {
     expect(useStore.getState().settings.duplicates.comparisonMode).toBe('phash');
   });
 
+  test('queues duplicate-method Undo instead of bypassing active thumbnail generation', async () => {
+    const store = getStoreApi();
+    const initialState = store.getInitialState();
+    const videos = [makeVideo('a'), makeVideo('b', { path: 'D:\\Media\\b.mp4' })];
+    store.setState({
+      ...initialState,
+      directory: 'D:\\Media',
+      videos,
+      filteredVideos: videos,
+      lastDuplicateMethod: 'phash',
+      settings: { ...initialState.settings, duplicates: { ...initialState.settings.duplicates, comparisonMode: 'phash' } },
+    }, true);
+
+    render(<App />);
+    await userEvent.click(screen.getByTestId('sidebar-switch-duplicate-method'));
+    expect(electron.api.findDuplicates).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      store.setState({
+        isGenerating: true,
+        genProgress: { current: 1, total: 2, phase: 'thumbnails' },
+      });
+    });
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+    expect(electron.api.findDuplicates).toHaveBeenCalledTimes(1);
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Queue after' }));
+    expect(store.getState().queuedActions).toMatchObject([{ kind: 'switch-duplicate-method', comparisonMode: 'phash' }]);
+
+    act(() => {
+      store.setState({ isGenerating: false });
+    });
+    await waitFor(() => expect(electron.api.findDuplicates).toHaveBeenCalledTimes(2));
+    expect((electron.api.findDuplicates.mock.calls[1][1] as { settings: { comparisonMode: string } }).settings.comparisonMode).toBe('phash');
+  });
+
+  test('offers Queue after or Run now on duplicate-method Undo while verifying folders', async () => {
+    const store = getStoreApi();
+    const initialState = store.getInitialState();
+    const videos = [makeVideo('a'), makeVideo('b', { path: 'D:\\Media\\b.mp4' })];
+    store.setState({
+      ...initialState,
+      directory: 'D:\\Media',
+      videos,
+      filteredVideos: videos,
+      lastDuplicateMethod: 'phash',
+      settings: { ...initialState.settings, duplicates: { ...initialState.settings.duplicates, comparisonMode: 'phash' } },
+    }, true);
+
+    render(<App />);
+    await userEvent.click(screen.getByTestId('sidebar-switch-duplicate-method'));
+    await waitFor(() => expect(store.getState().isFindingDuplicates).toBe(false));
+
+    act(() => {
+      store.setState({ isVerifying: true });
+    });
+    await userEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+    expect(electron.api.findDuplicates).toHaveBeenCalledTimes(1);
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Run now' })).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Queue after' }));
+    expect(store.getState().queuedActions).toMatchObject([{ kind: 'switch-duplicate-method', comparisonMode: 'phash', waitForVerify: true }]);
+    expect(electron.api.findDuplicates).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      store.setState({ isVerifying: false });
+    });
+    await waitFor(() => expect(electron.api.findDuplicates).toHaveBeenCalledTimes(2));
+    expect((electron.api.findDuplicates.mock.calls[1][1] as { settings: { comparisonMode: string } }).settings.comparisonMode).toBe('phash');
+  });
+
   test.each([
     { previous: 'phash', method: 'visual', otherLabel: 'pHash' },
     { previous: 'visual', method: 'phash', otherLabel: 'Visual Similarity' },
@@ -731,7 +855,7 @@ describe('App renderer behavior', () => {
     expect(copyTextToClipboard).toHaveBeenCalledWith(video.path);
   });
 
-  test('prevents duplicate detection while metadata is still updating and explains why', async () => {
+  test('asks to queue duplicate detection while metadata is updating and starts it once finished', async () => {
     const store = getStoreApi();
     const initialState = store.getInitialState();
     const videos = [makeVideo('a'), makeVideo('b', { path: 'D:\\Media\\b.mp4' })];
@@ -747,9 +871,403 @@ describe('App renderer behavior', () => {
     render(<App />);
 
     await userEvent.click(screen.getByTestId('sidebar-find-duplicates'));
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Run now' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(store.getState().queuedActions).toHaveLength(0);
 
-    expect(await screen.findByText('Metadata still updating')).toBeTruthy();
+    await userEvent.click(screen.getByTestId('sidebar-find-duplicates'));
+    await userEvent.click(await screen.findByRole('button', { name: 'Queue after' }));
+    expect(await screen.findByText('Action queued')).toBeTruthy();
     expect(electron.api.findDuplicates).not.toHaveBeenCalled();
+
+    act(() => {
+      store.setState({ isGenerating: false });
+    });
+    await waitFor(() => expect(electron.api.findDuplicates).toHaveBeenCalledTimes(1));
+  });
+
+  test('asks to queue duplicate detection during thumbnail generation without running in parallel', async () => {
+    const store = getStoreApi();
+    const initialState = store.getInitialState();
+    const videos = [makeVideo('a'), makeVideo('b', { path: 'D:\\Media\\b.mp4' })];
+    store.setState({
+      ...initialState,
+      directory: 'D:\\Media',
+      videos,
+      filteredVideos: videos,
+      isGenerating: true,
+      genProgress: { current: 1, total: 2, phase: 'thumbnails' },
+    }, true);
+
+    render(<App />);
+
+    await userEvent.click(screen.getByTestId('sidebar-find-duplicates'));
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Run now' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Queue after' }));
+    expect(electron.api.findDuplicates).not.toHaveBeenCalled();
+
+    act(() => {
+      store.setState({ isGenerating: false });
+    });
+    await waitFor(() => expect(electron.api.findDuplicates).toHaveBeenCalledTimes(1));
+  });
+
+  test('runs queued partial clips automatically after duplicate detection finishes, even on error', async () => {
+    const store = getStoreApi();
+    const initialState = store.getInitialState();
+    const videos = [makeVideo('a'), makeVideo('b', { path: 'D:\\Media\\b.mp4' })];
+    let resolveDup!: (value: unknown) => void;
+    electron.api.findDuplicates.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveDup = resolve;
+    }));
+    store.setState({
+      ...initialState,
+      directory: 'D:\\Media',
+      videos,
+      filteredVideos: videos,
+      settings: {
+        ...initialState.settings,
+        duplicates: { ...initialState.settings.duplicates, partialClips: 'sound' },
+      },
+    }, true);
+
+    render(<App />);
+
+    await userEvent.click(screen.getByTestId('sidebar-find-duplicates'));
+    await waitFor(() => expect(electron.api.findDuplicates).toHaveBeenCalledTimes(1));
+
+    await userEvent.click(screen.getByTestId('sidebar-find-partial-clips'));
+    await userEvent.click(await screen.findByRole('button', { name: 'Queue after' }));
+    expect(electron.api.findPartialClips).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveDup({ status: 'error', error: 'Boom' });
+    });
+    await waitFor(() => expect(electron.api.findPartialClips).toHaveBeenCalledTimes(1));
+  });
+
+  test('clears queued actions when the running search is cancelled or the session closes', async () => {
+    const store = getStoreApi();
+    const initialState = store.getInitialState();
+    const videos = [makeVideo('a'), makeVideo('b', { path: 'D:\\Media\\b.mp4' })];
+    let resolveDup!: (value: unknown) => void;
+    electron.api.findDuplicates.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveDup = resolve;
+    }));
+    store.setState({
+      ...initialState,
+      directory: 'D:\\Media',
+      videos,
+      filteredVideos: videos,
+      settings: {
+        ...initialState.settings,
+        duplicates: { ...initialState.settings.duplicates, partialClips: 'sound' },
+      },
+    }, true);
+
+    render(<App />);
+
+    await userEvent.click(screen.getByTestId('sidebar-find-duplicates'));
+    await waitFor(() => expect(electron.api.findDuplicates).toHaveBeenCalledTimes(1));
+
+    await userEvent.click(screen.getByTestId('sidebar-find-partial-clips'));
+    await userEvent.click(await screen.findByRole('button', { name: 'Queue after' }));
+    expect(store.getState().queuedActions).toHaveLength(1);
+
+    await act(async () => {
+      resolveDup({ status: 'cancelled' });
+    });
+    await waitFor(() => expect(store.getState().isFindingDuplicates).toBe(false));
+    expect(store.getState().queuedActions).toHaveLength(0);
+    expect(electron.api.findPartialClips).not.toHaveBeenCalled();
+
+    // Closing the session also drops any queued items.
+    store.setState({
+      isGenerating: true,
+      genProgress: { current: 1, total: 2, phase: 'thumbnails' },
+    });
+    await userEvent.click(screen.getByTestId('sidebar-find-partial-clips'));
+    await userEvent.click(await screen.findByRole('button', { name: 'Queue after' }));
+    expect(store.getState().queuedActions).toHaveLength(1);
+
+    await userEvent.click(screen.getByTestId('sidebar-close-session'));
+    expect(store.getState().queuedActions).toHaveLength(0);
+  });
+
+  test('runs small thumbnail regenerations immediately in parallel during duplicates, and offers queue or parallel for large selections', async () => {
+    const store = getStoreApi();
+    const initialState = store.getInitialState();
+    const videos = Array.from({ length: 12 }, (_, idx) => makeVideo(`v${idx}`, { path: `D:\\Media\\v${idx}.mp4` }));
+    let resolveDup!: (value: unknown) => void;
+    electron.api.findDuplicates.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveDup = resolve;
+    }));
+    store.setState({
+      ...initialState,
+      directory: 'D:\\Media',
+      videos,
+      filteredVideos: videos,
+    }, true);
+
+    render(<App />);
+
+    await userEvent.click(screen.getByTestId('sidebar-find-duplicates'));
+    await waitFor(() => expect(electron.api.findDuplicates).toHaveBeenCalledTimes(1));
+
+    // Small selection (2 <= 10) starts immediately in parallel with no confirmation dialog.
+    await userEvent.click(screen.getByTestId('grid-regen-small'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await waitFor(() => expect(electron.api.generateThumbnails).toHaveBeenCalledTimes(1));
+
+    // Large selection (12 > 10) asks whether to Queue after or Run now.
+    await userEvent.click(screen.getByTestId('grid-regen-large'));
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Run now' })).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Queue after' }));
+    expect(electron.api.generateThumbnails).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveDup({ status: 'ok', groups: [], videos: [], stats: { groupCount: 0, duplicateVideoCount: 0, exactGroupCount: 0, similarityGroupCount: 0 } });
+    });
+    await waitFor(() => expect(electron.api.generateThumbnails).toHaveBeenCalledTimes(2));
+
+    // During metadata/thumbnails generation, even a small regeneration only offers Queue after (no Run now).
+    store.setState({
+      isGenerating: true,
+      genProgress: { current: 1, total: 12, phase: 'thumbnails' },
+    });
+    await userEvent.click(screen.getByTestId('grid-regen-small'));
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Run now' })).toBeNull();
+  });
+
+  test('offers Queue after or Run now while checking folders for changes, and keeps chained runs moving when Run now is chosen', async () => {
+    const store = getStoreApi();
+    const initialState = store.getInitialState();
+    const videos = [makeVideo('a'), makeVideo('b', { path: 'D:\\Media\\b.mp4' })];
+    let resolveDup!: (value: unknown) => void;
+    electron.api.findDuplicates.mockImplementation(() => new Promise((resolve) => {
+      resolveDup = resolve;
+    }));
+    store.setState({
+      ...initialState,
+      directory: 'D:\\Media',
+      videos,
+      filteredVideos: videos,
+      isVerifying: true,
+      settings: {
+        ...initialState.settings,
+        duplicates: { ...initialState.settings.duplicates, partialClips: 'sound' },
+      },
+    }, true);
+
+    render(<App />);
+
+    // 1. Queue after waits until isVerifying becomes false.
+    await userEvent.click(screen.getByTestId('sidebar-find-duplicates'));
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+    expect(screen.getByText(/using the cached list/)).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Queue after' }));
+    expect(electron.api.findDuplicates).not.toHaveBeenCalled();
+
+    act(() => {
+      store.setState({ isVerifying: false });
+    });
+    await waitFor(() => expect(electron.api.findDuplicates).toHaveBeenCalledTimes(1));
+
+    await act(async () => {
+      resolveDup({ status: 'ok', groups: [], videos: [], stats: { groupCount: 0, duplicateVideoCount: 0, exactGroupCount: 0, similarityGroupCount: 0 } });
+    });
+    await waitFor(() => expect(store.getState().isFindingDuplicates).toBe(false));
+
+    // 2. Run now starts immediately while isVerifying is true, and queueing Partial Clips after it
+    // starts Partial Clips as soon as Find Duplicates finishes without waiting for isVerifying.
+    act(() => {
+      store.setState({ isVerifying: true });
+    });
+    await userEvent.click(screen.getByTestId('sidebar-find-duplicates'));
+    await userEvent.click(await screen.findByRole('button', { name: 'Run now' }));
+    await waitFor(() => expect(electron.api.findDuplicates).toHaveBeenCalledTimes(2));
+
+    await userEvent.click(screen.getByTestId('sidebar-find-partial-clips'));
+    await userEvent.click(await screen.findByRole('button', { name: 'Queue after' }));
+    expect(electron.api.findPartialClips).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveDup({ status: 'ok', groups: [], videos: [], stats: { groupCount: 0, duplicateVideoCount: 0, exactGroupCount: 0, similarityGroupCount: 0 } });
+    });
+    await waitFor(() => expect(electron.api.findPartialClips).toHaveBeenCalledTimes(1));
+  });
+
+  test('waits for folder check before starting a queued large thumbnail regeneration', async () => {
+    const store = getStoreApi();
+    const initialState = store.getInitialState();
+    const videos = Array.from({ length: 12 }, (_, idx) => makeVideo(`v${idx}`, { path: `D:\\Media\\v${idx}.mp4` }));
+    store.setState({
+      ...initialState,
+      directory: 'D:\\Media',
+      videos,
+      filteredVideos: videos,
+      isVerifying: true,
+    }, true);
+
+    render(<App />);
+    await userEvent.click(screen.getByTestId('grid-regen-large'));
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Queue after' }));
+    expect(electron.api.generateThumbnails).not.toHaveBeenCalled();
+
+    act(() => {
+      store.setState({ isVerifying: false });
+    });
+    await waitFor(() => expect(electron.api.generateThumbnails).toHaveBeenCalledTimes(1));
+  });
+
+  test('preserves queued actions when adding a folder and clears them with a toast on full rescan', async () => {
+    const store = getStoreApi();
+    const initialState = store.getInitialState();
+    const readyThumbs = Array.from({ length: 6 }, (_, idx) => `thumb_${idx + 1}.jpg`);
+    const initialVideos = [
+      makeVideo('a', { path: 'D:\\Media\\a.mp4', metadataVersion: 2, thumbnails: readyThumbs }),
+      makeVideo('b', { path: 'D:\\Media\\b.mp4', metadataVersion: 2, thumbnails: readyThumbs }),
+    ];
+    const addedVideo = makeVideo('c', { path: 'E:\\Added\\c.mp4', metadataVersion: 2, thumbnails: readyThumbs });
+    let finishAddedScan!: (videos: Video[]) => void;
+    electron.api.scanDirectory.mockImplementation((dirPath: string) => (
+      dirPath === 'E:\\Added'
+        ? new Promise((resolve) => { finishAddedScan = resolve; })
+        : Promise.resolve(initialVideos)
+    ));
+    electron.api.findDuplicates.mockImplementation(() => new Promise(() => {}));
+    electron.api.getConfig.mockResolvedValue({ duplicates: { partialClips: 'sound' } });
+    store.setState({
+      ...initialState,
+      directory: 'D:\\Media',
+      directories: ['D:\\Media'],
+      settings: {
+        ...initialState.settings,
+        duplicates: { ...initialState.settings.duplicates, partialClips: 'sound' },
+      },
+    }, true);
+
+    render(<App />);
+    await waitFor(() => expect(store.getState().videos).toHaveLength(2));
+    await waitFor(() => expect(store.getState().isScanning).toBe(false));
+
+    await userEvent.click(screen.getByTestId('sidebar-find-duplicates'));
+    await waitFor(() => expect(store.getState().isFindingDuplicates).toBe(true));
+
+    await userEvent.click(screen.getByTestId('sidebar-find-partial-clips'));
+    await userEvent.click(await screen.findByRole('button', { name: 'Queue after' }));
+    expect(store.getState().queuedActions).toMatchObject([{ kind: 'find-partial-clips' }]);
+
+    act(() => {
+      store.getState().addDirectory('E:\\Added');
+    });
+    await waitFor(() => expect(store.getState().isScanning).toBe(true));
+    expect(store.getState().queuedActions).toMatchObject([{ kind: 'find-partial-clips' }]);
+    expect(electron.api.findPartialClips).not.toHaveBeenCalled();
+
+    await act(async () => {
+      finishAddedScan([addedVideo]);
+    });
+    await waitFor(() => expect(electron.api.findPartialClips).toHaveBeenCalledTimes(1));
+
+    await userEvent.click(screen.getByTestId('sidebar-find-duplicates'));
+    await waitFor(() => expect(store.getState().isFindingDuplicates).toBe(true));
+    await userEvent.click(screen.getByTestId('sidebar-find-partial-clips'));
+    await userEvent.click(await screen.findByRole('button', { name: 'Queue after' }));
+    expect(store.getState().queuedActions).toHaveLength(1);
+
+    await electron.emitMenuAction('rescan-directory');
+    expect(store.getState().queuedActions).toEqual([]);
+    expect(store.getState().toasts).toContainEqual(expect.objectContaining({ title: 'Queue cleared' }));
+  });
+
+  test('prunes removed videos from duplicate results instead of discarding the whole run', async () => {
+    const store = getStoreApi();
+    const initialState = store.getInitialState();
+    const videos = [
+      makeVideo('a', { path: 'D:\\Media\\a.mp4' }),
+      makeVideo('b', { path: 'D:\\Media\\b.mp4' }),
+      makeVideo('gone', { path: 'D:\\Media\\gone.mp4' }),
+    ];
+    let resolveDup!: (value: unknown) => void;
+    electron.api.findDuplicates.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveDup = resolve;
+    }));
+    store.setState({
+      ...initialState,
+      directory: 'D:\\Media',
+      videos,
+      filteredVideos: videos,
+    }, true);
+
+    render(<App />);
+
+    await userEvent.click(screen.getByTestId('sidebar-find-duplicates'));
+    await waitFor(() => expect(electron.api.findDuplicates).toHaveBeenCalledTimes(1));
+
+    // Simulate the background folder check removing 'gone' while Find Duplicates is running.
+    act(() => {
+      store.getState().setVideos(videos.slice(0, 2), { keepView: true });
+    });
+
+    await act(async () => {
+      resolveDup({
+        status: 'ok',
+        settingsKey: 'k1',
+        groups: [makeDuplicateGroup({ id: 'g1', videoIds: ['a', 'b', 'gone'], suggestedKeeperId: 'gone' })],
+        videos: [
+          { id: 'a', duplicateGroupId: 'g1', duplicateSimilarity: 98, duplicateMatchType: 'phash', duplicateSuggestedKeeper: false, duplicateExact: false, duplicateGroupSize: 3, duplicateMatchReason: '98% visual match' },
+          { id: 'b', duplicateGroupId: 'g1', duplicateSimilarity: 98, duplicateMatchType: 'phash', duplicateSuggestedKeeper: false, duplicateExact: false, duplicateGroupSize: 3, duplicateMatchReason: '98% visual match' },
+          { id: 'gone', duplicateGroupId: 'g1', duplicateSimilarity: 98, duplicateMatchType: 'phash', duplicateSuggestedKeeper: true, duplicateExact: false, duplicateGroupSize: 3, duplicateMatchReason: '98% visual match' },
+        ],
+        stats: { groupCount: 1, duplicateVideoCount: 3, exactGroupCount: 0, similarityGroupCount: 1 },
+      });
+    });
+
+    await waitFor(() => expect(store.getState().duplicateGroups).toHaveLength(1));
+    expect(store.getState().duplicateGroups[0].videoIds).toEqual(['a', 'b']);
+  });
+
+  test('restoreDuplicateResults does not overwrite a fresh 0-match duplicate or partial-clip run', async () => {
+    const store = getStoreApi();
+    const initialState = store.getInitialState();
+    const videos = [makeVideo('a'), makeVideo('b', { path: 'D:\\Media\\b.mp4' })];
+    electron.api.loadDuplicateResults.mockResolvedValue({
+      status: 'ok',
+      results: {
+        version: 1,
+        createdAt: 1,
+        settingsKey: 'old',
+        scope: 'all',
+        videos: videos.map((v) => ({ id: v.id, sizeBytes: v.sizeBytes, date: v.date })),
+        groups: [{ id: 'g-old', videoIds: ['a', 'b'], pairs: [], matchType: 'exact' }],
+      },
+    });
+    store.setState({
+      ...initialState,
+      directory: 'D:\\Media',
+      directories: ['D:\\Media'],
+      videos,
+      filteredVideos: videos,
+    }, true);
+
+    act(() => {
+      store.getState().applyDuplicateResult(
+        { status: 'ok', settingsKey: 'fresh', groups: [], videos: [] },
+        { videos, scope: 'all' },
+      );
+    });
+    expect(await store.getState().restoreDuplicateResults()).toBe('skipped');
+    expect(store.getState().duplicateGroups).toEqual([]);
+
+    store.setState({ duplicateRun: null, partialClips: [] });
+    expect(await store.getState().restoreDuplicateResults()).toBe('skipped');
+    expect(store.getState().duplicateGroups).toEqual([]);
   });
 
   test('does not rescan loaded directories when only processing settings change', async () => {
@@ -817,6 +1335,8 @@ describe('App renderer behavior', () => {
       filteredVideos: [deleteVideo],
       stats: { total: 1, pending: 0, skipped: 0, keep: 0, delete: 1, totalSize: 100, deleteSize: 100 },
     }, true);
+    electron.api.scanDirectory.mockResolvedValue([deleteVideo]);
+    electron.api.loadCachedFolder.mockResolvedValue({ videos: [deleteVideo] });
     electron.api.batchDelete.mockResolvedValue([
       { path: deleteVideo.path, success: false, method: 'trash', reason: 'trash-unavailable' },
     ]);
@@ -825,16 +1345,21 @@ describe('App renderer behavior', () => {
     ]);
 
     render(<App />);
-    const action = electron.emitMenuAction('delete-all');
+    await waitFor(() => expect(useStore.getState().isScanning).toBe(false));
+    await electron.emitMenuAction('delete-all');
+
+    expect(await screen.findByRole('dialog', { name: /delete marked videos/i })).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: /move 1 to recycle bin/i }));
 
     expect(await screen.findByRole('alertdialog', { name: 'Recycle Bin unavailable' })).toBeTruthy();
     expect(screen.getByText(deleteVideo.path)).toBeTruthy();
     expect(electron.api.permanentlyDelete).not.toHaveBeenCalled();
 
     await userEvent.click(screen.getByRole('button', { name: 'Delete permanently' }));
-    await action;
 
-    expect(electron.api.permanentlyDelete).toHaveBeenCalledWith([deleteVideo.path]);
+    await waitFor(() => {
+      expect(electron.api.permanentlyDelete).toHaveBeenCalledWith([deleteVideo.path]);
+    });
   });
 
   test('shows a scan message while old videos are still visible', async () => {
@@ -883,6 +1408,147 @@ describe('App renderer behavior', () => {
 
     expect(await screen.findByText('Some folders were skipped')).toBeTruthy();
     expect(screen.getByText(/1 folder could not be scanned/i)).toBeTruthy();
+  });
+
+  test('opens from the cache, keeps a decision made during the check and applies what the walk found', async () => {
+    const store = getStoreApi();
+    const initialState = store.getInitialState();
+    let finishWalk: (videos: ReturnType<typeof makeVideo>[]) => void = () => {};
+    electron.api.loadCachedFolder.mockResolvedValue({ videos: [makeVideo('kept'), makeVideo('gone')] });
+    electron.api.scanDirectory.mockImplementation(() => new Promise((resolve) => { finishWalk = resolve; }));
+    store.setState({
+      ...initialState,
+      directory: 'D:\\Media',
+      directories: ['D:\\Media'],
+    }, true);
+
+    render(<App />);
+
+    await waitFor(() => expect(store.getState().videos.map((video) => video.id)).toEqual(['kept', 'gone']));
+    expect(store.getState().isVerifying).toBe(true);
+    expect(store.getState().isScanning).toBe(false);
+    act(() => store.getState().setVideoStatus('kept', 'keep'));
+
+    await act(async () => finishWalk([makeVideo('kept'), makeVideo('new')]));
+
+    await waitFor(() => expect(store.getState().videos.map((video) => video.id)).toEqual(['kept', 'new']));
+    expect(store.getState().videos[0].status).toBe('keep');
+    expect(store.getState().isVerifying).toBe(false);
+    expect(await screen.findByText(/1 new or changed, 1 no longer there/)).toBeTruthy();
+  });
+
+  test('shows cached videos as offline without walking or probing when the root folder is unreachable', async () => {
+    const store = getStoreApi();
+    const initialState = store.getInitialState();
+    electron.api.loadCachedFolder.mockResolvedValue({
+      videos: [makeVideo('away')],
+      reachable: false,
+    });
+    store.setState({
+      ...initialState,
+      directory: 'D:\\Media',
+      directories: ['D:\\Media'],
+    }, true);
+
+    render(<App />);
+
+    expect(await screen.findByText('A folder is offline')).toBeTruthy();
+    expect(screen.queryByText(/Checking .* for changes/)).toBeNull();
+    expect(electron.api.scanDirectory).not.toHaveBeenCalled();
+    expect(electron.api.processMetadata).not.toHaveBeenCalled();
+    expect(store.getState().isVerifying).toBe(false);
+    expect(store.getState().videos).toHaveLength(1);
+    expect(store.getState().videos[0].offline).toBe(true);
+  });
+
+  test('keeps cached videos from an offline subfolder marked offline after the walk', async () => {
+    const store = getStoreApi();
+    const initialState = store.getInitialState();
+    store.getState().clearToasts();
+    const ok = makeVideo('ok', {}, 'D:\\MediaSub');
+    const away = makeVideo('away', {}, 'D:\\MediaSub\\Share');
+    electron.api.loadCachedFolder.mockResolvedValue({
+      videos: [ok, away],
+      reachable: true,
+    });
+    electron.api.scanDirectory.mockResolvedValue({
+      videos: [ok],
+      offlineFolders: ['D:\\MediaSub\\Share'],
+    });
+    store.setState({
+      ...initialState,
+      directory: 'D:\\MediaSub',
+      directories: ['D:\\MediaSub'],
+    }, true);
+
+    render(<App />);
+
+    expect(await screen.findByText('A folder is offline')).toBeTruthy();
+    expect(store.getState().isVerifying).toBe(false);
+    expect(store.getState().videos.map((video) => [video.id, Boolean(video.offline)])).toEqual([
+      ['ok', false],
+      ['away', true],
+    ]);
+  });
+
+  test('a walk that fails for another reason than an unreachable folder does not mark cached videos offline', async () => {
+    const store = getStoreApi();
+    const initialState = store.getInitialState();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    electron.api.loadCachedFolder.mockResolvedValue({ videos: [makeVideo('cached')], reachable: true });
+    electron.api.scanDirectory.mockRejectedValue(new Error('Cache worker stopped'));
+    store.setState({
+      ...initialState,
+      directory: 'D:\\Media',
+      directories: ['D:\\Media'],
+    }, true);
+
+    render(<App />);
+
+    await waitFor(() => expect(electron.api.scanDirectory).toHaveBeenCalled());
+    await waitFor(() => expect(store.getState().isVerifying).toBe(false));
+    expect(store.getState().videos.some((video) => video.offline)).toBe(false);
+    expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('could not be reached'), expect.anything());
+    warn.mockRestore();
+  });
+
+  test('adding a folder opens its cached videos immediately alongside existing ones and merges walk changes', async () => {
+    const store = getStoreApi();
+    const initialState = store.getInitialState();
+    store.getState().clearToasts();
+    const first = makeVideo('first', { status: 'keep' }, 'D:\\Media');
+    const cachedAdded = makeVideo('added-cached', {}, 'E:\\Added');
+    const walkedAdded = makeVideo('added-walk', {}, 'E:\\Added');
+    let finishAddedWalk: (videos: ReturnType<typeof makeVideo>[]) => void = () => {};
+    electron.api.loadCachedFolder.mockImplementation(async (dirPath: string) => ({
+      videos: dirPath === 'E:\\Added' ? [cachedAdded] : [],
+      reachable: true,
+    }));
+    electron.api.scanDirectory.mockImplementation((dirPath: string) => (
+      dirPath === 'D:\\Media'
+        ? Promise.resolve([first])
+        : new Promise((resolve) => { finishAddedWalk = resolve; })
+    ));
+    store.setState({
+      ...initialState,
+      directory: 'D:\\Media',
+      directories: ['D:\\Media'],
+    }, true);
+
+    render(<App />);
+    await waitFor(() => expect(store.getState().videos.map((video) => video.id)).toEqual(['first']));
+
+    act(() => store.getState().addDirectory('E:\\Added'));
+
+    await waitFor(() => expect(store.getState().videos.map((video) => video.id)).toEqual(['first', 'added-cached']));
+    expect(store.getState().isVerifying).toBe(true);
+    expect(store.getState().videos[0].status).toBe('keep');
+
+    await act(async () => finishAddedWalk([cachedAdded, walkedAdded]));
+
+    await waitFor(() => expect(store.getState().videos.map((video) => video.id)).toEqual(['first', 'added-cached', 'added-walk']));
+    expect(store.getState().isVerifying).toBe(false);
+    expect(store.getState().videos[0].status).toBe('keep');
   });
 
   test('de-duplicates the same video returned by overlapping parent and child scans', async () => {
@@ -1387,6 +2053,32 @@ describe('saved sessions', () => {
     expect(useStore.getState().videos.map((video) => video.id)).toEqual(['a']);
   });
 
+  test('removing a folder while background verification is running supersedes the walk', async () => {
+    let finishWalkOfB: (videos: unknown[]) => void = () => {};
+    const videoA = makeVideo('a', {}, A);
+    const videoB = makeVideo('b', {}, B);
+    electron.api.loadCachedFolder.mockImplementation(async (dirPath: string) => ({
+      videos: dirPath === B ? [videoB] : [videoA],
+      reachable: true,
+    }));
+    electron.api.scanDirectory.mockImplementation((root: string) => (root === A
+      ? Promise.resolve([videoA])
+      : new Promise((resolve) => { finishWalkOfB = resolve; })));
+    render(<App />);
+    await act(async () => { await useStore.getState().setDirectory(A); });
+    await waitFor(() => expect(useStore.getState().isVerifying).toBe(false));
+
+    act(() => useStore.getState().addDirectory(B));
+    await waitFor(() => expect(useStore.getState().isVerifying).toBe(true));
+
+    await act(async () => { await useStore.getState().removeDirectory(B); });
+    await act(async () => { finishWalkOfB([videoB]); });
+
+    await waitFor(() => expect(useStore.getState().isVerifying).toBe(false));
+    expect(useStore.getState().directories).toEqual([A]);
+    expect(useStore.getState().videos.map((video) => video.id)).toEqual(['a']);
+  });
+
   test('File > Open Recent ignores a session the app did not list', async () => {
     render(<App />);
 
@@ -1424,6 +2116,45 @@ describe("What's New window", () => {
       lastSeenVersion: '2.7.0',
     })));
     expect(screen.queryByRole('dialog', { name: "What's new in VideoCull" })).toBeNull();
+  });
+
+  test('opens once after updating from 2.7.0 to 2.8.0 and persists lastSeenVersion', async () => {
+    vi.stubGlobal('__APP_VERSION__', '2.8.0');
+    electron.api.getConfig.mockResolvedValue({
+      recentSessions: [{ folders: ['D:\\Trips'], includeSubfolders: true, openedAt: 1 }],
+      lastSeenVersion: '2.7.0',
+    });
+
+    render(<App />);
+
+    await waitFor(() => expect(screen.getByRole('dialog', { name: "What's new in VideoCull" })).toBeTruthy());
+    expect(screen.getByText('Version 2.8.0')).toBeTruthy();
+    expect(electron.api.saveConfig).toHaveBeenCalledWith(expect.objectContaining({
+      lastSeenVersion: '2.8.0',
+    }));
+  });
+
+  test('opens once after updating from 2.6.0 to 2.8.0, shows both releases, and persists lastSeenVersion', async () => {
+    const user = userEvent.setup();
+    const totalAll = RELEASES.reduce((sum, r) => sum + r.highlights.length, 0);
+    const total280 = RELEASES.find((r) => r.version === '2.8.0')!.highlights.length;
+    vi.stubGlobal('__APP_VERSION__', '2.8.0');
+    electron.api.getConfig.mockResolvedValue({
+      recentSessions: [{ folders: ['D:\\Trips'], includeSubfolders: true, openedAt: 1 }],
+      lastSeenVersion: '2.6.0',
+    });
+
+    render(<App />);
+
+    await waitFor(() => expect(screen.getByRole('dialog', { name: "What's new in VideoCull" })).toBeTruthy());
+    expect(screen.getByText('Version 2.8.0')).toBeTruthy();
+    expect(screen.getByText(`1 / ${totalAll}`)).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: `${total280 + 1}. New in 2.7.0` }));
+    expect(screen.getByText('Version 2.7.0')).toBeTruthy();
+    expect(electron.api.saveConfig).toHaveBeenCalledWith(expect.objectContaining({
+      lastSeenVersion: '2.8.0',
+    }));
   });
 
   test('opens once after updating from an older version and persists lastSeenVersion', async () => {
@@ -1505,5 +2236,120 @@ describe("What's New window", () => {
     await electron.emitMenuAction('show-whats-new');
     expect(screen.queryByRole('dialog', { name: "What's new in VideoCull" })).toBeNull();
     expect(useStore.getState().toasts).toContainEqual(expect.objectContaining({ title: 'No highlights yet' }));
+  });
+
+  test('ignores self-drops from outbound file drags while still rejecting external non-folder drops', async () => {
+    electron.api.getPathForFile.mockReturnValue('D:\\Media\\clip.mp4');
+    electron.api.validateDroppedPath.mockResolvedValue({ valid: true, isDirectory: false });
+
+    render(<App />);
+    const layout = document.querySelector('.app-layout')!;
+    expect(layout).toBeTruthy();
+
+    expect(startVideoFileDrag(['D:\\Media\\clip.mp4'])).toBe(true);
+
+    const dropEffectHolder = { dropEffect: 'copy' };
+    fireEvent.dragEnter(layout, {
+      dataTransfer: Object.assign(dropEffectHolder, { files: [new File([''], 'clip.mp4')], types: ['Files'] }),
+    });
+    expect(dropEffectHolder.dropEffect).toBe('none');
+    expect(screen.queryByText('Drop folder to open')).toBeNull();
+
+    fireEvent.drop(layout, {
+      dataTransfer: { files: [new File([''], 'clip.mp4')], types: ['Files'] },
+    });
+    expect(electron.api.validateDroppedPath).not.toHaveBeenCalled();
+    expect(screen.queryByText('Please drop a valid folder path. Files are not supported.')).toBeNull();
+
+    // External file drop after the outbound drag clears still triggers validation and the error toast.
+    fireEvent.drop(layout, {
+      dataTransfer: { files: [new File([''], 'clip.mp4')], types: ['Files'] },
+    });
+    expect(await screen.findByText('Please drop a valid folder path. Files are not supported.')).toBeTruthy();
+  });
+
+  test('auto-collapses the sidebar when narrow and re-expands unless collapsed manually, while opening in Library Grid with folder pane closed', async () => {
+    window.localStorage.removeItem('videocull:sidebar.collapsed');
+    window.localStorage.setItem('videocull:folder-pane.open', '1');
+    const store = getStoreApi();
+    const video = makeVideo('nested-a', {}, 'D:\\Media\\Sub');
+    electron.api.scanDirectory.mockResolvedValue([video]);
+    store.setState({
+      ...store.getInitialState(),
+      directory: 'D:\\Media',
+      directories: ['D:\\Media'],
+      videos: [video],
+      filteredVideos: [video],
+      stats: { ...store.getState().stats, total: 1, pending: 1 },
+    }, true);
+
+    const originalDescriptor = Object.getOwnPropertyDescriptor(window, 'innerWidth');
+    const setWidth = (width: number) => {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: width });
+    };
+
+    try {
+      // 1. Opening folder pane at 1439px auto-collapses sidebar; closing folder pane re-expands it cleanly.
+      setWidth(1439);
+      const { unmount } = render(<App />);
+      const toggle = screen.getByTestId('sidebar-toggle-folder-pane');
+      expect(store.getState().duplicateGroupsMode).toBe(false);
+      expect(store.getState().gridViewMode).toBe('grid');
+      expect(toggle.getAttribute('data-collapsed')).toBe('false');
+      expect(toggle.getAttribute('data-folder-open')).toBe('false');
+
+      await userEvent.click(toggle);
+      expect(toggle.getAttribute('data-folder-open')).toBe('true');
+      expect(toggle.getAttribute('data-collapsed')).toBe('true');
+      expect(window.localStorage.getItem('videocull:sidebar.collapsed')).not.toBe('1');
+
+      await userEvent.click(toggle);
+      expect(toggle.getAttribute('data-folder-open')).toBe('false');
+      expect(toggle.getAttribute('data-collapsed')).toBe('false');
+      unmount();
+
+      // 2. Resizing narrow auto-collapses while folder pane is open, and resizing wide re-expands it.
+      window.localStorage.removeItem('videocull:sidebar.collapsed');
+      setWidth(1440);
+      const { unmount: unmountWide } = render(<App />);
+      const wideToggle = screen.getByTestId('sidebar-toggle-folder-pane');
+      await userEvent.click(wideToggle);
+      expect(wideToggle.getAttribute('data-folder-open')).toBe('true');
+      expect(wideToggle.getAttribute('data-collapsed')).toBe('false');
+
+      setWidth(1439);
+      fireEvent(window, new Event('resize'));
+      expect(wideToggle.getAttribute('data-collapsed')).toBe('true');
+
+      setWidth(1440);
+      fireEvent(window, new Event('resize'));
+      expect(wideToggle.getAttribute('data-collapsed')).toBe('false');
+
+      // 3. Manually expanding while auto-collapsed keeps sidebar expanded; manually collapsing keeps it collapsed.
+      setWidth(1439);
+      fireEvent(window, new Event('resize'));
+      expect(wideToggle.getAttribute('data-collapsed')).toBe('true');
+
+      const collapseToggle = screen.getByTestId('sidebar-toggle-collapsed');
+      await userEvent.click(collapseToggle);
+      expect(wideToggle.getAttribute('data-collapsed')).toBe('false');
+
+      await userEvent.click(collapseToggle);
+      expect(wideToggle.getAttribute('data-collapsed')).toBe('true');
+      expect(window.localStorage.getItem('videocull:sidebar.collapsed')).toBe('1');
+
+      await userEvent.click(wideToggle);
+      expect(wideToggle.getAttribute('data-folder-open')).toBe('false');
+      expect(wideToggle.getAttribute('data-collapsed')).toBe('true');
+
+      setWidth(1440);
+      fireEvent(window, new Event('resize'));
+      expect(wideToggle.getAttribute('data-collapsed')).toBe('true');
+      unmountWide();
+    } finally {
+      window.localStorage.removeItem('videocull:sidebar.collapsed');
+      window.localStorage.removeItem('videocull:folder-pane.open');
+      if (originalDescriptor) Object.defineProperty(window, 'innerWidth', originalDescriptor);
+    }
   });
 });

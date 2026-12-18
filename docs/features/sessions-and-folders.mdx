@@ -18,6 +18,18 @@ Open a folder with `Ctrl+O`, the folder picker, a recent session, or drag and dr
 
 Use **Include subfolders** when footage is nested below the selected root. Turning it off limits scanning to videos directly inside each loaded root. Changing the toggle triggers a rescan of the loaded roots with the new behavior.
 
+## Open a folder you have opened before
+
+A folder with a cache appears at once, showing the videos VideoCull saw last time. It then checks the folder for changes in the background: new videos are added and processed, missing ones are removed, and changed ones are replaced. The title bar says **Checking folders for changes** until it is done. You can browse, review and mark videos meanwhile, and your selection and filters are kept. The same happens when you rescan or add a folder.
+
+- A video cannot be [deleted](/features/delete-and-safety) until the check has reached it.
+- The check waits while you play a video from the same drive, so playback from slow network or cloud drives is not held up.
+- A folder that cannot be reached during a rescan or the check, including a folder inside a loaded one, keeps its videos. They are dimmed as offline and cannot be deleted. Rescan once the folder is back.
+
+When a session includes subfolders or multiple roots, toggle the docked **Folder Explorer** pane in the sidebar to browse the folder tree, search folders, filter to a subfolder or root-only files, and run right-click folder actions.
+
+With the **Per-drive** or **Distributed** [cache mode](/reference/cache-and-processing) the cache can be on the drive itself, so a disconnected drive may have no videos to show.
+
 ## Add or replace folders
 
 When a session already contains a folder, opening a different folder asks whether to add it or replace the session.
@@ -61,7 +73,9 @@ When it is on, scans follow symbolic links to folders and to video files, also w
   <Tab title="Windows">
     The setting is named **Follow symbolic links and junctions (Experimental)**, and scans also follow directory junctions, which exist only on Windows. Deleting never removes a junction either.
   </Tab>
-</Tabs> Each video is listed once, however many links reach it, and a link that loops back to a folder already scanned is skipped. A link that points at nothing is counted with the files that could not be read.
+</Tabs>
+
+Each video is listed once, however many links reach it, and a link that loops back to a folder already scanned is skipped. A link that points at nothing is counted with the files that could not be read.
 
 Deleting a video reached through a link sends the video itself to the Recycle Bin or Trash, not the link. **Remove empty source folders after delete** never removes a link, or a folder outside the loaded folders.
 
@@ -73,7 +87,7 @@ Close the session when you want to return to the landing screen. Closing unloads
 
 ## Follow background work
 
-Scanning discovers files first. Metadata and thumbnails can continue afterward, and the grid updates as results arrive. You can browse and make decisions while thumbnails generate, but duplicate detection waits when required metadata is still being refreshed.
+Scanning discovers files first. Metadata and thumbnails can continue afterward, and the grid updates as results arrive. You can browse and make decisions while thumbnails generate, and duplicate, partial clip, or larger thumbnail regeneration runs started while another job or folder check is active can be queued to run automatically as soon as it finishes.
 
 Warnings identify folders that could not be scanned and processing jobs that did not complete. Rescan after fixing access, drive, or codec problems.
 

@@ -6,6 +6,7 @@ import type { ComponentProps, ReactNode } from 'react';
 import { vi } from 'vitest';
 import ReviewMode from '../../../src/components/ReviewMode';
 import CommandPalette from '../../../src/components/CommandPalette';
+import { finishOutboundFileDrag } from '../../../src/fileDrag';
 import useStore from '../../../src/store';
 import { resetPerfDevMock } from '../../helpers/perfDevMock';
 import { makeVideo } from '../../helpers/videoFactory';
@@ -49,6 +50,7 @@ function installElectronApiMock() {
     openVideo: vi.fn().mockResolvedValue(true),
     openInExplorer: vi.fn().mockResolvedValue(true),
     setPhotoFullscreen: vi.fn().mockResolvedValue(true),
+    startFileDrag: vi.fn(),
     saveReviewState: vi.fn().mockResolvedValue(true),
     getCommands: vi.fn().mockResolvedValue([]),
     moveVideosToFolder: vi.fn().mockImplementation(async (filePaths: string[], targetFolder: string) =>
@@ -82,6 +84,7 @@ describe('ReviewMode behavior', () => {
   });
 
   afterEach(() => {
+    finishOutboundFileDrag();
     vi.restoreAllMocks();
   });
 
@@ -533,6 +536,146 @@ describe('ReviewMode behavior', () => {
     expect(videoSkinRender).toHaveBeenCalledTimes(initialRenders);
   });
 
+  test('scrubs with wheel over the video, coalesces while seeking, ignores controls/modifiers, and respects wheelSeek setting', async () => {
+    const alpha = makeVideo('alpha', { path: 'D:\\Media\\alpha.mp4' });
+    useStore.setState({
+      videos: [alpha],
+      filteredVideos: [alpha],
+      reviewMode: true,
+      reviewIndex: 0,
+      reviewScopeIds: ['alpha'],
+    });
+    const { container } = render(<ReviewMode />);
+    await userEvent.click(screen.getByRole('button', { name: /^Play/ }));
+
+    const skin = container.querySelector<HTMLElement>('.review-video-skin')!;
+    const video = skin.querySelector('video')!;
+    let seeking = false;
+    Object.defineProperty(video, 'duration', { value: 120, configurable: true });
+    Object.defineProperty(video, 'seeking', { get: () => seeking, configurable: true });
+    video.currentTime = 20;
+
+    // 100px = 2.5s at 1x sensitivity
+    const forward = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 100 });
+    skin.dispatchEvent(forward);
+    expect(forward.defaultPrevented).toBe(true);
+    expect(video.currentTime).toBe(22.5);
+
+    // Clamps to duration and 0
+    skin.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 10000 }));
+    expect(video.currentTime).toBe(120);
+    skin.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -10000 }));
+    expect(video.currentTime).toBe(0);
+
+    // Sensitivity scaling
+    act(() => {
+      const current = useStore.getState();
+      useStore.setState({ settings: { ...current.settings, wheelSeekSensitivity: 2 } });
+    });
+    video.currentTime = 30;
+    skin.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 100 }));
+    expect(video.currentTime).toBe(35);
+
+    // Alt speeds up 4x (+20s at 2x sensitivity) and Shift slows to 0.1x (+/-0.5s, including deltaX)
+    const fastWheel = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 100, altKey: true });
+    skin.dispatchEvent(fastWheel);
+    expect(fastWheel.defaultPrevented).toBe(true);
+    expect(video.currentTime).toBe(55);
+
+    const fineWheel = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 100, shiftKey: true });
+    skin.dispatchEvent(fineWheel);
+    expect(fineWheel.defaultPrevented).toBe(true);
+    expect(video.currentTime).toBeCloseTo(55.5);
+
+    const fineHorizontalWheel = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaX: -100, deltaY: 0, shiftKey: true });
+    skin.dispatchEvent(fineHorizontalWheel);
+    expect(fineHorizontalWheel.defaultPrevented).toBe(true);
+    expect(video.currentTime).toBeCloseTo(55);
+
+    video.currentTime = 35;
+
+    // Coalesces multiple wheel events while seeking is in flight and applies latest on seeked
+    seeking = true;
+    skin.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 100 })); // +5 -> 40 queued
+    skin.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 100 })); // +5 -> 45 queued
+    expect(video.currentTime).toBe(35);
+    seeking = false;
+    fireEvent(video, new Event('seeked'));
+    expect(video.currentTime).toBe(45);
+
+    // A seek made elsewhere drops the queued wheel step, and the next step counts from there
+    seeking = true;
+    skin.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 100 })); // 50 queued
+    video.currentTime = 10;
+    fireEvent(video, new Event('seeking'));
+    seeking = false;
+    fireEvent(video, new Event('seeked'));
+    expect(video.currentTime).toBe(10);
+    seeking = true;
+    video.currentTime = 40;
+    fireEvent(video, new Event('seeking'));
+    skin.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 100 }));
+    seeking = false;
+    fireEvent(video, new Event('seeked'));
+    expect(video.currentTime).toBe(45);
+
+    // Ignores ctrlKey / metaKey zoom gestures
+    const ctrlWheel = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 100, ctrlKey: true });
+    skin.dispatchEvent(ctrlWheel);
+    expect(ctrlWheel.defaultPrevented).toBe(false);
+    expect(video.currentTime).toBe(45);
+
+    // Ignores wheel over controls / menu
+    const controls = document.createElement('div');
+    controls.className = 'video-controls-content';
+    skin.appendChild(controls);
+    const controlsWheel = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 100 });
+    controls.dispatchEvent(controlsWheel);
+    expect(controlsWheel.defaultPrevented).toBe(false);
+    expect(video.currentTime).toBe(45);
+
+    // Ignores wheel events outside the player skin
+    const outsideWheel = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 100 });
+    container.querySelector('.review-mode')!.dispatchEvent(outsideWheel);
+    expect(outsideWheel.defaultPrevented).toBe(false);
+    expect(video.currentTime).toBe(45);
+
+    // Does nothing when disabled
+    act(() => {
+      const current = useStore.getState();
+      useStore.setState({ settings: { ...current.settings, wheelSeek: false } });
+    });
+    const disabledWheel = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 100 });
+    skin.dispatchEvent(disabledWheel);
+    expect(disabledWheel.defaultPrevented).toBe(false);
+    expect(video.currentTime).toBe(45);
+  });
+
+  test('syncs video.loop on loopPlayback changes without rerendering the active player', async () => {
+    const alpha = makeVideo('alpha', { path: 'D:\\Media\\alpha.mp4' });
+    useStore.setState({
+      videos: [alpha],
+      filteredVideos: [alpha],
+      reviewMode: true,
+      reviewIndex: 0,
+      reviewScopeIds: ['alpha'],
+    });
+    const { container } = render(<ReviewMode />);
+    await userEvent.click(screen.getByRole('button', { name: /^Play/ }));
+    const video = container.querySelector('video')!;
+    const initialRenders = videoSkinRender.mock.calls.length;
+
+    expect(video.loop).toBe(false);
+    act(() => {
+      const current = useStore.getState();
+      useStore.setState({ settings: { ...current.settings, loopPlayback: true } });
+    });
+
+    expect(video.loop).toBe(true);
+    expect(container.querySelector('video')).toBe(video);
+    expect(videoSkinRender).toHaveBeenCalledTimes(initialRenders);
+  });
+
   test.each([
     ['keep', 'review-keep'],
     ['delete', 'review-delete'],
@@ -818,5 +961,129 @@ describe('ReviewMode behavior', () => {
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(useStore.getState().reviewMode).toBe(false);
     expect(useStore.getState().gridVideoJump?.videoId).toBe('p3');
+  });
+
+  test('dims the review center when the video belongs to an offline folder', () => {
+    const away = makeVideo('away', { path: 'D:\\Media\\Share\\away.mp4', offline: true });
+    useStore.setState({
+      videos: [away],
+      filteredVideos: [away],
+      reviewMode: true,
+      reviewIndex: 0,
+      reviewScopeIds: ['away'],
+    });
+
+    const { container } = render(<ReviewMode />);
+
+    expect(container.querySelector('.review-mode')?.classList.contains('review-offline')).toBe(true);
+  });
+
+  test('drags the active video from review preview and playing video without dragging player controls or rerendering', async () => {
+    const startFileDrag = vi.mocked(window.electronAPI!.startFileDrag);
+    const alpha = makeVideo('alpha', { path: 'D:\\Media\\alpha.mp4', thumbnails: ['C:\\Cache\\alpha_01.jpg'] });
+    const offline = makeVideo('offline', { path: 'D:\\Media\\offline.mp4', offline: true });
+
+    useStore.setState({
+      videos: [alpha, offline],
+      filteredVideos: [alpha, offline],
+      reviewMode: true,
+      reviewIndex: 0,
+      reviewScopeIds: ['alpha', 'offline'],
+    });
+
+    const { container } = render(<ReviewMode />);
+    const thumbs = container.querySelector('.review-thumbs')!;
+    expect(thumbs.getAttribute('draggable')).toBe('true');
+
+    const previewDrag = new Event('dragstart', { bubbles: true, cancelable: true });
+    thumbs.dispatchEvent(previewDrag);
+    expect(previewDrag.defaultPrevented).toBe(true);
+    expect(startFileDrag).toHaveBeenCalledWith({
+      filePaths: [alpha.path],
+      thumbnailPath: 'C:\\Cache\\alpha_01.jpg',
+    });
+
+    startFileDrag.mockClear();
+    await userEvent.click(screen.getByRole('button', { name: /^Play/ }));
+    const initialRenders = videoSkinRender.mock.calls.length;
+    const videoEl = container.querySelector('video')!;
+    const skin = container.querySelector('.review-video-skin')!;
+    expect(videoEl.draggable).toBe(true);
+    expect(thumbs.getAttribute('draggable')).toBe('false');
+
+    const videoDrag = new Event('dragstart', { bubbles: true, cancelable: true });
+    videoEl.dispatchEvent(videoDrag);
+    expect(videoDrag.defaultPrevented).toBe(true);
+    expect(startFileDrag).toHaveBeenCalledWith({
+      filePaths: [alpha.path],
+      thumbnailPath: 'C:\\Cache\\alpha_01.jpg',
+    });
+    expect(videoSkinRender).toHaveBeenCalledTimes(initialRenders);
+
+    // Dragging inside player controls must not trigger file drag.
+    startFileDrag.mockClear();
+    const controls = document.createElement('div');
+    controls.className = 'video-controls-content';
+    skin.appendChild(controls);
+    const controlsDrag = new Event('dragstart', { bubbles: true, cancelable: true });
+    controls.dispatchEvent(controlsDrag);
+    expect(controlsDrag.defaultPrevented).toBe(false);
+    expect(startFileDrag).not.toHaveBeenCalled();
+
+    // Offline videos cannot be dragged out in preview mode.
+    await userEvent.keyboard('{Escape}');
+    await userEvent.click(container.querySelector('.review-nav-right')!);
+    expect(container.querySelector('.review-thumbs')?.getAttribute('draggable')).toBe('false');
+    fireEvent.dragStart(container.querySelector('.review-thumbs')!);
+    expect(startFileDrag).not.toHaveBeenCalled();
+  });
+
+  test('reveals the active video in the file manager from the Review action bar across platforms and disables when offline', async () => {
+    const openInExplorer = vi.mocked(window.electronAPI!.openInExplorer);
+    const alpha = makeVideo('alpha', { path: 'D:\\Media\\alpha.mp4' });
+    const offline = makeVideo('offline', { path: 'D:\\Media\\offline.mp4', offline: true });
+
+    useStore.setState({
+      videos: [alpha, offline],
+      filteredVideos: [alpha, offline],
+      reviewMode: true,
+      reviewIndex: 0,
+      reviewScopeIds: ['alpha', 'offline'],
+    });
+
+    const platformCases = [
+      { platform: 'win32', label: 'Reveal in Explorer', shortcut: 'Ctrl+E' },
+      { platform: 'darwin', label: 'Reveal in Finder', shortcut: 'Cmd+E' },
+      { platform: 'linux', label: 'Reveal in File Manager', shortcut: 'Ctrl+E' },
+    ] as const;
+
+    for (const { platform, label, shortcut } of platformCases) {
+      Object.assign(window.electronAPI!, { platform });
+      const { unmount } = render(<ReviewMode />);
+      const revealBtn = screen.getByRole('button', { name: label });
+      expect(revealBtn.getAttribute('title')).toBe(`${label} (${shortcut})`);
+      expect(revealBtn.querySelector('kbd')?.textContent).toBe(shortcut);
+      expect((revealBtn as HTMLButtonElement).disabled).toBe(false);
+
+      await userEvent.click(revealBtn);
+      expect(openInExplorer).toHaveBeenCalledWith(alpha.path);
+      openInExplorer.mockClear();
+      unmount();
+    }
+
+    // Works while playing and disables on offline videos.
+    Object.assign(window.electronAPI!, { platform: 'win32' });
+    const { container } = render(<ReviewMode />);
+    await userEvent.click(screen.getByRole('button', { name: /^Play/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Reveal in Explorer' }));
+    expect(openInExplorer).toHaveBeenCalledWith(alpha.path);
+    openInExplorer.mockClear();
+
+    await userEvent.keyboard('{Escape}');
+    await userEvent.click(container.querySelector('.review-nav-right')!);
+    const offlineRevealBtn = screen.getByRole('button', { name: 'Reveal in Explorer' }) as HTMLButtonElement;
+    expect(offlineRevealBtn.disabled).toBe(true);
+    await userEvent.click(offlineRevealBtn);
+    expect(openInExplorer).not.toHaveBeenCalled();
   });
 });

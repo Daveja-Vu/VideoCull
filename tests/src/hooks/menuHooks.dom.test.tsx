@@ -54,7 +54,22 @@ describe('useAppMenuState', () => {
     expect(lastState(setMenuState).canDeleteMarked).toBe(true);
     act(() => useStore.setState({ isScanning: true }));
 
-    act(() => useStore.setState({ isScanning: false, videos: [videos[0]], filteredVideos: [videos[0]] }));
+    act(() => useStore.setState({ isScanning: false, isGenerating: true, genProgress: { current: 1, total: 2, phase: 'metadata' } }));
+    expect(lastState(setMenuState)).toMatchObject({ canFindDuplicates: true, canRegenerateThumbnails: true });
+
+    act(() => useStore.setState({
+      isGenerating: false,
+      isFindingDuplicates: true,
+      duplicateProgress: { stage: 'Reading sound', current: 1, total: 2 },
+    }));
+    expect(lastState(setMenuState)).toMatchObject({ canFindDuplicates: true, canRegenerateThumbnails: true });
+
+    act(() => useStore.setState({
+      duplicateProgress: { stage: 'Comparing pHashes', current: 1, total: 2 },
+    }));
+    expect(lastState(setMenuState)).toMatchObject({ canFindDuplicates: false, canRegenerateThumbnails: true });
+
+    act(() => useStore.setState({ isFindingDuplicates: false, videos: [videos[0]], filteredVideos: [videos[0]] }));
     expect(lastState(setMenuState).canFindDuplicates).toBe(false);
   });
 
@@ -64,10 +79,10 @@ describe('useAppMenuState', () => {
     const settings = useStore.getState().settings;
     act(() => useStore.setState({ settings: { ...settings, features: { ...settings.features, ratings: false, codecBadges: false } } }));
     renderHook(() => useAppMenuState(false));
-    expect(lastState(setMenuState).sortOptions).toEqual(['name', 'size', 'duration', 'date']);
+    expect(lastState(setMenuState).sortOptions).toEqual(['name', 'status', 'size', 'duration', 'date', 'type']);
 
     act(() => useStore.setState({ settings: { ...settings, features: { ...settings.features, ratings: true, codecBadges: true } } }));
-    expect(lastState(setMenuState).sortOptions).toEqual(['name', 'size', 'duration', 'date', 'rating', 'resolution', 'fps']);
+    expect(lastState(setMenuState).sortOptions).toEqual(['name', 'status', 'size', 'duration', 'date', 'type', 'rating', 'resolution', 'codec', 'fps', 'bitrate']);
   });
 
   test('an unchanged state is not sent again', () => {

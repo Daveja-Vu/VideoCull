@@ -248,7 +248,11 @@ async function filterValidCacheSaveVideos({
   isPathWithinDir,
   onReject = () => {},
 }) {
-  if (!dirPath || typeof dirPath !== 'string' || !loadedDirectories?.has(dirPath)) {
+  const hasLoadedDir = typeof dirPath === 'string' && dirPath.length > 0 && (
+    loadedDirectories?.has(dirPath) ||
+    Array.from(loadedDirectories ?? []).some((root) => isSameFolderSync(root, dirPath))
+  );
+  if (!hasLoadedDir) {
     onReject('unloaded-directory', dirPath);
     return [];
   }
@@ -301,10 +305,30 @@ function normalizeReviewStateChanges(changes) {
   return normalized;
 }
 
+const WIN_VIRTUAL_FS_REALPATH_ERRORS = new Set(['ENOENT', 'EINVAL', 'ENOSYS', 'ENOTSUP', 'UNKNOWN']);
+
+/**
+ * Resolves symlinks and junctions, falling back on Windows to `fs.realpath`'s JS segment walk
+ * when `fs.promises.realpath` (`GetFinalPathNameByHandleW`) fails on virtual drives such as
+ * Google Drive for Desktop, WinFsp, or Dokan.
+ */
+async function resolveRealPath(targetPath, platform = process.platform) {
+  try {
+    return await fs.promises.realpath(targetPath);
+  } catch (err) {
+    if (platform === 'win32' && WIN_VIRTUAL_FS_REALPATH_ERRORS.has(err?.code)) {
+      return await new Promise((resolve, reject) => {
+        fs.realpath(targetPath, (cbErr, resolved) => (cbErr ? reject(cbErr) : resolve(resolved)));
+      });
+    }
+    throw err;
+  }
+}
+
 /**
  * Returns true if `candidate` resolves to `baseDir` or a path inside it.
  * First does a fast path.resolve check (catches ../ traversal), then follows
- * symlinks with fs.realpath to prevent symlink-based directory traversal.
+ * symlinks with resolveRealPath to prevent symlink-based directory traversal.
  * `followedLinks` maps each link a scan followed (its path as shown) to its real target: a path that
  * goes through one of those links and resolves inside its target is accepted too. A link created
  * after the scan is not, even when it points at a trusted target.
@@ -315,7 +339,11 @@ async function isPathWithinDir(candidate, baseDir, followedLinks = null) {
 
   const isSameOrInside = (targetPath, rootPath) => {
     const relative = path.relative(rootPath, targetPath);
-    return relative === '' || (!!relative && !relative.startsWith('..') && !path.isAbsolute(relative));
+    return relative === '' || (
+      relative !== '..' &&
+      !relative.startsWith(`..${path.sep}`) &&
+      !path.isAbsolute(relative)
+    );
   };
 
   // Fast check: deny immediately if the normalised path escapes the base dir.
@@ -325,7 +353,7 @@ async function isPathWithinDir(candidate, baseDir, followedLinks = null) {
     return false;
   }
 
-  const realBase = await fs.promises.realpath(baseDir).catch(() => resolvedBase);
+  const realBase = await resolveRealPath(baseDir).catch(() => resolvedBase);
   /** Whether `shownPath`, whose real location is `real`, stays inside the folder or a followed link. */
   const leadsInside = (shownPath, real) => {
     if (isSameOrInside(real, realBase)) return true;
@@ -337,7 +365,7 @@ async function isPathWithinDir(candidate, baseDir, followedLinks = null) {
 
   // Symlink check: follow real paths for files that exist
   try {
-    return leadsInside(resolved, await fs.promises.realpath(candidate));
+    return leadsInside(resolved, await resolveRealPath(candidate));
   } catch (err) {
     // Any failure other than "not there" (access denied) cannot prove where the path leads.
     if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') return false;
@@ -347,7 +375,7 @@ async function isPathWithinDir(candidate, baseDir, followedLinks = null) {
     for (let dir = resolved; isSameOrInside(dir, resolvedBase); dir = path.dirname(dir)) {
       if (!await fs.promises.lstat(dir).then(() => true, () => false)) continue;
       try {
-        return leadsInside(dir, await fs.promises.realpath(dir));
+        return leadsInside(dir, await resolveRealPath(dir));
       } catch {
         return false;
       }
@@ -399,11 +427,77 @@ async function canRevealInExplorerPath({
 function isFolderInsideSync(childFolder, parentFolder) {
   const child = pathKey(childFolder);
   const parent = pathKey(parentFolder);
-  return child !== parent && child.startsWith(parent + path.sep);
+  // A drive root ("P:\", "/") already ends in a separator; adding another would match nothing inside it.
+  return child !== parent && child.startsWith(parent.endsWith(path.sep) ? parent : parent + path.sep);
 }
 
 function isSameFolderSync(a, b) {
   return pathKey(a) === pathKey(b);
+}
+
+function sanitizeFollowedLinks(links) {
+  if (!Array.isArray(links)) return [];
+  return links.filter((entry) => (
+    entry
+    && typeof entry.link === 'string'
+    && entry.link.length > 0
+    && typeof entry.target === 'string'
+    && entry.target.length > 0
+  ));
+}
+
+function isLinkInFolderScope(linkPath, dirPath, includeSubfolders) {
+  return isSameFolderSync(path.dirname(linkPath), dirPath)
+    || (Boolean(includeSubfolders) && isFolderInsideSync(linkPath, dirPath));
+}
+
+function selectFollowedLinksForFolder(storedLinks, dirPath, includeSubfolders) {
+  return sanitizeFollowedLinks(storedLinks)
+    .filter((entry) => isLinkInFolderScope(entry.link, dirPath, includeSubfolders));
+}
+
+function updateFollowedLinksForScan(existingLinks, {
+  dirPath,
+  includeSubfolders,
+  scannedLinks,
+  offlineFolders = [],
+}) {
+  const cleanExisting = sanitizeFollowedLinks(existingLinks);
+  const cleanScanned = sanitizeFollowedLinks(scannedLinks);
+  const isOffline = (link) => offlineFolders.some((offline) => isSameFolderSync(link, offline) || isFolderInsideSync(link, offline));
+
+  const existingByKey = new Map(cleanExisting.map((entry) => [pathKey(entry.link), entry]));
+  const mergedByKey = new Map();
+  for (const entry of cleanExisting) {
+    if (!isLinkInFolderScope(entry.link, dirPath, includeSubfolders) || isOffline(entry.link)) {
+      mergedByKey.set(pathKey(entry.link), entry);
+    }
+  }
+  for (const entry of cleanScanned) {
+    mergedByKey.set(pathKey(entry.link), entry);
+  }
+
+  const changed = mergedByKey.size !== existingByKey.size || Array.from(mergedByKey.entries()).some(([key, entry]) => {
+    const prev = existingByKey.get(key);
+    return !prev || pathKey(prev.target) !== pathKey(entry.target);
+  });
+  return { links: Array.from(mergedByKey.values()), changed };
+}
+
+function resolveRealPathViaLinks(filePath, followedLinks) {
+  let best = null;
+  let bestLength = -1;
+  for (const entry of sanitizeFollowedLinks(followedLinks)) {
+    if (!isSameFolderSync(filePath, entry.link) && !isFolderInsideSync(filePath, entry.link)) continue;
+    const linkLength = path.resolve(entry.link).length;
+    if (linkLength > bestLength) {
+      best = entry;
+      bestLength = linkLength;
+    }
+  }
+  if (!best) return filePath;
+  if (isSameFolderSync(filePath, best.link)) return best.target;
+  return path.join(best.target, path.relative(path.resolve(best.link), path.resolve(filePath)));
 }
 
 function isMissingPathError(err) {
@@ -414,10 +508,12 @@ async function listMissingDescendantCacheFolders({
   rootFolder,
   knownCacheFolders,
   statPath,
+  offlineFolders = [],
 }) {
+  const isOffline = (folderPath) => offlineFolders.some((offline) => isSameFolderSync(folderPath, offline) || isFolderInsideSync(folderPath, offline));
   const missingFolders = [];
   for (const folderPath of Array.isArray(knownCacheFolders) ? knownCacheFolders : []) {
-    if (!folderPath || !isFolderInsideSync(folderPath, rootFolder)) continue;
+    if (!folderPath || !isFolderInsideSync(folderPath, rootFolder) || isOffline(folderPath)) continue;
     try {
       const stats = await statPath(folderPath);
       if (!stats.isDirectory()) missingFolders.push(folderPath);
@@ -532,8 +628,14 @@ function summarizeMediaProbeError(err) {
 
 // A timeout says the drive was slow or busy, not that the file is unreadable, so the video is
 // probed again on the next scan instead of being skipped as a recent failure.
-function shouldRememberMediaProbeFailure(err) {
-  return err?.code !== 'ETIMEDOUT';
+/**
+ * Whether a failed probe says something about the file itself, so it is stored and not retried soon.
+ * A timeout means a slow drive, and a folder that cannot be reached right now (an offline subfolder of a
+ * session opened from the cache, a dropped share) means the file was never read: neither is stored.
+ */
+async function shouldRememberMediaProbeFailure(err, folderPath, statPath = fs.promises.stat) {
+  if (err?.code === 'ETIMEDOUT') return false;
+  return statPath(folderPath).then((stats) => stats.isDirectory(), () => false);
 }
 
 function normalizeReportRoots(dirPaths) {
@@ -573,7 +675,85 @@ function isAllowedExternalUrl(url, exactUrls, allowedHttpsHosts) {
   }
 }
 
+/**
+ * Filters candidate videos for duplicate or partial-clip comparison without running per-video
+ * realpath checks on regular files, returning per-gate rejection counts and sample paths.
+ */
+async function selectComparableVideos({
+  videos,
+  loadedRoots,
+  isKnownVideoRecord,
+  scannedRealPathFor,
+  stillLeadsToScannedFile,
+}) {
+  const input = Array.isArray(videos) ? videos : [];
+  const roots = Array.from(loadedRoots ?? []).filter((dir) => typeof dir === 'string' && dir.length > 0);
+  const safeVideos = [];
+  // One file reached by two paths must never be paired with itself.
+  const seenRealPaths = new Set();
+  const counts = {
+    invalidId: 0,
+    unknownRecord: 0,
+    outsideLoadedRoots: 0,
+    linkTargetChanged: 0,
+    duplicateRealPath: 0,
+  };
+  const samples = [];
+  const recordReject = (gate, video) => {
+    counts[gate] += 1;
+    if (samples.length < 5) {
+      samples.push({ gate, id: video?.id ?? null, path: video?.path ?? null });
+    }
+  };
+
+  for (const video of input) {
+    if (!video || !VALID_VIDEO_ID.test(String(video.id || ''))) {
+      recordReject('invalidId', video);
+      continue;
+    }
+    if (!isKnownVideoRecord(video)) {
+      recordReject('unknownRecord', video);
+      continue;
+    }
+    if (typeof video.path !== 'string' || video.path.length === 0 || !roots.some((root) => isFolderInsideSync(video.path, root))) {
+      recordReject('outsideLoadedRoots', video);
+      continue;
+    }
+    // A link pointed elsewhere since the scan would fingerprint a file nobody reviewed.
+    if (!await stillLeadsToScannedFile(video.path)) {
+      recordReject('linkTargetChanged', video);
+      continue;
+    }
+    const realKey = pathKey(scannedRealPathFor?.(video.path) ?? video.path);
+    if (seenRealPaths.has(realKey)) {
+      counts.duplicateRealPath += 1;
+      continue;
+    }
+    seenRealPaths.add(realKey);
+    safeVideos.push(video);
+  }
+
+  const rejectedCount = counts.invalidId + counts.unknownRecord + counts.outsideLoadedRoots + counts.linkTargetChanged;
+  return {
+    videos: safeVideos,
+    inputCount: input.length,
+    rejectedCount,
+    counts,
+    samples,
+  };
+}
+
+function buildComparableVideosRejectionError(inputCount, acceptedCount, counts) {
+  const rejectedCount = counts.invalidId + counts.unknownRecord + counts.outsideLoadedRoots + counts.linkTargetChanged;
+  if (rejectedCount > 0 && counts.linkTargetChanged === rejectedCount) {
+    return 'Could not compare videos because linked files no longer match the scanned targets. Rescan the folder and try again.';
+  }
+  return `Could not compare videos: ${rejectedCount} of ${inputCount} videos did not pass session validation (${acceptedCount} accepted). Rescan the folder or check the log for details.`;
+}
+
 module.exports = {
+  buildComparableVideosRejectionError,
+  selectComparableVideos,
   shouldRememberMediaProbeFailure,
   canServeThumbPath,
   canServeVideoPath,
@@ -605,8 +785,12 @@ module.exports = {
   normalizeReportRoots,
   normalizeReviewStateChanges,
   removeEmptyDeletedVideoFolders,
+  resolveRealPath,
+  resolveRealPathViaLinks,
+  selectFollowedLinksForFolder,
   summarizeMediaProbeError,
   thumbAbsolute,
   thumbRelative,
+  updateFollowedLinksForScan,
   videoForDb,
 };

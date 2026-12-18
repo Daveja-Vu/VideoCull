@@ -25,6 +25,18 @@ Proposed direction:
 
 An adaptive limit can provide best-effort headroom, but it cannot guarantee smooth playback in external players because VideoCull cannot observe their bitrate or buffering state. The manual processing pause provides a reliable fallback when foreground playback needs the source storage.
 
+### 31. Duplicate detection and Partial Clips silently exit with no matches on large cloud-mounted sessions
+
+- Both Find Duplicates and Find Partial Clips can finish without starting a scan, write nothing to the log, and report "No duplicates found" / "No partial clips found" (`src/App.tsx`). Observed on a cloud-mounted library (~34,164 videos in ~9,839 folders) and on a combined session (~48,520 videos) pairing that library with an SFTP-mounted library (~14,356 videos in ~537 folders), while the SFTP-mounted library alone works normally.
+- Because `find-partial-clips` always logs `[find-partial-clips] Done` or `[find-partial-clips] Failed` once it passes `comparableVideos` (`electron/main.js`), zero log output combined with an empty `ok` result proves both `find-duplicates` and `find-partial-clips` are hitting the `if (safeVideos.length < 2)` early return immediately after `comparableVideos(videos)`.
+- Two issues combine here:
+  - **Silent false empty result and missing diagnostics:** `comparableVideos` drops videos across its four validation gates (`VALID_VIDEO_ID`, `isKnownVideoRecord`, `isPathWithinAnyDir`, `stillLeadsToScannedFile`) without logging, and `safeVideos.length < 2` returns `{ status: 'ok' }`, causing the UI to tell the user no matches exist rather than reporting that videos were rejected.
+  - **Video rejection and startup bottlenecks on large mounted libraries:** `comparableVideos` runs sequential per-video `fs.promises.realpath` checks (`isPathWithinDir` in `electron/main-helpers.js`), silently drops videos on non-`ENOENT` `realpath` errors or unrecorded links when opened from cache before a walk finishes, and `libraryRegistry` (`electron/library-registry.js`) mixes `pathKey`-normalized `realPathOwners` with raw case-sensitive path lookups (risking drops on cache-vs-walk case mismatch or cross-root link ownership). Separately, `loadDuplicateCacheState` (`electron/duplicates.js`) and `readSound` (`electron/partial-clips.js`) open all folder databases sequentially on the single cache worker with no progress updates, thrashing the connection pool on 9,800+ folders and queuing behind the background folder check.
+- Proposed direction:
+  - Log a single summary warning in `comparableVideos` whenever videos are dropped, with counts per rejection gate (input count, accepted count, and per-gate drops), and reproduce on both the cloud-mounted library alone and the combined two-mount session to pinpoint the exact failing gate (including why the SFTP-mounted videos are also dropped in the combined session).
+  - Fix the confirmed rejection root cause and stop returning `{ status: 'ok' }` with empty results when `comparableVideos` rejects the session's videos; surface a clear warning or error instead of "No duplicates found" / "No partial clips found".
+  - Eliminate the redundant sequential `realpath(baseDir)` and per-video `realpath` storm in `comparableVideos` on large remote mounts, and keep `libraryRegistry` path-case handling consistent between cached and walked entries.
+
 ## Medium
 
 ### 4. Renderer video state still scales through whole-array updates
@@ -45,6 +57,29 @@ An adaptive limit can provide best-effort headroom, but it cannot guarantee smoo
 - Several operations serialize or hydrate complete video objects even when the caller needs only IDs, paths, status, or a small metadata subset.
 - Introduce purpose-specific IPC payloads and targeted SQLite column queries for the highest-volume paths.
 - This can reduce peak memory and serialization work, but requires coordinated contract changes across the main process, preload, renderer, and tests.
+
+### 29. One cache database per cache root instead of one per folder
+
+- Every video folder has its own SQLite file. On a cloud-mounted library of 34,164 videos in 9,863 folders, opening from the cache takes about 62 s even with read-only opens, almost all of it opening files (about 6.3 ms each); the warm folder check spends about 39 s of its 58–67 s on per-database overhead.
+- Proposed direction: one `library.db` per cache root in Centralised and Per-drive mode, with an indexed folder column. Distributed keeps one database per folder. Opening a subfolder as root then reads the same rows, and `splitDescendantRowsFromParentDb` goes away.
+- Must hold before it ships:
+  - Every query that treats the whole database as one folder gets a folder filter, with a two-folder test each: `pruneStaleVideosBefore` deletes every row the current check did not touch, which in a shared database would delete other folders' decisions. Also `loadCacheVideos` without ids, the read-only loader, clear cache and pruning of missing folders.
+  - Corruption recovery changes: a corrupt database is quarantined and started fresh today, which would drop the whole library's decisions. Back up and restore instead.
+  - Folder scoping uses a lowercased (Windows) folder key with one trailing separator and range queries, not `LIKE` (wildcards in folder names, ASCII-only case folding). Drive roots already end in a separator.
+  - The import from per-folder files resolves the same video found in a parent and a child database, and keeps the old files for one release so a downgrade does not show an empty library.
+  - Writes stay chunked; no automatic VACUUM. Clearing a folder no longer frees disk space by itself.
+- Consider keeping data that can be recomputed (fingerprints, bursts, audio words) in a separate attached database, so it can be deleted on corruption and backups of decisions stay small. Cascading deletes do not cross attached databases.
+- Start with a throwaway import of existing databases into one file to measure open time and file size on the large library before committing to the migration.
+- Do together with item 30, so the new database stores anchor-relative paths from the start.
+
+### 30. Per-drive and Distributed caches lose decisions when a drive letter or folder location changes
+
+- Cached rows store absolute paths and a video's id is `md5(path:size)`; the check matches cached rows by id only.
+- Per-drive: a custom cache location is looked up by drive letter (`getDriveKey`) and the database file name is a hash of the absolute folder path. Mounting the same drive under another letter finds no cache, and a found row would not match.
+- Distributed: moving the folder, or opening it on another machine under another path, gives every video a new id, so its decisions are not applied. Moves made inside VideoCull are not affected.
+- Proposed direction: store paths relative to an anchor (the volume root for Per-drive, the folder for Distributed) and record the anchor in the database. When the database is opened from a different anchor, rebase paths and ids in one transaction, including the fingerprint, burst and audio rows; thumbnails are stored by file path and do not move. Find Per-drive caches by a volume marker instead of the drive letter.
+- Duplicate results and picture checks are keyed by video id and must be rebuilt after a rebase; check whether sessions or the renderer keep ids too.
+- Out of scope unless asked: a folder renamed within a drive (needs a size and modified-time fallback match, with false-match risk) and relinking a moved folder in Centralised mode.
 
 ### 16. macOS builds are not notarized and cannot update themselves
 
@@ -131,12 +166,6 @@ An adaptive limit can provide best-effort headroom, but it cannot guarantee smoo
 - Moving the row beside the real file is not safe with the current cache: every scan of a folder prunes all rows in its database that the scan did not see (`pruneStaleVideosBefore`), so the target folder's next scan would delete the linked video's review decisions. About a dozen call sites also derive the cache folder from `path.dirname(video.path)` (main.js, duplicates.js, cache-folder-tracker.js).
 - Do with Phase L (persistent library), which reworks where rows live and how they are pruned: route every cache lookup through one resolver that uses the real path, and prune only rows whose real folder is the scanned folder.
 
-### 15. Pictures in the What's New window
-
-- The window shows highlights as text with an icon. A picture per highlight, in light and dark, would show a change faster than a sentence.
-- Capture them with a script that reuses the Playwright Electron harness: each highlight names the steps to stage it, the script crops and saves the result, and refuses a capture that shows the user's name in a path. A highlight without a picture keeps its icon.
-- Blocked on demo footage: the source footage behind the existing screenshots is gone, and the test fixtures are plain black clips. Record or license a small demo set first, keep it outside the repository, and note where it lives.
-
 ### 17. Play videos inside the grid
 
 - Issue #32. A first-time user expected the large grid cards to play in place, so a decision could be made without leaving the grid. Today a card shows its frames and playback means opening Review.
@@ -195,13 +224,22 @@ Small gaps left after stored duplicate results and partial clips shipped:
 - Once bookmark clips can join segments into one video (roadmap: Clips), investigate replacing the longest video's stretch with the better clip's footage: the partial clip search already knows where the clip sits on the longest video's timeline, to within a word of sound (about 0.12 s).
 - Open questions: matching resolution, frame rate and audio across the joined parts (re-encode or not), and how to show the result before the originals are marked.
 
+### 32. A replacement file with the same size and modified time keeps the old review decision
+
+- The cache keeps a video's review state while its path, size and modified time are unchanged (the upsert in `electron/cache.js`; `mergeVerifiedScan` in `src/verifiedScan.ts` follows the same rule). A different file put in its place with an identical size and modified time inherits the old Keep or Delete decision, and **Delete all** deletes it.
+- The delete identity check does not catch this: it compares against the identity the scan recorded, which is already the replacement's.
+- Rare in practice: the realistic case is the same file copied back with its date kept, where keeping the decision is correct.
+- Fix: store a stronger identity in the cache (creation time and file ID on disk) and reset review state when it changes. That is a cache schema change affecting every scan; check first whether cloud-mounted drives report these fields reliably.
+
 ## Recommended order
 
-1. Add shared I/O-aware admission across media-analysis pipelines.
-2. Reduce renderer peak memory for very large sessions (item 4).
-3. Narrow high-volume IPC and cache payloads where measurements justify the contract work.
-3a. Decide the photo-support scope question (item 22) before anyone adopts code from the contributor's branch.
-4. Address lower-priority resource bounds, duplicate matching, keeper, and maintenance improvements as demand justifies them. Items 12 and 28 are small and independent.
+1. Diagnose and fix the silent duplicate and partial-clip pre-check exits on large mounted sessions (item 31).
+2. Add shared I/O-aware admission across media-analysis pipelines (item 1).
+3. Reduce renderer peak memory for very large sessions (item 4).
+4. Narrow high-volume IPC and cache payloads where measurements justify the contract work (item 6).
+4a. Decide the photo-support scope question (item 22) before anyone adopts code from the contributor's branch.
+4b. Items 29 and 30 together, after the import prototype measures open time and file size.
+5. Address lower-priority resource bounds, duplicate matching, keeper, and maintenance improvements as demand justifies them. Items 12 and 28 are small and independent.
 
 ## Resolved issues
 
@@ -209,6 +247,7 @@ These entries retain a compact audit trail for issues removed from the active ba
 
 | Issue | Former problem | Fixed |
 | --- | --- | --- |
+| Pictures in the What's New window | What's New highlights showed only text and icons without theme-aware previews. | What's New window visuals, 16-12-2026 |
 | No summary of changes after an update | The only place to read about an update was the full release notes on GitHub. | What's New window, 03-12-2026 |
 | Renderer media-pipeline crash | A development run recorded a renderer crash (`STATUS_BREAKPOINT`) while playback and metadata work overlapped. | Never reproduced again; removed 03-12-2026 |
 | Duplicate results not persisted between launches | Finished duplicate groups were lost when the app closed. | Stored results with settings-based invalidation, restored after the scan (commits `5bb21d9` to `16c4c79`) |
@@ -233,3 +272,4 @@ These entries retain a compact audit trail for issues removed from the active ba
 ## Fork To-Do
 
 - **Prune orphaned caches (folders that no longer exist on disk):** Add a one-click action in **Settings > Library & cache** that inspects cached folder entries in `video-cache`, identifies source folders that no longer exist on disk (skipping unmounted external/network drives safely), previews total reclaimable size, and removes orphaned SQLite databases and thumbnail folders.
+- **Side-by-side Compare View for photos:** Extend upstream's `CompareView` (currently video-only) to support comparing 2 photos side by side with synchronized 100% zoom/pan, resolution/megapixel/EXIF metadata comparison, and one-click Keep/Delete decisions.

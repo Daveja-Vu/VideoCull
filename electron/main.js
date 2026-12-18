@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net, Menu, nativeTheme, nativeImage, clipboard, powerSaveBlocker, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net, Menu, nativeImage, nativeTheme, clipboard, powerSaveBlocker, screen } = require('electron');
 const path = require('path');
 const fs = require('fs/promises');
 const { randomUUID } = require('crypto');
@@ -7,7 +7,9 @@ const { performance: nodePerformance } = require('perf_hooks');
 const { scanDirectory, isPhotoFile, makeVideoId } = require('./scanner');
 const { pathKey } = require('./path-key');
 const { createLibraryRegistry } = require('./library-registry');
+const { createPlaybackActivity } = require('./playback-activity');
 const { createFileOpsDelete } = require('./file-ops-delete');
+const { startFileDrag } = require('./file-drag');
 const {
   processVideos, processMetadata, cancelProcessing, cancelThumbnails, cancelMetadata, getConcurrentLimit,
   skipThumbnailFiles, skipMetadataFiles, isThumbnailFileActive, isMetadataFileActive,
@@ -71,6 +73,7 @@ const {
   shouldInstallUpdateOnQuit,
 } = require('./update-policy');
 const {
+  buildComparableVideosRejectionError,
   cacheRelevantSettingsChanged,
   canServeThumbPath,
   canServeVideoPath,
@@ -97,11 +100,16 @@ const {
   normalizeReportRoots,
   normalizeReviewStateChanges,
   removeEmptyDeletedVideoFolders,
+  resolveRealPath,
+  resolveRealPathViaLinks,
+  selectComparableVideos,
+  selectFollowedLinksForFolder,
   isPathWithinDir: isPathWithinDirHelper,
   shouldRememberMediaProbeFailure,
   summarizeMediaProbeError,
   thumbAbsolute,
   thumbRelative,
+  updateFollowedLinksForScan,
   videoForDb,
 } = require('./main-helpers');
 const { isTrustedAppUrl, isTrustedIpcSender, guardIpcMain, lockWebContents } = require('./ipc-guard');
@@ -154,6 +162,7 @@ const ALLOWED_EXTERNAL_HTTPS_HOSTS = new Set(['docs.videocull.app']);
 // What the session has loaded (folders, scanned videos, link targets). All IPC handlers that accept
 // file paths validate against it.
 const libraryRegistry = createLibraryRegistry();
+const playbackActivity = createPlaybackActivity();
 // Valid video ID format: 16 hex characters (MD5-derived from path+size in scanner.js)
 const VALID_VIDEO_ID = /^[0-9a-f]{16}$/;
 
@@ -335,7 +344,7 @@ const MIN_WINDOW_WIDTH = 1080;
 const MIN_WINDOW_HEIGHT = 600;
 
 function resolveInitialWindowBounds(savedState) {
-  const fallback = { width: DEFAULT_WINDOW_WIDTH, height: DEFAULT_WINDOW_HEIGHT, isMaximized: false };
+  const fallback = { width: DEFAULT_WINDOW_WIDTH, height: DEFAULT_WINDOW_HEIGHT, isMaximized: true };
   if (!savedState || typeof savedState !== 'object') return fallback;
 
   let width = Math.max(MIN_WINDOW_WIDTH, Math.round(Number(savedState.width) || DEFAULT_WINDOW_WIDTH));
@@ -682,6 +691,9 @@ app.whenReady().then(async () => {
 
       const highWaterMark = 5 * 1024 * 1024; // 5MB chunks
       const rangeDetails = getRangeDetails(range, fileSize);
+      // A background folder check holds its reads on this drive while video data flows (roadmap L.3).
+      const driveKey = getDriveKeyForPath(filePath);
+      const notePlaybackRead = () => playbackActivity.noteRead(driveKey);
 
       if (!rangeDetails.valid) {
         return new Response('Range Not Satisfiable', {
@@ -696,6 +708,7 @@ app.whenReady().then(async () => {
       if (rangeDetails.hasRange) {
         const { start, end, chunkSize } = rangeDetails;
         const fileStream = createReadStream(filePath, { start, end, highWaterMark });
+        fileStream.on('data', notePlaybackRead);
         const webStream = Readable.toWeb(fileStream);
 
         const responseHeaders = {
@@ -710,6 +723,7 @@ app.whenReady().then(async () => {
         });
       } else {
         const fileStream = createReadStream(filePath, { highWaterMark });
+        fileStream.on('data', notePlaybackRead);
         const webStream = Readable.toWeb(fileStream);
         const responseHeaders = {
           'Content-Length': fileSize.toString(),
@@ -937,6 +951,7 @@ async function createCacheIndexBatch() {
     distributed,
     knownFolders: new Set((Array.isArray(index.knownFolders) ? index.knownFolders : []).filter(Boolean)),
     knownDistributedPaths: new Set((Array.isArray(distributed.knownDistributedPaths) ? distributed.knownDistributedPaths : []).filter(Boolean)),
+    followedLinks: Array.isArray(index.followedLinks) ? index.followedLinks : [],
     indexDirty: false,
     distributedDirty: false,
   };
@@ -948,6 +963,7 @@ async function flushCacheIndexBatch(batch) {
     await writeJsonFile(CACHE_INDEX_FILE, {
       ...batch.index,
       knownFolders: Array.from(batch.knownFolders),
+      followedLinks: batch.followedLinks,
     });
   }
   if (batch.distributedDirty) {
@@ -1159,20 +1175,30 @@ function getCacheMigrationMoves(folderPath, fromOptions, toOptions) {
   ];
 }
 
-async function getKnownCacheFolders(loadedDirs = []) {
+async function getKnownCacheIndex(loadedDirs = []) {
   if (activeCacheIndexBatch) {
-    return Array.from(new Set([
-      ...activeCacheIndexBatch.knownFolders,
-      ...activeCacheIndexBatch.knownDistributedPaths,
-      ...loadedDirs,
-    ].filter(Boolean)));
+    return {
+      knownFolders: Array.from(new Set([
+        ...activeCacheIndexBatch.knownFolders,
+        ...activeCacheIndexBatch.knownDistributedPaths,
+        ...loadedDirs,
+      ].filter(Boolean))),
+      followedLinks: activeCacheIndexBatch.followedLinks,
+    };
   }
 
   const index = await readJsonFile(CACHE_INDEX_FILE, { knownFolders: [] });
   const distributed = await readJsonFile(DISTRIBUTED_INDEX_FILE, { knownDistributedPaths: [] });
   const knownFolders = Array.isArray(index.knownFolders) ? index.knownFolders : [];
   const knownDistributedPaths = Array.isArray(distributed.knownDistributedPaths) ? distributed.knownDistributedPaths : [];
-  return Array.from(new Set([...knownFolders, ...knownDistributedPaths, ...loadedDirs].filter(Boolean)));
+  return {
+    knownFolders: Array.from(new Set([...knownFolders, ...knownDistributedPaths, ...loadedDirs].filter(Boolean))),
+    followedLinks: Array.isArray(index.followedLinks) ? index.followedLinks : [],
+  };
+}
+
+async function getKnownCacheFolders(loadedDirs = []) {
+  return (await getKnownCacheIndex(loadedDirs)).knownFolders;
 }
 
 async function getCurrentCacheLocationInfo() {
@@ -1227,6 +1253,8 @@ function createScanDiagnostics() {
     cacheIndexIo: { reads: 0, writes: 0 },
     loadFolders: [],
     saveFolders: [],
+    cacheLoadMsTotal: 0,
+    cacheSaveMsTotal: 0,
   };
 }
 
@@ -1259,6 +1287,8 @@ function summarizeScanDiagnostics(diagnostics) {
     cacheIndexIo: diagnostics.cacheIndexIo,
     slowCacheLoadFolderCount: diagnostics.loadFolders.length,
     slowCacheSaveFolderCount: diagnostics.saveFolders.length,
+    cacheLoadMsTotal: Math.round(diagnostics.cacheLoadMsTotal),
+    cacheSaveMsTotal: Math.round(diagnostics.cacheSaveMsTotal),
   };
 }
 
@@ -1488,6 +1518,8 @@ async function reconcileScannedVideosByFolder(videos, cacheOptions, {
       assertScanCurrent(scanToken);
       rememberDuplicateSignatures(result.signatureRows);
       if (diagnostics) {
+        diagnostics.cacheLoadMsTotal += result.loadDurationMs;
+        diagnostics.cacheSaveMsTotal += result.saveDurationMs;
         recordFolderDiagnostic(diagnostics.loadFolders, {
           folderPath,
           durationMs: Math.round(result.loadDurationMs * 100) / 100,
@@ -1555,16 +1587,16 @@ async function reconcileScannedVideosByFolder(videos, cacheOptions, {
   };
 }
 
-async function pruneMissingDescendantCaches(rootFolder, cacheOptions, includeSubfolders) {
+async function pruneMissingDescendantCaches(rootFolder, cacheOptions, includeSubfolders, offlineFolders = []) {
   if (!includeSubfolders || cacheOptions.autoPruneMissingSubfolderCache === false) {
     return [];
   }
 
-  const knownCacheFolders = await getKnownCacheFolders();
   const missingFolders = await listMissingDescendantCacheFolders({
     rootFolder,
-    knownCacheFolders,
+    knownCacheFolders: await getKnownCacheFolders(),
     statPath: fs.stat,
+    offlineFolders,
   });
 
   if (missingFolders.length === 0) {
@@ -1667,7 +1699,7 @@ async function isPathWithinAnyDir(filePath, dirs, trustFollowedLinks = true) {
 async function stillLeadsToScannedFile(filePath) {
   const scannedRealPath = libraryRegistry.scannedRealPathFor(filePath);
   if (!scannedRealPath) return true;
-  const realPath = await fs.realpath(filePath).catch(() => null);
+  const realPath = await resolveRealPath(filePath).catch(() => null);
   return realPath !== null && pathKey(realPath) === pathKey(scannedRealPath);
 }
 
@@ -1696,7 +1728,10 @@ async function validateCacheSavePayload(dirPath, videos) {
     loadedDirectories: libraryRegistry.loadedRoots(),
     videos,
     isKnownVideoRecord,
-    isPathWithinDir,
+    // By path only: these saves write cache rows keyed by a path the session already knows and never
+    // touch the file. Resolving the file's real path failed on slow drives while the folder check was
+    // reading them, which dropped decisions as "outside the save root".
+    isPathWithinDir: async (videoPath, root) => isFolderInsideSync(videoPath, root),
     onReject: (reason, detail) => {
       if (reason === 'unloaded-directory') {
         log.warn('[save-cache] Rejected save for unloaded directory:', detail);
@@ -1981,6 +2016,96 @@ ipcMain.handle('unload-directory', async (_event, dirPath) => {
   return true;
 });
 
+// The cache worker runs one request at a time; small batches let a decision save in between wait only briefly.
+const CACHE_LOAD_BATCH_SIZE = 16;
+
+// Opens a folder from what the cache already knows, before the walk (ADR-0008). Read-only: no folder
+// registration or cache writes. Returns no videos when the cache has none; stored followedLinks let
+// cache-first loads serve and safely verify linked videos when followLinks is on, and skip them when off.
+ipcMain.handle('load-cached-folder', async (_event, dirPath, includeSubfolders, scanOptions = {}) => {
+  if (typeof dirPath !== 'string' || !path.isAbsolute(dirPath)) return { videos: [] };
+  const mediaMode = scanOptions?.mediaMode === 'videos' || scanOptions?.mediaMode === 'photos'
+    ? scanOptions.mediaMode
+    : 'both';
+  const startedAt = performance.now();
+  const sessionToken = processingRuns.beginScan();
+  // Do not stall local cache reads on a cold mount's stat; settle reachability at the end with a short cap.
+  const reachablePromise = fs.stat(dirPath).then((stats) => stats.isDirectory(), () => false);
+  const followLinks = await shouldFollowLinks();
+  const cacheOptions = await getCacheOptions();
+  const { knownFolders, followedLinks: allStoredLinks } = await getKnownCacheIndex();
+  const storedLinks = selectFollowedLinksForFolder(allStoredLinks, dirPath, Boolean(includeSubfolders));
+  const isThroughStoredLink = (candidatePath) => resolveRealPathViaLinks(candidatePath, storedLinks) !== candidatePath;
+  const folders = knownFolders.filter((folderPath) => (
+    (isSameFolderSync(folderPath, dirPath) || (includeSubfolders && isFolderInsideSync(folderPath, dirPath)))
+    && (followLinks || !isThroughStoredLink(folderPath))
+  ));
+  const cacheRoots = new Set();
+  const videos = [];
+  for (let i = 0; i < folders.length; i += CACHE_LOAD_BATCH_SIZE) {
+    if (!processingRuns.isScanCurrent(sessionToken)) return { videos: [] };
+    const batch = folders.slice(i, i + CACHE_LOAD_BATCH_SIZE);
+    for (const folderPath of batch) cacheService.allowFolder(folderPath, cacheOptions);
+    const batchResults = await cacheService.loadVideosBatch(batch, cacheOptions).catch((err) => {
+      log.warn('[load-cached-folder] Batch read failed:', err?.message || err);
+      return [];
+    });
+    for (const entry of batchResults) {
+      const { folderPath, videos: rows } = entry;
+      const { cacheRootDir } = getCachePaths(folderPath, cacheOptions);
+      const folderVideos = rows
+        .filter((video) => {
+          if (!isSameFolderSync(path.dirname(video.path), folderPath)) return false;
+          if (!followLinks && isThroughStoredLink(video.path)) return false;
+          const isPhoto = video.mediaType === 'photo' || isPhotoFile(video.path);
+          if (mediaMode === 'videos' && isPhoto) return false;
+          if (mediaMode === 'photos' && !isPhoto) return false;
+          return true;
+        })
+        .map((video) => ({
+          ...video,
+          thumbnails: video.thumbnails.map((thumb) => thumbAbsolute(thumb, cacheRootDir)),
+          // No identity until the walk records the full one: size and modified time alone cannot tell a
+          // replacement file from the reviewed one, so delete refuses the video until then.
+          fileIdentity: null,
+        }));
+      if (folderVideos.length > 0) {
+        cacheRoots.add(cacheRootDir);
+        videos.push(...folderVideos);
+      }
+    }
+  }
+  if (!processingRuns.isScanCurrent(sessionToken)) return { videos: [] };
+  if (videos.length === 0) return { videos: [] };
+  let reachableTimer;
+  const reachable = await Promise.race([
+    reachablePromise,
+    new Promise((resolve) => { reachableTimer = setTimeout(() => resolve(undefined), 150); }),
+  ]);
+  clearTimeout(reachableTimer);
+  currentScanDir = currentScanDir || dirPath;
+  libraryRegistry.addRoot(dirPath);
+  publishScanCacheRoots(cacheRoots);
+  const realPathsByPath = new Map();
+  if (followLinks && storedLinks.length > 0) {
+    libraryRegistry.recordFollowedLinks(storedLinks);
+    for (const video of videos) {
+      const realPath = resolveRealPathViaLinks(video.path, storedLinks);
+      if (realPath !== video.path) realPathsByPath.set(video.path, realPath);
+    }
+  }
+  // Videos the session already knows keep the identity their walk recorded; the cached one is weaker.
+  const sessionVideos = libraryRegistry.recordScanned(videos.filter((video) => !libraryRegistry.isKnownPath(video.path)), realPathsByPath);
+  log.info('[load-cached-folder] complete', {
+    dirPath,
+    folderCount: folders.length,
+    videoCount: sessionVideos.length,
+    reachable,
+    durationMs: Math.round((performance.now() - startedAt) * 100) / 100,
+  });
+  return { videos: sessionVideos, reachable };
+});
+
 // 2. Scan directory for video files
 ipcMain.handle('scan-directory', (_event, dirPath, includeSubfolders, scanOptions = {}) => powerManager.trackWork(async () => {
   const scanToken = processingRuns.beginScan();
@@ -1994,6 +2119,7 @@ ipcMain.handle('scan-directory', (_event, dirPath, includeSubfolders, scanOption
     const stats = await fs.stat(dirPath);
     if (!stats.isDirectory()) throw new Error('Not a directory');
   } catch (err) {
+    // The renderer matches this message to keep a cache-opened folder's videos as offline (roadmap L.4).
     throw new Error('Invalid directory path');
   }
 
@@ -2104,6 +2230,7 @@ ipcMain.handle('scan-directory', (_event, dirPath, includeSubfolders, scanOption
     followLinks: await shouldFollowLinks(),
     mediaMode,
     assertNotCancelled: () => assertScanCurrent(scanToken),
+    beforeRead: () => playbackActivity.waitUntilQuiet(getDriveKeyForPath(dirPath), () => assertScanCurrent(scanToken)),
   });
   assertScanCurrent(scanToken);
   const videos = Array.isArray(scanResult) ? scanResult : scanResult.videos;
@@ -2128,9 +2255,19 @@ ipcMain.handle('scan-directory', (_event, dirPath, includeSubfolders, scanOption
   });
 
   stageStartedAt = performance.now();
-  const autoPrunedMissingCacheFolders = await pruneMissingDescendantCaches(dirPath, cacheOptions, includeSubfolders);
+  const autoPrunedMissingCacheFolders = await pruneMissingDescendantCaches(dirPath, cacheOptions, includeSubfolders, scanResult?.skippedDirs);
   assertScanCurrent(scanToken);
   recordStageTiming('pruneMissingDescendantCaches', stageStartedAt, { items: autoPrunedMissingCacheFolders.length });
+  const linkUpdate = updateFollowedLinksForScan(activeCacheIndexBatch.followedLinks, {
+    dirPath,
+    includeSubfolders: Boolean(includeSubfolders),
+    scannedLinks: scanResult?.followedLinks ?? [],
+    offlineFolders: scanResult?.skippedDirs ?? [],
+  });
+  if (linkUpdate.changed) {
+    activeCacheIndexBatch.followedLinks = linkUpdate.links;
+    activeCacheIndexBatch.indexDirty = true;
+  }
   await flushCacheIndexBatch(activeCacheIndexBatch);
   activeCacheIndexBatch = null;
 
@@ -2138,12 +2275,13 @@ ipcMain.handle('scan-directory', (_event, dirPath, includeSubfolders, scanOption
   currentScanDir = currentScanDir || dirPath;
   libraryRegistry.addRoot(dirPath);
   publishScanCacheRoots(scanCacheRoots);
-  libraryRegistry.recordFollowedLinks(scanResult?.followedLinks);
+  libraryRegistry.replaceFollowedLinks(dirPath, Boolean(includeSubfolders), scanResult?.followedLinks, scanResult?.skippedDirs);
 
   // A file another loaded folder already reaches (through a link) is listed once; a second
   // entry would be paired with itself as a duplicate, and deleting "the copy" deletes the only one.
   const realPathsByPath = new Map(videos.map((video) => [video.path, video.realPath ?? video.path]));
   const sessionVideos = libraryRegistry.recordScanned(merged, realPathsByPath);
+  libraryRegistry.forgetUnlisted(dirPath, Boolean(includeSubfolders), new Set(sessionVideos.map((video) => video.path)), scanResult?.skippedDirs, scanResult?.incompleteDirs);
 
   const scanSnapshot = perfMetrics.finishRun(perfRun, {
     status: 'ok',
@@ -2169,7 +2307,12 @@ ipcMain.handle('scan-directory', (_event, dirPath, includeSubfolders, scanOption
     counters: scanSnapshot?.counters ?? {},
   });
   currentScanDiagnostics = null;
-  return { videos: sessionVideos, summary: scanSummary };
+  return {
+    videos: sessionVideos,
+    summary: scanSummary,
+    offlineFolders: scanResult?.skippedDirs ?? [],
+    incompleteFolders: scanResult?.incompleteDirs ?? [],
+  };
   } catch (err) {
     currentScanDiagnostics = null;
     activeCacheIndexBatch = null;
@@ -2394,7 +2537,7 @@ ipcMain.handle('process-metadata', (_event, videos, dirPath, options = {}) => pr
       const videoFolder = getVideoFolderPath(video);
       failed++;
       deletePendingFolderWrite(pendingMetadataSuccesses, videoFolder, videoId);
-      if (shouldRememberMediaProbeFailure(err)) {
+      if (await shouldRememberMediaProbeFailure(err, videoFolder)) {
         appendPendingFolderWrite(pendingMetadataFailures, videoFolder, { videoId, reason });
         if ((pendingMetadataFailures.get(videoFolder)?.size ?? 0) >= METADATA_DB_BATCH_SIZE) {
           await flushMetadataFolderWrites(videoFolder);
@@ -2680,22 +2823,25 @@ async function generateThumbnailsRun(videos, dirPath, options) {
 }
 
 /** The renderer's videos that may be compared: scanned, inside the session, each file once. */
-async function comparableVideos(videos) {
-  const safeVideos = [];
-  // One file reached by two paths must never be paired with itself.
-  const seenRealPaths = new Set();
-  for (const video of videos) {
-    if (!video || !VALID_VIDEO_ID.test(String(video.id || ''))) continue;
-    if (!isKnownVideoRecord(video)) continue;
-    if (!await isPathWithinAnyDir(video.path, libraryRegistry.loadedRoots())) continue;
-    // A link pointed elsewhere since the scan would fingerprint a file nobody reviewed.
-    if (!await stillLeadsToScannedFile(video.path)) continue;
-    const realKey = pathKey(libraryRegistry.scannedRealPathFor(video.path) ?? video.path);
-    if (seenRealPaths.has(realKey)) continue;
-    seenRealPaths.add(realKey);
-    safeVideos.push(video);
+async function comparableVideos(videos, context = 'find-duplicates') {
+  const result = await selectComparableVideos({
+    videos,
+    loadedRoots: libraryRegistry.loadedRoots(),
+    isKnownVideoRecord,
+    scannedRealPathFor: libraryRegistry.scannedRealPathFor,
+    stillLeadsToScannedFile,
+  });
+  if (result.rejectedCount > 0) {
+    log.warn(`[${context}] Comparable videos rejected`, {
+      input: result.inputCount,
+      accepted: result.videos.length,
+      loadedRoots: libraryRegistry.rootCount(),
+      knownPaths: libraryRegistry.knownPathCount(),
+      dropped: result.counts,
+      samples: result.samples,
+    });
   }
-  return safeVideos;
+  return result;
 }
 
 ipcMain.handle('find-duplicates', (_event, videos, options = {}) => powerManager.trackWork(async () => {
@@ -2704,8 +2850,11 @@ ipcMain.handle('find-duplicates', (_event, videos, options = {}) => powerManager
     return { status: 'error', error: 'No loaded videos to compare.' };
   }
 
-  const safeVideos = await comparableVideos(videos);
+  const { videos: safeVideos, inputCount, rejectedCount, counts } = await comparableVideos(videos, 'find-duplicates');
   if (safeVideos.length < 2) {
+    if (inputCount >= 2 && rejectedCount > 0) {
+      return { status: 'error', error: buildComparableVideosRejectionError(inputCount, safeVideos.length, counts) };
+    }
     return { status: 'ok', groups: [], videos: [], stats: { groupCount: 0, duplicateVideoCount: 0, exactGroupCount: 0, similarityGroupCount: 0 } };
   }
 
@@ -2774,8 +2923,13 @@ ipcMain.handle('find-partial-clips', (_event, videos, options = {}) => powerMana
   if (!Array.isArray(videos) || libraryRegistry.rootCount() === 0) {
     return { status: 'error', error: 'No loaded videos to compare.' };
   }
-  const safeVideos = await comparableVideos(videos);
-  if (safeVideos.length < 2) return { status: 'ok', clips: [], stats: null };
+  const { videos: safeVideos, inputCount, rejectedCount, counts } = await comparableVideos(videos, 'find-partial-clips');
+  if (safeVideos.length < 2) {
+    if (inputCount >= 2 && rejectedCount > 0) {
+      return { status: 'error', error: buildComparableVideosRejectionError(inputCount, safeVideos.length, counts) };
+    }
+    return { status: 'ok', clips: [], stats: null };
+  }
 
   const cacheOptions = await getCacheOptions();
   const appConfig = await readJsonFile(CONFIG_FILE, {});
@@ -3641,7 +3795,8 @@ ipcMain.handle('migrate-cache-settings', async (_event, _oldSettings, newSetting
         } else {
           await writeJsonFile(DISTRIBUTED_INDEX_FILE, { knownDistributedPaths: [] });
         }
-        await writeJsonFile(CACHE_INDEX_FILE, { knownFolders });
+        const existingIndex = await readJsonFile(CACHE_INDEX_FILE, { knownFolders: [] });
+        await writeJsonFile(CACHE_INDEX_FILE, { ...existingIndex, knownFolders });
         await commitCacheLocationSettings(newSettings);
       },
       onCleanupError: (error, move) => {
@@ -3888,6 +4043,10 @@ ipcMain.handle('open-in-explorer', async (_event, filePath) => {
   if (!allowed) return false;
   shell.showItemInFolder(filePath);
   return true;
+});
+
+ipcMain.on('start-file-drag', (event, payload) => {
+  startFileDrag(event.sender, payload, { libraryRegistry, activeCacheRoots, nativeImage, log });
 });
 
 // 11. App version

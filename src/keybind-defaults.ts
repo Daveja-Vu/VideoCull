@@ -18,6 +18,10 @@ export const OPTIONAL_FEATURE_KEYS = ['ratings', 'favorites'] as const;
 
 export const SEEK_STEP_PRESETS = [2, 5, 10, 15, 30] as const;
 
+export const WHEEL_SEEK_SENSITIVITY_MIN = 0.25;
+export const WHEEL_SEEK_SENSITIVITY_MAX = 4;
+export const DEFAULT_WHEEL_SEEK_SENSITIVITY = 1;
+
 export function normalizeFeatureSettings(raw: unknown): FeatureSettings {
   const rawFeatures = raw && typeof raw === 'object' && !Array.isArray(raw)
     ? raw as Record<string, unknown>
@@ -291,6 +295,24 @@ export function migrateSettings(raw: Record<string, unknown>): Partial<AppSettin
 
   if (result.photoSpacebarAction !== 'fullscreen' && result.photoSpacebarAction !== 'external') {
     result.photoSpacebarAction = 'fullscreen';
+  }
+
+  if (typeof result.wheelSeek !== 'boolean') {
+    result.wheelSeek = true;
+  }
+
+  const rawWheelSensitivity = result.wheelSeekSensitivity;
+  if (typeof rawWheelSensitivity !== 'number' || !Number.isFinite(rawWheelSensitivity) || rawWheelSensitivity <= 0) {
+    result.wheelSeekSensitivity = DEFAULT_WHEEL_SEEK_SENSITIVITY;
+  } else {
+    result.wheelSeekSensitivity = Math.min(
+      WHEEL_SEEK_SENSITIVITY_MAX,
+      Math.max(WHEEL_SEEK_SENSITIVITY_MIN, Math.round(rawWheelSensitivity * 4) / 4),
+    );
+  }
+
+  if (typeof result.loopPlayback !== 'boolean') {
+    result.loopPlayback = false;
   }
 
   if (!['centralised', 'per-drive', 'distributed'].includes(result.cacheLocation as string)) {

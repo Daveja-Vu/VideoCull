@@ -4,44 +4,81 @@ All notable changes to VideoCull will be documented here.
 
 ## [Unreleased]
 
-## [2.7.0-photo.2] - 2026-12-06
+### Photo Support Fork (`2.8.1-photo.1`)
+- Merged upstream **VideoCull v2.8.0 & v2.8.1** (Side-by-Side Compare View, Details List View, Workspace Switcher, Collapsible Sidebar Rail, Docked Folder Explorer, Folder-Grouped Delete Staging, Modular Searchable Settings, Open-from-Cache startup, Action Queue, mouse-wheel Review scrubbing, 3-state Loop toggle, file drag-out, and ~15× faster duplicate fingerprinting).
+- Added **Shoots** as a 4th workspace tab alongside **Library · Duplicates · Clips** (including in the collapsed sidebar rail).
+- Migrated fork settings into the new modular Settings tabs (**Remember window size & position** and **Default folder** in General, **Photo Spacebar action** in Grid & review, **Folder Hotkeys** in Keyboard shortcuts, and a dedicated **Photo shoots** tab, all indexed in Settings search).
+- Preserved **Remember window size & position** when enabled, falling back to upstream's maximized startup default when disabled.
+- Updated Details List View to render photo rows cleanly and limited video-only **Compare 2** to video selections.
 
-> Experimental photo-support fork based on upstream [StippieDot/VideoCull v2.7.0](https://github.com/StippieDot/VideoCull/releases/tag/v2.7.0). Shares the local `VideoCull` profile/cache directory with upstream; please report fork-specific issues on [Daveja-Vu/VideoCull](https://github.com/Daveja-Vu/VideoCull/issues).
+## [2.8.1] - 2026-12-17
 
-### Added
-- **Manual Photo Shoot editing (Drag & Drop, Multi-select Split, `D`/`K`/`S`/`R` hotkeys, and Kept → Shoot)**: Drag single or multi-selected photos between shoots, to **Ungrouped**, or onto a **New Shoot** drop zone in Photo Shoot Sets; use subtle hover checkboxes (`Shift`-click for range select) to **Split into New Shoot**, **Move to shoot**, **Delete** (`D`/`K`/`S`/`R`), or **Ungroup** in batches while plain thumbnail clicks always open Review mode; and use the new **Shoot** button on the Sidebar **Keep** card to file kept photos directly into a new or existing shoot (automatically clearing their Keep marks). Manual shoots are preserved by default on Tightness re-clustering and Re-scan via a **Keep manual edits** toggle (uncheck to redo all shoots from scratch).
-- **Hover hotkeys in Grid view (`K`, `D`, `S`, `R`, `1`–`9`/`0`)**: Hover over any photo or video card in Grid view and press your configured Keep (`K`), Delete (`D`), Skip (`S`), Reset (`R`), or folder hotkey (`1`–`9`/`0`) to toggle its status or move it without clicking (and when multiple cards are selected, `K`/`D`/`S`/`R` apply to the selected batch and clear the selection).
-- **Default folder setting & session folder picker memory**: Added a **Default folder** setting under **Settings > General > Startup**, and folder pickers now remember the last-used folder within the current session (falling back to the configured default folder, active session folder, or most recent session instead of `Downloads`).
+A fix for the Duplicates workspace, on top of everything in 2.8.0. If you are updating from 2.7.0 or earlier, the highlights below are new for you.
 
 ### Fixed
-- **Privacy**: Disabled ONNX Runtime's built-in Microsoft telemetry (`ORT_DISABLE_TELEMETRY=1`) before loading `onnxruntime-node` so Photo Shoot Grouping never connects to `mobile.events.data.microsoft.com`.
-- Fixed `group-photo-shoots` failing after the v2.7.0 `libraryRegistry` refactor (`currentScanDirs` reference).
-- Exiting Review mode back to the Grid now scrolls directly to the last evaluated photo or video instead of returning to the top of the page.
-
-## [2.7.0-photo.1] - 2026-12-03
-
-> Experimental photo-support fork based on upstream [StippieDot/VideoCull v2.7.0](https://github.com/StippieDot/VideoCull/releases/tag/v2.7.0). Shares the local `VideoCull` profile/cache directory with upstream; please report fork-specific issues on [Daveja-Vu/VideoCull](https://github.com/Daveja-Vu/VideoCull/issues).
-
-### Added
-- **Photo culling support & Media mode selector**: Scan, thumbnail, review, sort, and find duplicates across photos (`.jpg`, `.jpeg`, `.png`, `.webp`, `.heic`, `.avif`, `.gif`, `.bmp`, `.tiff`) alongside videos. Switch between **Videos only**, **Photos only**, and **Both** on the start screen or in the sidebar; the chosen mode is saved with recent sessions, and single-media scans preserve cached entries of the other media type.
-- **Photo metadata, counts, and dedicated Photos sort**: Photo cards and Review mode display dimensions (`width × height`), megapixel resolution badges (e.g., `12 MP`), and accurate extension-based format badges (`JPEG`, `PNG`, `WEBP`, `HEIC`, `AVIF`, `GIF`, `BMP`, `TIFF`). The Grid toolbar and Sidebar show separate counts (`XX Photos, YY Videos`), and the Sidebar adds dedicated **Photos** sort controls (`Name`, `Size`, `Resolution`, `Date`, `Rating`).
-- **Photo Shoot Grouping (Offline ONNX Vision)**: Group photos from the same shoot into coherent sets even when filenames are interleaved or EXIF metadata is stripped. Runs on-demand ONNX vision models locally via `onnxruntime-node` on cached thumbnails (`batch=4` INT8 on CPU by default, plus an optional **GPU acceleration (WebGPU + FP16)** toggle using Metal/DirectX 12/Vulkan with automatic CPU fallback for ~2.5–3× faster indexing) with per-model SQLite embedding caching, folder mean-centering, mutual k-NN + centroid cohesion clustering, and optional EXIF timestamp affinity. Supports **SigLIP 2 Base 384** ([onnx-community/siglip2-base-patch16-384-ONNX](https://huggingface.co/onnx-community/siglip2-base-patch16-384-ONNX)), **SigLIP 2 SO400M 384** ([onnx-community/siglip2-so400m-patch14-384-ONNX](https://huggingface.co/onnx-community/siglip2-so400m-patch14-384-ONNX)), **SigLIP Base 384** ([Xenova/siglip-base-patch16-384](https://huggingface.co/Xenova/siglip-base-patch16-384)), **DINOv2 Large** ([Xenova/dinov2-large](https://huggingface.co/Xenova/dinov2-large)), **DINOv2 Base** ([Xenova/dinov2-base](https://huggingface.co/Xenova/dinov2-base)), **DINOv2 Small** ([Xenova/dinov2-small](https://huggingface.co/Xenova/dinov2-small)), a **Custom Hybrid Ensemble** blending any two models (55% / 45%), and a zero-download Color & EXIF fallback. Includes a dedicated **Settings > Photo Shoot Grouping** tab (default model, custom hybrid pair, default tightness, EXIF toggle, GPU acceleration toggle, per-precision downloaded model management, and embedding cache stats/clear with automatic pruning on move/delete/Clear Cache and a 50,000-row LRU cap), live tightness re-clustering, Review Mode scoping per shoot, and **Move to Subfolder** with full Undo support.
-- **Full-resolution photo viewing with Zoom & Pan (100% focus check) in Review mode**: Photos open full-frame in Review mode (with automatic thumbnail fallback for non-browser-native formats like HEIC and TIFF). Click a photo to toggle 100% focus-check zoom centered on the click point, scroll to zoom further, drag to pan while zoomed, use the floating zoom pill (`Fit` / actual resolution `%`), or press `Esc` to reset to Fit.
-- **Built-in Fullscreen Photo Viewer & Spacebar setting**: Pressing `Space` on a photo in Review mode now toggles an instant edge-to-edge fullscreen photo lightbox (using zero-animation simple fullscreen on macOS) with all culling, navigation, zoom/pan, and folder hotkeys active, and `Esc` to exit back to Review mode. Configure **Photo Spacebar action** under **Settings > Grid & review > Review** to choose between **Built-in fullscreen viewer** (default) and **External viewer** (`Ctrl+Enter` continues to open the external viewer anytime).
-- **Open folders directly via OS "Open With" / Dock drop / CLI**: Right-clicking a folder in Finder (**Open With → VideoCull**), dropping a folder onto the Dock icon, or passing a folder path via CLI now opens and scans that folder automatically (taking precedence over reopening the last session on cold launch). If another folder is already open in VideoCull, it focuses the window and prompts whether to **Open as new**, **Add to session**, or **Cancel** so active culling work isn't interrupted.
-- **Move / Copy Kept files to folder**: When one or more photos or videos are marked **Keep**, a new Keep action card in the Sidebar footer lets you **Move** (with full Undo support) or **Copy** all kept files to a chosen destination folder in one click.
-- **Folder hotkeys (`1`–`9`, `0`)**: Map number keys to destination folders with optional tag labels under **Settings > Keyboard shortcuts > Folder Hotkeys (1–9, 0)**. Press a mapped key (or click its bottom pill) in Review mode to immediately move the current file across volumes and advance to the next item, or press it in Grid mode to batch-move selected items. Integrated with Undo (`Z` / `Ctrl+Z`) to move files back to their original folder and restore their review position, and listed in the `?` Keyboard Shortcuts overlay when configured.
-- **Remember window size and position**: New setting under **Settings > General > Startup** (enabled by default) that persists and restores the window's size, position, and maximized state across launches while ensuring the window remains visible on connected displays.
+- **Duplicates list stayed blank after a run**: opening **Duplicates** before any results existed and then running **Find Duplicates** could finish without showing any groups until the app was restarted. The results list now appears as soon as the run completes.
+- **Duplicates empty state off-centre**: the "Find duplicate videos", scanning and "No duplicate groups found" messages now fill the whole Duplicates workspace and are centred, instead of sitting against the left edge.
 
 ### Changed
-- **Faster in-process photo probing and thumbnailing**: Common photo formats (JPEG, PNG, WebP, GIF, BMP) now read dimensions and EXIF capture dates/orientation directly in-process in Node and generate thumbnails via Electron's `nativeImage` without spawning FFprobe/FFmpeg subprocesses (automatically falling back to FFmpeg for rotated EXIF JPEGs, HEIC, AVIF, TIFF, or decode errors).
-- **Instant photo preloading in Review mode**: Preloads and asynchronously decodes adjacent photos (3 ahead and 1 behind) in a bounded sliding cache so advancing through high-resolution photos with keyboard shortcuts or folder hotkeys is instantaneous without decode flicker.
-- **Single-frame duplicate comparison for photos**: Photos now store and compare a single fingerprint frame directly instead of duplicating it across `sampleCount`, cutting photo duplicate cache rows, shared memory, and comparison work by ~3× (displaying `"Matching photo content"` with normal confidence and ranking keeper candidates by pixel area `width × height`).
-- Updated the start screen copy, initial scan label (`"Scanning for media..."`), and in-app documentation to reflect both photo and video culling, folder hotkeys, and window size persistence.
-- **Mark Short Videos for Deletion** skips photos so they are never marked for deletion or counted as videos with unknown duration.
+- **What's New for people catching up**: when updating from a version older than 2.7.0, the 2.7.0 highlights now appear on one page after the 2.8.0 tour, instead of as five separate steps.
+
+### Also in this update (from 2.8.0)
+- **Compare two videos side by side** with synchronized playback, frame stepping, audio switching and automatic alignment for partial clips.
+- **Details list view, folder explorer and workspace tabs.** Switch between thumbnail cards and a sortable details table, browse subfolders in a docked tree, collapse the sidebar to an icon rail and move between **Library**, **Duplicates** and **Clips**.
+- **Review deletes before they happen.** A folder-grouped delete dialog lets you filter, uncheck or unmark individual videos before moving them to the Recycle Bin or Trash.
+- **Folders open at once, and jobs queue cleanly.** Cached folders appear right away while changes are checked in the background, and duplicate, partial clip and thumbnail runs can wait behind active work.
+- **Scrub with the wheel and loop videos.** Scrub Review playback with the mouse wheel or trackpad (with fast and fine speed keys), and loop the current clip or all videos from the player bar.
+- **Upgraded light theme.** Higher-contrast light surfaces, cards, workspace tabs and controls across every view.
+- **Searchable settings, resolution filters and file-manager actions.** Search settings and shortcuts across every tab, filter the Library by resolution, sort folders by unreviewed count, drag videos out to your file manager, or click Reveal in Review.
+
+The full list of 2.8.0 changes is in the [2.8.0 release notes](https://github.com/StippieDot/VideoCull/releases/tag/v2.8.0).
+
+## [2.8.0] - 2026-12-17
+
+Side-by-side comparison, a Details list view, a docked folder explorer, folder-grouped delete staging, faster cached startup, and queued jobs.
+
+- **Compare two videos side by side** with synchronized playback, frame stepping, audio switching and automatic alignment for partial clips.
+- **Details list view, folder explorer and workspace tabs.** Switch between thumbnail cards and a sortable details table, browse subfolders in a docked tree, collapse the sidebar to an icon rail and move between **Library**, **Duplicates** and **Clips**.
+- **Review deletes before they happen.** A folder-grouped delete dialog lets you filter, uncheck or unmark individual videos before moving them to the Recycle Bin or Trash.
+- **Folders open at once, and jobs queue cleanly.** Cached folders appear right away while changes are checked in the background, and duplicate, partial clip and thumbnail runs can wait behind active work.
+- **Scrub with the wheel and loop videos.** Scrub Review playback with the mouse wheel or trackpad (with fast and fine speed keys), and loop the current clip or all videos from the player bar.
+- **Upgraded light theme.** Higher-contrast light surfaces, cards, workspace tabs and controls across every view.
+- **Searchable settings, resolution filters and file-manager actions.** Search settings and shortcuts across every tab, filter the Library by resolution, sort folders by unreviewed count, drag videos out to your file manager, or click Reveal in Review.
+
+### Added
+- **Side-by-side Compare view**: compare two videos side by side from a 2-video selection in the Library (**Compare 2**), from a duplicate group (**Compare**), or from a partial clip card (**Compare**, which opens aligned to the matching stretch). Synchronized playback (`Space`), seeking (`Left`/`Right` and a shared scrubber), single-frame stepping (`,` and `.`), playback speed (`0.25x` to `2x`), audio solo switching (`A`, `B`, or `M` to mute), side swapping (`S`), and manual or automatic time offset controls let you judge copies frame by frame. Each pane highlights the stronger resolution, bitrate and frame rate, lets you swap candidates when comparing a group of 3 or more, and applies **Keep A · Delete B**, **Keep Both**, **Keep B · Delete A** or individual statuses with one Undo.
+- **Details list view and Library keyboard triage**: switch the Library between **Grid view** and **List view** from the top bar. List view shows resizable, toggleable columns (**Name**, **Folder**, **Status**, **Date**, **Duration**, **Size**, **Resolution**, **Codec**, **FPS**, **Bitrate**, **Type**, **Fav**, **Rating** and **Actions**), sorts by clicking column headers, remembers its sort and grouping separately from Grid view, and marks Keep, Delete and Skipped rows at a glance. In both Grid and List views, navigate with the arrow keys, `Home` and `End`, open Review with `Enter`, and mark focused or selected videos directly with your Keep, Delete, Skip, Reset, favorite and rating shortcuts.
+- **Workspace switcher, collapsible sidebar rail and docked Folder Explorer**: switch between **Library**, **Duplicates** and **Clips** from the sidebar (with counts on each tab), collapse the sidebar into a compact icon rail with quick status filters and actions, and toggle a docked **Folder Explorer** pane whenever the session has subfolders or multiple roots to browse, search, filter and act on folders in a tree.
+- **Folder-grouped delete staging modal**: deleting marked videos now opens **Delete marked videos**, listing every marked file grouped by folder with counts and sizes. Filter the list, include or uncheck whole folders or individual videos, unmark a video back to Pending in place, see offline videos flagged as skipped, and review busy-file retries or permanent-delete fallbacks in the same window.
+- **Searchable Settings**: a search box in Settings filters settings and keyboard shortcuts across every tab and jumps straight to the matching tab.
+- **Resolution filter and Unreviewed folder sort**: filter the Library by resolution (**4K+**, **1440p**, **1080p**, **720p**, **SD**) in the sidebar, and sort grouped folders by **Unreviewed** count (alongside name and size).
+- **Action queue for long-running jobs**: starting **Find Duplicates**, **Find Partial Clips** or **Regenerate Thumbnails and Metadata** while another long job or folder check is running prompts to queue it behind active work (or run right away during folder checks; small regenerations of 10 or fewer videos run immediately). Queued actions appear in the title bar status popover with cancel and clear controls, show a queued state in the sidebar, and keep **When processing finishes** waiting until the queue drains.
+- **Drag videos out to the file manager**: drag one or more selected videos from the Library (grid or list), or the current video from Review's thumbnail strip or player, straight into Explorer, Finder or your file manager to copy the files without disturbing your session.
+- **Reveal button in Review**: a **Reveal** button in the Review action bar opens the current video in your file manager.
+- **Folders open from the cache.** Opening, rescanning or adding a folder shows the videos VideoCull already knows at once, then checks the folders in the background and applies what changed: new videos are added, missing ones removed and changed ones replaced. You can browse, review and mark videos during the check, and the title bar says **Checking folders for changes**. A folder without a cache is scanned first, as before.
+  - A video cannot be deleted until the check has reached it; the delete result says **not checked yet**.
+  - The check waits while you play a video from the same drive, so playback on slow network and cloud drives is not held up.
+  - A folder that cannot be reached during a rescan or the check keeps its videos, dimmed as offline, with a notice. They cannot be deleted while offline.
+- **Mouse wheel and trackpad scrubbing** over the playing video in Review, also in fullscreen. A full turn of a mouse wheel is about one minute. Hold `Alt` (`Option` on macOS) to scrub 4x faster, or `Shift` for 0.1x fine scrubbing. Turn it off or set its sensitivity (0.25x to 4x) in Settings > Grid & review. Scrolling over the player controls, or with `Ctrl` or `Cmd` held, does not seek.
+- **Loop button** in the Review player, between Play and Volume: **Off**, **This video only** (off again when you leave the video) or **All videos** (kept until you turn it off, also after a restart).
+
+### Changed
+- **Library top bar**: video sorting, folder grouping and folder sorting, and the **Card size** slider (or **Columns** picker in List view) moved from the sidebar into the Library header bar alongside search and the result count.
+- **Window startup**: VideoCull now opens maximized by default while keeping its standard restore size.
+- **Refined visual styling and upgraded Light theme**: higher-contrast light mode surfaces, cards, workspace tabs, folder headers and controls across every view, aligned lavender accent and text selection contrast, framed sidebar header actions, and unified header alignment and spacing across workspaces.
+- **What's New window tour and previews**: the What's New dialog now steps through each highlight one at a time with large theme-aware screenshots and looping video previews, plus live controls for mouse wheel scrubbing, sensitivity, and Dark/Light theme.
+- **Faster duplicate fingerprinting and cache reads**: checking near misses in a duplicate search computes picture fingerprints about 15 times faster, and the app stays responsive while it runs (stored fingerprints stay valid). Duplicate and audio fingerprint caches are now loaded read-only in batches with progress updates.
 
 ### Fixed
-- macOS dev mode now displays `VideoCull` instead of `Electron` in the menu bar and Dock.
+- **Duplicate and partial-clip path handling and error reporting**: duplicate detection and Find Partial Clips on Windows no longer drop or misclassify videos when file paths differ in letter case, and they report an error instead of silently returning empty results when pre-checks leave fewer than two comparable videos. Automatic duplicate detection after a scan also respects **Videos to search** and surfaces errors if a run fails.
+- **Duplicate group pruning**: if a video is removed while a duplicate search is running, affected groups are rebuilt from the remaining matches instead of keeping broken entries.
+- **Windows virtual drives**: videos on Windows virtual drives (such as `subst` drives) now resolve and open properly.
+- **Paths starting with `..`**: folders and files whose names start with `..` are no longer blocked by path containment checks.
+- With a whole drive loaded (such as `D:\`, or `/` on macOS and Linux), **Clear Cache** and the clean-up of missing folders skipped everything below it.
+- The title bar status is centred while a folder is being scanned.
+
+### Known issues
+- **Duplicates results can stay blank**: if you open **Duplicates** before any results exist and then run **Find Duplicates**, the run can finish without showing the groups. The "Find duplicate videos" message is also drawn against the left edge of the workspace instead of centred. Both are fixed in the next release.
 
 ## [2.7.0] - 2026-12-03
 

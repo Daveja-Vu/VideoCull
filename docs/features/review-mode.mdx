@@ -13,7 +13,7 @@ description: "Review videos one at a time using thumbnail strips and keyboard sh
 
 Review mode is the focused, one-video-at-a-time workflow. It combines the full thumbnail strip, file metadata, ratings, favorites, bookmarks, context actions, and an in-app player without losing the queue you came from. The website explains how grid triage and Review mode fit together when you [review large video folders](https://videocull.app/review-large-video-folders/).
 
-![VideoCull Review mode showing a nine-frame preview, file metadata, ratings, navigation, and keyboard decisions](/screenshots/review-thumbnails-dark.webp)
+![VideoCull Review mode showing a multi-frame thumbnail preview, file metadata, ratings, navigation, and keyboard decisions](/screenshots/review-thumbnails-dark.webp)
 
 ## Choose the review scope
 
@@ -73,9 +73,17 @@ For videos, clicking any individual frame in the thumbnail grid immediately star
 
 While the video is not playing, `Left` and `Right` navigate to the previous or next item. While it is playing, the same keys, and the player's `J` and `L`, seek backward or forward by the skip length. It is 5 seconds by default; choose 2, 5, 10, 15 or 30 seconds under **Settings > Grid & review > Skip length**.
 
-Use `[` and `]` to move through playback speeds from `0.5x` to `2x`. The selected speed carries into the next playback session. Use the player timeline for direct scrubbing and fullscreen control. Hovering the timeline shows the video itself at that moment. Clicking a frame of the thumbnail strip plays from the moment that frame was taken.
+Use `[` and `]` to move through playback speeds from `0.5x` to `2x`. The selected speed carries into the next playback session. Use the player timeline for direct scrubbing and fullscreen control. You can also scroll with a mouse wheel or trackpad while the pointer is over the playing video (including in fullscreen) to scrub through the timeline, and adjust or disable this under **Settings > Grid & review**. Hold `Alt` while scrolling to scrub 4x faster, or hold `Shift` for 0.1x fine scrubbing (both scale from your sensitivity setting). Scrolling over the player controls, or with `Ctrl` held, does not seek. Hovering the timeline shows the video itself at that moment. Clicking a frame of the thumbnail strip plays from the moment that frame was taken.
+
+<Tabs>
+  <Tab title="macOS">
+    Use `Option` wherever `Alt` is written.
+  </Tab>
+</Tabs>
 
 Playback controls auto-hide by default. Enable **Keep playback controls visible in Review** under **Settings > Grid & review** to keep the timeline and player controls on screen.
+
+The Loop button between Play and Volume cycles through **Off**, **This video only** (turns back off when you leave the video), and **All videos** (stays on across videos until turned off).
 
 Global mute applies to in-app playback and can be toggled with `M`. External playback uses the external player's settings.
 
@@ -93,7 +101,7 @@ Ratings and favorites can be changed directly in Review when those features are 
 
 While playing, press `B` or use the bookmark button to save the current timestamp. Bookmarks also appear as marks on the playback timeline. Bookmark chips seek back to saved positions; remove a chip when it is no longer useful. The bookmark count remains visible in preview state.
 
-Right-click the Review content to open the current video externally, reveal it in your file manager, or copy its path.
+Use the **Reveal** button in the Review action bar (or right-click the Review content) to open the current video externally, reveal it in your file manager, or copy its path. You can also drag the thumbnail preview or the playing video directly into Finder, Explorer, or your file manager to copy the file without disturbing your VideoCull session (then press `D` if you want to mark the original for deletion).
 
 ## Handle unsupported playback
 

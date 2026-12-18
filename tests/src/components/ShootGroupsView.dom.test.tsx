@@ -88,7 +88,7 @@ describe('ShootGroupsView', () => {
     expect(screen.getByRole('button', { name: /Download SigLIP 2 Base/i })).toBeTruthy();
 
     fireEvent.change(screen.getByLabelText('Shoot grouping tightness'), { target: { value: '70' } });
-    expect(onRecluster).toHaveBeenCalledWith(0.7);
+    expect(onRecluster).toHaveBeenCalledWith(0.7, true);
 
     const reviewButtons = screen.getAllByRole('button', { name: /Review Set/i });
     fireEvent.click(reviewButtons[0]!);

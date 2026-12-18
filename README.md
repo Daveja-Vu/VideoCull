@@ -18,7 +18,7 @@
 
 ## About This Fork
 
-This repository is a **proof-of-concept fork** built on top of **[VideoCull](https://github.com/StippieDot/VideoCull)** (currently synced with upstream **v2.7.0**).
+This repository is a **proof-of-concept fork** built on top of **[VideoCull](https://github.com/StippieDot/VideoCull)** (currently synced with upstream **v2.8.1**).
 
 Huge thanks to the original author, **[StippieDot](https://github.com/StippieDot)**, for creating and maintaining VideoCull. All of the core video culling, duplicate detection, partial-clip analysis, safe-delete workflow, and desktop architecture come from upstream. If you are looking for the official, supported VideoCull releases, installers, or documentation, head to the upstream project:
 
@@ -37,7 +37,7 @@ Upstream VideoCull is focused on local video collections. This fork explores ext
 
 ## What's Different in This Fork
 
-In addition to everything in upstream VideoCull v2.7.0, this fork adds and changes the following:
+In addition to everything in upstream VideoCull v2.8.1, this fork adds and changes the following:
 
 ### Photo Culling & Media Mode
 - **Photo format support:** Scans, thumbnails, reviews, sorts, and finds duplicates across `.jpg`, `.jpeg`, `.png`, `.webp`, `.heic`, `.avif`, `.gif`, `.bmp`, and `.tiff` alongside videos.

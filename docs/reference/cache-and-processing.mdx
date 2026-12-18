@@ -12,7 +12,7 @@ description: Choose where VideoCull stores local progress and understand which p
 
 VideoCull stores SQLite databases and generated thumbnails locally. The cache preserves decisions, ratings, favorites, bookmarks, metadata, duplicate fingerprints, and thumbnail paths across rescans and restarts.
 
-![VideoCull Cache settings showing centralised, per-drive, and distributed storage controls](/screenshots/cache-settings-dark.webp)
+![VideoCull Library and cache settings showing centralised, per-drive, and distributed storage controls](/screenshots/cache-settings-dark.webp)
 
 ## Choose a cache mode
 
@@ -87,7 +87,7 @@ Intro skip delay moves the first sample away from fades and blank lead-ins. Incr
 
 ## Control processing cost
 
-![VideoCull Processing settings showing thumbnail count, intro delay, and parallel FFmpeg controls](/screenshots/processing-settings-dark.webp)
+![VideoCull Processing settings showing thumbnail count, single-thumbnail short-video cutoff, intro delay, and parallel FFmpeg controls](/screenshots/processing-settings-dark.webp)
 
 - Leave **Parallel FFmpeg processes** on Auto unless the machine becomes unresponsive or storage is saturated.
 - Keep **Limit each FFmpeg process to 1 CPU thread** enabled for predictable parallel work.
@@ -126,6 +126,14 @@ The choice covers everything that is processing at that moment, including stages
 </Tabs>
 
 You can browse and review while thumbnails continue in the background. Metadata-dependent actions, including duplicate detection, may wait until the required metadata is ready.
+
+## Queue long-running actions
+
+When a long job or folder change check is already active, starting **Find Duplicates**, **Find Partial Clips**, or a larger **Regenerate Thumbnails and Metadata** run asks whether to queue it behind the active work (or run immediately during folder checks).
+
+- Small thumbnail and metadata regenerations (10 or fewer videos) run right away without waiting.
+- Queued actions appear under **Queued next** in the title bar status panel, where you can remove individual items or clear the queue, and show a queued state on the matching sidebar button.
+- If **When Processing Finishes** (Sleep or Shut Down) is set, VideoCull waits until every queued action finishes before starting the countdown.
 
 ## Regenerate thumbnails and metadata or clear cache
 

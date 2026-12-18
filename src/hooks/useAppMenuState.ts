@@ -2,6 +2,8 @@ import { useEffect, useRef } from 'react';
 import useStore, { hasActiveFilters } from '../store';
 import type { AppMenuState } from '../types';
 import { sessionLabel, shownFolders } from '../sessions';
+import { isPartialClipsRunning } from '../actionQueue';
+import { getAvailableSortOptions } from '../listColumns';
 
 /** Tells the main process what the menu can act on, so unusable items are disabled. */
 export default function useAppMenuState(isPrivate: boolean) {
@@ -13,8 +15,9 @@ export default function useAppMenuState(isPrivate: boolean) {
   const redoLabel = useStore((s) => s.redoStack[s.redoStack.length - 1]?.label ?? '');
   const isScanning = useStore((s) => s.isScanning);
   const isDeleting = useStore((s) => s.isDeleting);
-  const metadataRunning = useStore((s) => s.isGenerating && s.genProgress.phase === 'metadata');
   const isFindingDuplicates = useStore((s) => s.isFindingDuplicates);
+  const duplicateStage = useStore((s) => s.duplicateProgress?.stage ?? null);
+  const findingDuplicates = isFindingDuplicates && !isPartialClipsRunning(isFindingDuplicates, duplicateStage);
   const duplicatesEnabled = useStore((s) => s.settings.duplicates.enabled);
   const activeVideoCount = useStore((s) => (
     s.reviewMode ? (s.activeReviewVideoPath ? 1 : 0)
@@ -46,18 +49,17 @@ export default function useAppMenuState(isPrivate: boolean) {
       redoLabel,
       canExport: Boolean(directory && videoCount > 0 && !isScanning),
       canDeleteMarked: markedCount > 0 && !isScanning && !isDeleting,
-      canFindDuplicates: duplicatesEnabled && videoCount >= 2 && !isFindingDuplicates && !metadataRunning,
+      canFindDuplicates: duplicatesEnabled && videoCount >= 2 && !isScanning && !findingDuplicates,
       canPauseProcessing: isGenerating || isFindingDuplicates,
       activeVideoCount,
-      canRegenerateThumbnails: !isScanning && !isGenerating,
+      canRegenerateThumbnails: !isScanning,
       sortBy,
       sortOrder,
-      // Same choices as the sidebar's sort list.
-      sortOptions: [
-        'name', 'size', 'duration', 'date',
-        ...(ratingsEnabled ? ['rating' as const] : []),
-        ...(codecBadgesEnabled ? ['resolution' as const, 'fps' as const] : []),
-      ],
+      // Same choices as the Library top bar Sort menu.
+      sortOptions: getAvailableSortOptions(
+        { ratings: ratingsEnabled, codecBadges: codecBadgesEnabled },
+        groupByFolder,
+      ),
       groupByFolder,
       filtersActive,
       muteAvailable,
@@ -74,8 +76,8 @@ export default function useAppMenuState(isPrivate: boolean) {
     lastSent.current = serialized;
     window.electronAPI?.setMenuState(state);
   }, [
-    hasSession, directory, videoCount, markedCount, undoLabel, redoLabel, isScanning, isDeleting, metadataRunning,
-    isFindingDuplicates, duplicatesEnabled, activeVideoCount, isGenerating, sortBy, sortOrder,
+    hasSession, directory, videoCount, markedCount, undoLabel, redoLabel, isScanning, isDeleting,
+    findingDuplicates, isFindingDuplicates, duplicatesEnabled, activeVideoCount, isGenerating, sortBy, sortOrder,
     ratingsEnabled, codecBadgesEnabled, groupByFolder, filtersActive, muteAvailable, muted,
     isPrivate, recentSessions, unreachableFolders, folders,
   ]);

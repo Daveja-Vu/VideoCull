@@ -1,14 +1,18 @@
 import { createContext, useContext, useEffect, useCallback, useState, useRef, useMemo, memo, type CSSProperties } from 'react';
+import { createPortal } from 'react-dom';
 import useStore, { runWithUndoAction } from '../store';
 import ThumbnailStrip from './ThumbnailStrip';
-import { formatSize, formatDuration, formatDate, calcThumbGrid, calculateThumbnailTimestamps, formatCodecLabel, formatFps, formatResolutionLabel, isPhotoPath, isWebRenderablePhoto, isWebSupported, thumbnailSeekSecs } from '../utils';
+import { formatSize, formatDuration, formatDate, calcThumbGrid, calculateThumbnailTimestamps, formatCodecLabel, formatFps, formatResolutionLabel, fileManagerName, isPhotoPath, isWebRenderablePhoto, isWebSupported, modKeyName, thumbnailSeekSecs } from '../utils';
 import { FOLDER_HOTKEY_SLOTS, type FolderHotkeySlot } from '../types';
 import {
   Check, Trash2, SkipForward, Undo2, X, Play, FolderInput,
   ChevronLeft, ChevronRight, HardDrive, Clock, Calendar, Bookmark, RotateCcw, Heart, Star,
   LayoutGrid,
+  FolderOpen,
   Pause,
   ZoomIn, ZoomOut, Maximize2, Minimize2,
+  Repeat,
+  Repeat1,
 } from 'lucide-react';
 import '@videojs/react/video/neutral-skin.css';
 import { NeutralVideoSkin, Video, VideoPlayer as VideoJsPlayer } from '@videojs/react/video';
@@ -19,9 +23,43 @@ import ContextMenu, { copyTextToClipboard } from './ContextMenu';
 import { buildCopyPathSuccessDetail, buildReviewVideoMenu } from './contextMenuBuilders';
 import './ReviewMode.css';
 import { openVideoExternally, revealInExplorer } from '../appCommands';
+import { startVideoFileDrag } from '../fileDrag';
 
 const REVIEW_MAX_MEDIA_WIDTH = 1950;
 const REVIEW_ASPECT_RATIO = 16 / 9;
+// 24 notches (~2400 px on a standard mouse wheel) = 60 s at 1x sensitivity.
+const WHEEL_SEEK_SECS_PER_PX = 60 / 2400;
+const WHEEL_SEEK_FAST_MULTIPLIER = 4;
+const WHEEL_SEEK_FINE_MULTIPLIER = 0.1;
+const WHEEL_LINE_PX = 100 / 3;
+const WHEEL_PAGE_PX = 300;
+const DOM_DELTA_LINE = 1;
+const DOM_DELTA_PAGE = 2;
+
+function wheelDeltaToSeekSeconds(
+  event: Pick<WheelEvent, 'deltaX' | 'deltaY' | 'deltaMode'> & Partial<Pick<WheelEvent, 'altKey' | 'shiftKey'>>,
+  sensitivity: number,
+): number {
+  const rawDelta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+  if (!Number.isFinite(rawDelta) || rawDelta === 0) return 0;
+  const scale = event.deltaMode === DOM_DELTA_LINE
+    ? WHEEL_LINE_PX
+    : event.deltaMode === DOM_DELTA_PAGE
+      ? WHEEL_PAGE_PX
+      : 1;
+  const modifierScale = event.altKey && !event.shiftKey
+    ? WHEEL_SEEK_FAST_MULTIPLIER
+    : event.shiftKey && !event.altKey
+      ? WHEEL_SEEK_FINE_MULTIPLIER
+      : 1;
+  return rawDelta * scale * WHEEL_SEEK_SECS_PER_PX * sensitivity * modifierScale;
+}
+
+function clampSeekTime(targetSecs: number, durationSecs: number): number {
+  if (!Number.isFinite(durationSecs) || durationSecs <= 0) return 0;
+  return Math.min(durationSecs, Math.max(0, targetSecs));
+}
+type LoopMode = 'off' | 'current' | 'all';
 const ReviewShortcutsBlocked = createContext(false);
 const PLAYER_HOTKEYS = [
   { keys: 'Space', action: 'togglePaused' },
@@ -141,10 +179,11 @@ function buildReviewScope(videosById: Map<string, ReturnType<typeof useStore.get
 // Memoized so it never re-renders due to currentTime/bookmark state updates in the parent.
 // Frequent re-renders of the @videojs/react Player stack while the native decoder is active
 // can trigger a 0xC0000005 access violation in Chromium's media pipeline.
-const VideoPlayer = memo(({ videoUrl, videoRef, muted }: {
+const VideoPlayer = memo(({ videoUrl, videoRef, muted, loop }: {
   videoUrl: string;
   videoRef: React.RefObject<HTMLVideoElement | null>;
   muted: boolean;
+  loop: boolean;
 }) => (
   <VideoJsPlayer>
     <NeutralVideoSkin className="review-video-skin">
@@ -154,7 +193,9 @@ const VideoPlayer = memo(({ videoUrl, videoRef, muted }: {
         src={videoUrl}
         autoPlay
         muted={muted}
+        loop={loop}
         playsInline
+        draggable
         onClick={(e: React.MouseEvent) => e.stopPropagation()}
       >
         <track kind="chapters" label="Bookmarks" default />
@@ -271,6 +312,9 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
   const skipIntroDelaySecs = useStore((s) => s.settings.skipIntroDelaySecs);
   const keepReviewControlsVisible = useStore((s) => s.settings.keepReviewControlsVisible);
   const photoSpacebarAction = useStore((s) => s.settings.photoSpacebarAction ?? 'fullscreen');
+  const wheelSeek = useStore((s) => s.settings.wheelSeek);
+  const wheelSeekSensitivity = useStore((s) => s.settings.wheelSeekSensitivity);
+  const loopPlayback = useStore((s) => s.settings.loopPlayback);
   const keyReset = useStore((s) => s.settings.keyReset);
   const keyUndo = useStore((s) => s.settings.keyUndo);
   const keyDelete = useStore((s) => s.settings.keyDelete);
@@ -340,7 +384,16 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
     moved: boolean;
   } | null>(null);
   const suppressPhotoClickRef = useRef(false);
+  const [loopCurrentVideoId, setLoopCurrentVideoId] = useState<string | null>(null);
+  const [loopSlot, setLoopSlot] = useState<HTMLSpanElement | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
+
+  const loopMode: LoopMode = loopPlayback
+    ? 'all'
+    : video && loopCurrentVideoId === video.id
+      ? 'current'
+      : 'off';
+  const isLooping = loopMode !== 'off';
 
   const dynamicAspectRatio = useMemo(() => {
     const { cols, rows } = calcThumbGrid(video?.thumbnails?.length || 1);
@@ -486,6 +539,7 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
     setPhotoPan({ x: 0, y: 0 });
     setIsPanningPhoto(false);
     photoDragRef.current = null;
+    setLoopCurrentVideoId(null);
   }, [video?.id]);
 
   const resetPhotoZoom = useCallback(() => {
@@ -767,6 +821,114 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
       videoRef.current.muted = effectiveGlobalMute;
     }
   }, [effectiveGlobalMute]);
+
+  useEffect(() => {
+    if (!isPlaying || !wheelSeek) return;
+    const el = videoRef.current;
+    const skin = el?.closest<HTMLElement>('.review-video-skin');
+    if (!el || !skin) return;
+
+    let pendingTarget: number | null = null;
+    let ownTarget = 0;
+
+    const applySeek = (target: number) => {
+      if (Math.abs(target - el.currentTime) < 1e-4) return;
+      ownTarget = target;
+      el.currentTime = target;
+    };
+
+    // A seek from anywhere else (timeline, keys, bookmark) wins over a queued wheel step.
+    const onSeeking = () => {
+      if (Math.abs(el.currentTime - ownTarget) > 0.01) pendingTarget = null;
+    };
+
+    const onSeeked = () => {
+      if (pendingTarget === null) return;
+      const next = pendingTarget;
+      pendingTarget = null;
+      applySeek(next);
+    };
+
+    const onWheel = (event: WheelEvent) => {
+      if (event.ctrlKey || event.metaKey) return;
+      if (event.target instanceof Element && event.target.closest('.video-controls-content, .media-popup, [role="menu"]')) return;
+      if (!Number.isFinite(el.duration) || el.duration <= 0) return;
+
+      const deltaSecs = wheelDeltaToSeekSeconds(event, wheelSeekSensitivity);
+      if (deltaSecs === 0) return;
+      event.preventDefault();
+
+      // While a seek is in flight, currentTime already reports its destination.
+      const baseTime = el.seeking ? (pendingTarget ?? el.currentTime) : el.currentTime;
+      const target = clampSeekTime(baseTime + deltaSecs, el.duration);
+      if (el.seeking) {
+        pendingTarget = target;
+      } else {
+        pendingTarget = null;
+        applySeek(target);
+      }
+    };
+
+    skin.addEventListener('wheel', onWheel, { passive: false });
+    el.addEventListener('seeking', onSeeking);
+    el.addEventListener('seeked', onSeeked);
+    return () => {
+      skin.removeEventListener('wheel', onWheel);
+      el.removeEventListener('seeking', onSeeking);
+      el.removeEventListener('seeked', onSeeked);
+    };
+  }, [isPlaying, videoUrl, wheelSeek, wheelSeekSensitivity]);
+
+  useEffect(() => {
+    if (videoRef.current) {
+      videoRef.current.loop = isLooping;
+      videoRef.current.draggable = !video?.offline;
+    }
+  }, [isLooping, isPlaying, video?.offline, videoUrl]);
+
+  // shortcut: depends on NeutralVideoSkin's .video-controls-start / .video-controls-play-button DOM, eject the skin if a @videojs/react update breaks it
+  useEffect(() => {
+    if (!isPlaying) {
+      setLoopSlot(null);
+      return;
+    }
+    const skin = videoRef.current?.closest<HTMLElement>('.review-video-skin');
+    const controlsStart = skin?.querySelector<HTMLElement>('.video-controls-start');
+    if (!controlsStart) {
+      setLoopSlot(null);
+      return;
+    }
+    const slot = document.createElement('span');
+    slot.className = 'review-loop-slot';
+    const playButton = controlsStart.querySelector('.video-controls-play-button');
+    if (playButton) playButton.after(slot);
+    else controlsStart.prepend(slot);
+    setLoopSlot(slot);
+    return () => {
+      slot.remove();
+      setLoopSlot(null);
+    };
+  }, [isPlaying, videoUrl]);
+
+  const cycleLoopMode = useCallback(() => {
+    if (useStore.getState().settings.loopPlayback) {
+      setLoopCurrentVideoId(null);
+      useStore.getState().updateSettings({ loopPlayback: false });
+      void useStore.getState().saveSettings().catch((err) => {
+        console.warn('[review] Failed to save loop playback setting:', err);
+      });
+      return;
+    }
+    if (video && loopCurrentVideoId !== video.id) {
+      setLoopCurrentVideoId(video.id);
+      return;
+    }
+    setLoopCurrentVideoId(null);
+    useStore.getState().updateSettings({ loopPlayback: true });
+    void useStore.getState().saveSettings().catch((err) => {
+      console.warn('[review] Failed to save loop playback setting:', err);
+    });
+  }, [loopCurrentVideoId, video]);
 
   useEffect(() => {
     if (!isPlaying) return;
@@ -1148,6 +1310,15 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
     return () => window.removeEventListener('keydown', handler, true);
   }, [markKeep, markDelete, skip, resetStatus, handleUndo, close, goBack, advance, handlePlay, isPlaying, isPhoto, isPhotoFullscreen, setPhotoFullscreen, photoZoom, resetPhotoZoom, video, addBookmarkNow, jumpToNextUndecided, shortcutsBlocked, toggleFavorite, setVideoRating, moveVideosToHotkeyFolder]);
 
+  const handleReviewDragStart = useCallback((e: React.DragEvent<HTMLDivElement>) => {
+    if (!video || video.offline) return;
+    if (isPlaying && e.target instanceof Element && e.target.closest('.video-controls-content, .video-controls-center, .review-decode-error-overlay, button, [role="slider"]')) {
+      return;
+    }
+    e.preventDefault();
+    startVideoFileDrag([video.path], video.thumbnails[0] ?? null);
+  }, [isPlaying, video]);
+
   if (!video) {
     return (
       <div className="review-mode review-preview">
@@ -1187,6 +1358,8 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
   }
 
   const showPause = isPlaying && !isPaused;
+  const revealLabel = `Reveal in ${fileManagerName()}`;
+  const revealShortcut = `${modKeyName()}+E`;
 
   const statusClass =
     video.status === 'keep' ? 'review-keep' :
@@ -1211,7 +1384,7 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
 
   return (
     <div
-      className={`review-mode ${isPlaying ? 'review-playing' : 'review-preview'} ${statusClass} ${isPlaying && keepReviewControlsVisible ? 'review-controls-persistent' : ''} ${isPhoto && isPhotoFullscreen ? 'is-photo-fullscreen' : ''} ${isPhoto && isPhotoFullscreenTransitioning ? 'is-photo-fullscreen-transitioning' : ''}`}
+      className={`review-mode ${isPlaying ? 'review-playing' : 'review-preview'} ${statusClass} ${video.offline ? 'review-offline' : ''} ${isPlaying && keepReviewControlsVisible ? 'review-controls-persistent' : ''} ${isPhoto && isPhotoFullscreen ? 'is-photo-fullscreen' : ''} ${isPhoto && isPhotoFullscreenTransitioning ? 'is-photo-fullscreen-transitioning' : ''}`}
       style={{ '--review-media-width': `${reviewMediaWidth}px`, '--review-player-width': `${reviewPlayerWidth}px` } as CSSProperties}
     >
       <button className="review-close" onClick={close} title="Close (Esc)">
@@ -1243,6 +1416,8 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
             ref={isPhoto ? photoFrameRef : undefined}
             className={`review-thumbs ${isPlaying ? 'playing' : ''} ${isPhoto ? 'review-photo-frame' : ''} ${isPhoto && photoZoom > PHOTO_MIN_ZOOM ? 'is-zoomed' : ''} ${isPanningPhoto ? 'is-panning' : ''}`}
             style={!isPlaying && !isPhoto ? { aspectRatio: `${dynamicAspectRatio}` } : undefined}
+            draggable={!isPlaying && !video.offline && (!isPhoto || photoZoom <= PHOTO_MIN_ZOOM)}
+            onDragStart={handleReviewDragStart}
             onClick={isPhoto ? handlePhotoClick : undefined}
             onWheel={isPhoto ? handlePhotoWheel : undefined}
             onPointerDown={isPhoto ? handlePhotoPointerDown : undefined}
@@ -1332,8 +1507,42 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
                     videoUrl={videoUrl}
                     videoRef={videoRef}
                     muted={effectiveGlobalMute}
+                    loop={isLooping}
                   />
                 </ReviewShortcutsBlocked.Provider>
+                {loopSlot && createPortal(
+                  <button
+                    type="button"
+                    className={`media-button review-loop-button loop-${loopMode}`}
+                    data-loop-mode={loopMode}
+                    aria-label={
+                      loopMode === 'all'
+                        ? 'Loop playback: All videos'
+                        : loopMode === 'current'
+                          ? 'Loop playback: This video only'
+                          : 'Loop playback: Off'
+                    }
+                    aria-pressed={isLooping}
+                    title={
+                      loopMode === 'all'
+                        ? 'Loop: All videos (click to turn off)'
+                        : loopMode === 'current'
+                          ? 'Loop: This video only (click to loop all videos)'
+                          : 'Loop: Off (click to loop this video)'
+                    }
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      cycleLoopMode();
+                    }}
+                  >
+                    {loopMode === 'current' ? (
+                      <Repeat1 className="media-button-icon" aria-hidden="true" />
+                    ) : (
+                      <Repeat className="media-button-icon" aria-hidden="true" />
+                    )}
+                  </button>,
+                  loopSlot,
+                )}
                 {playbackSpeed !== 1 && (
                   <div className="review-speed-badge">{playbackSpeed}x</div>
                 )}
@@ -1501,6 +1710,18 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
       )}
 
       <div className="review-actions">
+        <button
+          className="review-action-btn review-btn-reveal"
+          onClick={() => { void revealInExplorer(video.path); }}
+          disabled={Boolean(video.offline)}
+          title={`${revealLabel} (${revealShortcut})`}
+          aria-label={revealLabel}
+        >
+          <FolderOpen size={18} />
+          <span>Reveal</span>
+          <kbd>{revealShortcut}</kbd>
+        </button>
+
         <button className="review-action-btn review-btn-reset" onClick={resetStatus} title={`Reset status (${formatKeybind(keyReset)})`}>
           <RotateCcw size={18} />
           <span>Reset status</span>
@@ -1567,4 +1788,6 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
 export const __test__ = {
   buildReviewScope,
   getReviewMediaWidth,
+  wheelDeltaToSeekSeconds,
+  clampSeekTime,
 };

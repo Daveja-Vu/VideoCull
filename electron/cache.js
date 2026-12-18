@@ -7,6 +7,7 @@ const os = require('os');
 const log = require('./logger');
 const perfMetrics = require('./perf-metrics');
 const { createCacheConnectionManager } = require('./cache-connection-manager');
+const { isSqliteCorruptionError } = require('./main-helpers');
 
 // better-sqlite3 is a native module unpacked from asar — require it directly.
 let Database = null;
@@ -435,13 +436,18 @@ function openPhysicalDb(folderPath, cacheOptions) {
   fsSync.mkdirSync(path.dirname(dbPath), { recursive: true });
   const DatabaseConstructor = getDatabaseConstructor();
   const db = new DatabaseConstructor(dbPath);
-  db.pragma('journal_mode = WAL');
-  db.pragma('busy_timeout = 5000');
-  db.pragma('foreign_keys = ON');
-  db.exec(SCHEMA);
-  ensureVideoSchemaColumns(db);
-  ensureFingerprintSchemaColumns(db);
-  ensureThumbnailSchemaColumns(db);
+  try {
+    db.pragma('journal_mode = WAL');
+    db.pragma('busy_timeout = 5000');
+    db.pragma('foreign_keys = ON');
+    db.exec(SCHEMA);
+    ensureVideoSchemaColumns(db);
+    ensureFingerprintSchemaColumns(db);
+    ensureThumbnailSchemaColumns(db);
+  } catch (err) {
+    try { db.close(); } catch { /* best effort */ }
+    throw err;
+  }
 
   log.info(`[cache] Opened DB for: ${folderPath}`);
   return db;
@@ -602,6 +608,40 @@ function loadCacheMap(db, videoIds = null) {
     map.set(video.id, video);
   }
   return map;
+}
+
+async function withReadOnlyDb(folderPath, cacheOptions, reader, emptyValue) {
+  const dbPath = resolveCachePath(folderPath, cacheOptions);
+  const existingDb = getConnectionManager().peek(dbPath);
+  if (existingDb) return await reader(existingDb);
+  if (!fsSync.existsSync(dbPath)) return typeof emptyValue === 'function' ? emptyValue() : emptyValue;
+
+  const DatabaseConstructor = getDatabaseConstructor();
+  let db = null;
+  let readError = null;
+  try {
+    db = new DatabaseConstructor(dbPath, { readonly: true, fileMustExist: true, timeout: 5000 });
+    return await reader(db);
+  } catch (err) {
+    readError = err;
+  } finally {
+    if (db) {
+      try { db.close(); } catch { /* best effort */ }
+    }
+  }
+  if (isSqliteCorruptionError(readError)) throw readError;
+  // Older DBs missing a newer column (e.g. thumbnails.seek_secs) or an unrecovered WAL file
+  // need the normal read-write open once so schema/WAL recovery runs.
+  const fallbackDb = await acquireDb(folderPath, cacheOptions);
+  try {
+    return await reader(fallbackDb);
+  } finally {
+    releaseDb(folderPath, cacheOptions);
+  }
+}
+
+async function loadCacheVideosReadOnly(folderPath, cacheOptions) {
+  return withReadOnlyDb(folderPath, cacheOptions, (db) => loadCacheVideos(db), () => []);
 }
 
 function deleteVideoArtifactsById(db, videoId) {
@@ -1413,10 +1453,12 @@ module.exports = {
   openDb,
   acquireDb,
   releaseDb,
+  withReadOnlyDb,
   closeDbForFolder,
   closeDb,
   getDbConnectionStats,
   loadCacheVideos,
+  loadCacheVideosReadOnly,
   loadCacheMap,
   saveCache,
   saveCacheChunked,

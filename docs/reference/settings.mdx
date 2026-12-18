@@ -12,6 +12,8 @@ description: Configure thumbnails, cache behavior, duplicate review, hardware ac
 
 Settings are split across the same tabs you see in the app. Most libraries work well with the defaults. Change settings when you have a reason, not because the app offers a knob.
 
+Use the search box at the top of Settings to filter options and keyboard shortcuts across every tab and jump directly to the matching tab. Press `Esc` to clear the search.
+
 ## Before changing defaults
 
 - Leave most defaults alone for your first pass through a library.
@@ -68,8 +70,16 @@ These settings change how the grid starts, how Review mode plays, and which opti
 | Group by folder | Starts the grid grouped by folder instead of one flat list. | Keep it on when folder context matters. Turn it off when you want one global queue. |
 | Keep playback controls visible in Review | Prevents the timeline and playback controls from auto-hiding while a video is playing in Review mode. | Leave it off for a cleaner playback view. Turn it on when you want the scrubber to remain available without moving the mouse. |
 | Skip length | How far the rewind and forward keys, and the player's `J` and `L`, jump while a video plays in Review: 2, 5, 10, 15 or 30 seconds. | The default of 5 seconds suits most clips. Choose a longer jump for long recordings. |
+| Scrub video with mouse wheel | Scrolls through the timeline when using a mouse wheel or trackpad over the playing video in Review. Hold `Alt` to scrub 4x faster, or `Shift` for 0.1x fine scrubbing. | Keep it on for quick scrubbing in windowed or fullscreen playback. Turn it off if you prefer timeline-only scrubbing. |
+| Wheel scrubbing sensitivity | Scales how far scrolling over the playing video seeks through the timeline (`0.25x` to `4.00x`); modifier speeds scale from this setting. | Leave at `1.00x` (about 1 minute per full wheel turn) or tune for your mouse or trackpad. |
 | 5-star rating | Shows rating controls on video cards and in review mode. | Turn it on only if you actually rate clips. |
 | Favorites | Shows the heart toggle and favorites filter. | Turn it on when you need a shortlist across a large session. |
+
+<Tabs>
+  <Tab title="macOS">
+    On macOS, hold `Option` instead of `Alt` for 4x faster wheel scrubbing.
+  </Tab>
+</Tabs>
 
 ## Library & cache
 
@@ -143,6 +153,7 @@ A separate search, started with **Find Partial Clips** in the sidebar, for video
 | Minimum shared part | Shown while Find partial clips is on. A pair that shares sound is checked with pictures only when the shared sound covers at least this share of the shorter video (40% by default) or lasts five minutes. Keeps out videos that only share an intro or outro. | Lower it to find shorter shared parts; more pairs are then checked. |
 | Common sound limit | Shown while Find partial clips is on. Sound found in more than this many videos (25 by default) counts as an intro, jingle or music and is not searched; the sidebar says in how many videos it was skipped. | Raise it when a clip is reused in many videos; more pairs are then checked. |
 | Intros and outros | Shown while Find partial clips is on. Footage at the start or end of a video that the other video lacks, up to this long (10 seconds by default, never more than a tenth of the video), is not reported as missing and does not stop a video counting as **Fully inside**. Only changes how results are labelled, not what is found. | Raise it when studio logos or end credits keep excerpts from counting as fully inside; lower it to see every missing second. |
+| Suggest a keeper (experimental) | Shown while Find partial clips is on. Suggests keeping the longest video (or its best copy) on each card and selects copies and clips fully inside it for deletion when the keeper has all their footage. | Keep it on for guided cleanup; turn it off to browse partial clip matches without keeper suggestions. |
 
 ### Keeping and deleting
 

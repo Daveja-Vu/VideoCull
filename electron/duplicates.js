@@ -59,6 +59,8 @@ const SAMPLE_RETRY_OFFSETS_SECS = [0, 0.25, -0.25, 0.75, -0.75];
 // SYNC NOTE: same literal as CACHE_UNAVAILABLE_CODE in cache-service.js, which is not required here
 // because the cache is injected.
 const CACHE_UNAVAILABLE_CODE = 'CACHE_UNAVAILABLE';
+const CACHE_LOAD_BATCH_SIZE = 16;
+const CACHE_LOAD_PROGRESS_INTERVAL_MS = 100;
 const duplicateSessionCache = createDuplicateSessionCache();
 
 function duplicateLog(message, detail) {
@@ -124,6 +126,20 @@ function groupVideosByFolder(videos) {
 
 function progress(sendProgress, stage, payload = {}) {
   sendProgress?.({ stage, ...payload });
+}
+
+/**
+ * Returns a function to await inside long synchronous loops on the main process: it gives the event
+ * loop a turn once `budgetMs` has passed, so thumbnails and IPC replies are not held up for long on a
+ * slow machine, and costs nothing between turns.
+ */
+function createMainThreadYield(budgetMs = 8, now = () => performance.now()) {
+  let last = now();
+  return async () => {
+    if (now() - last < budgetMs) return;
+    await new Promise((resolve) => setImmediate(resolve));
+    last = now();
+  };
 }
 
 function createQueueCursor(items) {
@@ -267,7 +283,7 @@ function splitExactCandidatesByDuration(videos, settings) {
   return groups;
 }
 
-async function loadDuplicateCacheState(videos, settings, run, cacheAccess, cacheOptions) {
+async function loadDuplicateCacheState(videos, settings, run, cacheAccess, cacheOptions, sendProgress = null) {
   const fingerprintKey = getDuplicateFingerprintKey(settings);
   const mode = settings.comparisonMode;
   duplicateSessionCache.beginFingerprintSettings(fingerprintKey);
@@ -277,32 +293,68 @@ async function loadDuplicateCacheState(videos, settings, run, cacheAccess, cache
   const failedIds = new Set();
   const comparisonRows = [];
 
+  const applySnapshot = (snapshot) => {
+    for (const row of snapshot.signatureRows) signatureById.set(row.id, row);
+    for (const [videoId, complete] of snapshot.completeById) completeById.set(videoId, complete);
+    for (const videoId of snapshot.failedIds) failedIds.add(videoId);
+    comparisonRows.push(...snapshot.comparisonRows);
+  };
+
+  let loadedVideos = 0;
+  let lastProgressAt = 0;
+  const reportPreparing = (force = false) => {
+    if (!sendProgress) return;
+    const now = Date.now();
+    if (!force && now - lastProgressAt < CACHE_LOAD_PROGRESS_INTERVAL_MS) return;
+    lastProgressAt = now;
+    progress(sendProgress, 'Preparing', { current: loadedVideos, total: videos.length });
+  };
+
+  const uncachedEntries = [];
   for (const [folderPath, folderVideos] of groupVideosByFolder(videos)) {
-    await waitForDuplicateProcessing(run);
     const videoIds = folderVideos.map((video) => video.id);
-    let snapshot;
-    if (!duplicateSessionCache.hasFolder(videoIds, mode)) {
-      const workerState = await cacheAccess.loadDuplicateFolderState(folderPath, cacheOptions, videoIds, {
-        fingerprintKey,
-        sampleCount: settings.sampleCount,
-        comparisonMode: mode,
-      });
+    if (duplicateSessionCache.hasFolder(videoIds, mode)) {
+      applySnapshot(duplicateSessionCache.folderSnapshot(videoIds, mode));
+      loadedVideos += videoIds.length;
+    } else {
+      uncachedEntries.push({ folderPath, videoIds });
+    }
+  }
+
+  const batchSettings = {
+    fingerprintKey,
+    sampleCount: settings.sampleCount,
+    comparisonMode: mode,
+  };
+  for (let i = 0; i < uncachedEntries.length; i += CACHE_LOAD_BATCH_SIZE) {
+    await waitForDuplicateProcessing(run);
+    const batch = uncachedEntries.slice(i, i + CACHE_LOAD_BATCH_SIZE);
+    let workerStates;
+    if (typeof cacheAccess.loadDuplicateFolderStateBatch === 'function') {
+      workerStates = await cacheAccess.loadDuplicateFolderStateBatch(batch, cacheOptions, batchSettings);
+    } else {
+      workerStates = [];
+      for (const { folderPath, videoIds } of batch) {
+        await waitForDuplicateProcessing(run);
+        workerStates.push(await cacheAccess.loadDuplicateFolderState(folderPath, cacheOptions, videoIds, batchSettings));
+      }
+    }
+    for (let j = 0; j < batch.length; j += 1) {
+      const workerState = workerStates[j];
       const loaded = {
         ...workerState,
         completeById: new Map(workerState.completeEntries),
         failedIds: new Set(workerState.failedIds),
       };
-      snapshot = duplicateSessionCache.rememberFolder(loaded);
+      const snapshot = duplicateSessionCache.rememberFolder(loaded);
+      applySnapshot(snapshot);
+      loadedVideos += batch[j].videoIds.length;
     }
-
-    snapshot ??= duplicateSessionCache.folderSnapshot(videoIds, mode);
-    for (const row of snapshot.signatureRows) signatureById.set(row.id, row);
-    for (const [videoId, complete] of snapshot.completeById) completeById.set(videoId, complete);
-    for (const videoId of snapshot.failedIds) failedIds.add(videoId);
-    comparisonRows.push(...snapshot.comparisonRows);
+    reportPreparing(loadedVideos >= videos.length);
     await new Promise((resolve) => setImmediate(resolve));
   }
 
+  if (loadedVideos > 0) reportPreparing(true);
   return { fingerprintKey, signatureById, completeById, failedIds, comparisonRows };
 }
 
@@ -540,6 +592,7 @@ async function buildBurstForVideo(video, rows, run, executionOptions, kind = 'ha
   const ordered = [...rows].sort((a, b) => a.sample_index - b.sample_index);
   const border = parseBorder(ordered.find((row) => row.border_ltrb)?.border_ltrb);
   const samples = [];
+  const yieldMainThread = createMainThreadYield();
   for (const row of ordered) {
     await waitForDuplicateProcessing(run);
     if (row.sample_state === 'unreadable' || row.timestamp_secs === null || row.timestamp_secs === undefined) {
@@ -553,19 +606,23 @@ async function buildBurstForVideo(video, rows, run, executionOptions, kind = 'ha
       // Cancellation and a slow drive end the video; any other failure only leaves this position empty.
       if (run?.cancelled || err instanceof DuplicateCancelledError || err?.code === 'ETIMEDOUT') throw err;
     }
-    samples.push(frames.length === 0 ? null : frames.map((frame) => {
+    const stored = [];
+    for (const frame of frames) {
+      await yieldMainThread();
       const cropped = border ? cropToPrimary(frame.analysis, border) : null;
       if (kind === 'gray') {
-        return [Math.round(frame.offset * 1000), Buffer.from(frame.primary).toString('base64'), cropped ? Buffer.from(cropped).toString('base64') : null];
+        stored.push([Math.round(frame.offset * 1000), Buffer.from(frame.primary).toString('base64'), cropped ? Buffer.from(cropped).toString('base64') : null]);
+        continue;
       }
-      return [
+      stored.push([
         Math.round(frame.offset * 1000),
         calculateDctPHash(frame.primary),
         calculateDctPHash(flipGrayBytes(frame.primary)),
         cropped ? calculateDctPHash(cropped) : null,
         cropped ? calculateDctPHash(flipGrayBytes(cropped)) : null,
-      ];
-    }));
+      ]);
+    }
+    samples.push(stored.length === 0 ? null : stored);
   }
   if (samples.every((sample) => sample === null)) throw new Error('FFmpeg returned no frames around any sample time');
   return JSON.stringify(samples);
@@ -848,7 +905,10 @@ async function verifyNearMisses({ comparison, videos, rows, settings, videoCount
     ? graySamplesByVideo(involvedRows, settings.sampleCount, settings.matchPartlyUnreadable)
     : pHashSamplesByVideo(involvedRows, settings.sampleCount, settings.matchPartlyUnreadable);
   const sampleScore = visual ? graySampleScore(settings) : pHashSampleScore;
+  const yieldMainThread = createMainThreadYield();
   for (const pair of nearMisses) {
+    await yieldMainThread();
+    assertNotCancelled(run);
     const samplesA = samplesByVideo.get(pair.aId);
     const samplesB = samplesByVideo.get(pair.bId);
     if (!samplesA || !samplesB) {
@@ -1657,7 +1717,7 @@ async function findDuplicates({ videos, settings: rawSettings, cacheAccess, cach
   });
   progress(sendProgress, 'Preparing', { current: 0, total: safeVideos.length });
 
-  const duplicateState = await loadDuplicateCacheState(safeVideos, settings, run, cacheAccess, cacheOptions);
+  const duplicateState = await loadDuplicateCacheState(safeVideos, settings, run, cacheAccess, cacheOptions, sendProgress);
   duplicateLog('Cache data ready', { folders: groupVideosByFolder(safeVideos).size });
 
   const exactGroups = await findExactGroups(safeVideos, duplicateState, settings, run, sendProgress, cacheAccess, cacheOptions);
@@ -1806,6 +1866,7 @@ module.exports = {
   forgetDuplicateVideos,
   rememberDuplicateSignatures,
   __test__: {
+    createMainThreadYield,
     backfillFingerprints,
     buildBurstExtractionArgs,
     buildBurstForVideo,

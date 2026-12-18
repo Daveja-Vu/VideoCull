@@ -6,23 +6,26 @@ import { formatSize, formatDuration, formatCodecLabel, formatFps, formatResoluti
 import { Check, SkipForward, Square, CheckSquare, Trash2, Play, Maximize2, Heart, Star } from 'lucide-react';
 import './VideoCard.css';
 import { openVideoExternally } from '../appCommands';
+import { startVideoFileDrag } from '../fileDrag';
 
 interface VideoCardProps {
   video: Video;
   style?: React.CSSProperties;
   isSelected?: boolean;
+  isFocused?: boolean;
   showSelectionControls?: boolean;
   onClick?: (video: Video, event: React.MouseEvent) => void;
   onPlay?: (video: Video, event: React.MouseEvent, startAt?: number) => void;
   onToggleSelect?: (video: Video, event: React.MouseEvent) => void;
   onContextMenu?: (video: Video, event: React.MouseEvent) => void;
+  onDragStart?: (video: Video, event: React.DragEvent<HTMLDivElement>) => void;
   /** Tooltip of the resolution badge, for a duplicate group that knows the picture inside black bars. */
   resolutionTitle?: string;
   /** In a duplicate group: which of size, duration, resolution and fps are the group's best or worse. */
   metricFlags?: Record<string, 'best' | 'equal' | 'worse'>;
 }
 
-export default function VideoCard({ video, style, isSelected = false, showSelectionControls = false, onClick, onPlay, onToggleSelect, onContextMenu, resolutionTitle, metricFlags }: VideoCardProps) {
+export default function VideoCard({ video, style, isSelected = false, isFocused = false, showSelectionControls = false, onClick, onPlay, onToggleSelect, onContextMenu, onDragStart, resolutionTitle, metricFlags }: VideoCardProps) {
   const metric = (key: string) => (metricFlags?.[key] ? `metric-${metricFlags[key]}` : undefined);
   const [isVisible, setIsVisible] = useState(false);
   const cardRef = useRef<HTMLDivElement>(null);
@@ -110,6 +113,16 @@ export default function VideoCard({ video, style, isSelected = false, showSelect
     else if (window.electronAPI) openVideoExternally(video.path);
   };
 
+  const handleInfoDragStart = (e: React.DragEvent<HTMLDivElement>) => {
+    if (video.offline) return;
+    if (onDragStart) {
+      onDragStart(video, e);
+      return;
+    }
+    e.preventDefault();
+    startVideoFileDrag([video.path], video.thumbnails[0] ?? null);
+  };
+
   const frameTitle = (index: number) => {
     if (showSelectionControls || !canPlayInReview) return undefined;
     const startAt = thumbnailSeekSecs(video, index, skipIntroDelaySecs, thumbsPerVideo);
@@ -120,7 +133,7 @@ export default function VideoCard({ video, style, isSelected = false, showSelect
     <div
       ref={cardRef}
       data-video-id={video.id}
-      className={`video-card ${statusClass} ${isSelected ? 'card-selected' : ''} ${features.favorites ? 'has-favorite-control' : ''} ${showSelectionControls ? 'has-selection-control' : ''}`}
+      className={`video-card ${statusClass} ${video.offline ? 'card-offline' : ''} ${isSelected ? 'card-selected' : ''} ${isFocused ? 'card-focused' : ''} ${features.favorites ? 'has-favorite-control' : ''} ${showSelectionControls ? 'has-selection-control' : ''}`}
       style={style}
       onMouseDown={(e) => {
         if (e.shiftKey) e.preventDefault();
@@ -149,11 +162,9 @@ export default function VideoCard({ video, style, isSelected = false, showSelect
           <div className="thumb-strip thumb-strip-placeholder thumb-strip-compact" />
         )}
 
-        {video.status !== 'pending' && (
-          <div className={`card-status-badge badge-${video.status}`}>
-            {video.status === 'keep' && <Check size={12} />}
-            {video.status === 'delete' && <Trash2 size={12} />}
-            {video.status === 'skipped' && <SkipForward size={12} />}
+        {video.status === 'skipped' && (
+          <div className="card-status-badge badge-skipped" title="Skipped">
+            <SkipForward size={12} />
           </div>
         )}
 
@@ -179,8 +190,12 @@ export default function VideoCard({ video, style, isSelected = false, showSelect
         </div>
       </div>
 
-      <div className="card-info">
-        <p className="card-filename" title={video.filename}>
+      <div
+        className="card-info"
+        draggable={!video.offline}
+        onDragStart={handleInfoDragStart}
+      >
+        <p className="card-filename" title={video.offline ? `${video.filename} (offline)` : video.filename}>
           {video.filename}
         </p>
         <div className="card-meta">

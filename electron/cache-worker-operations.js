@@ -16,6 +16,28 @@ async function run(folderPath, cacheOptions, operation, priority = 'foreground')
   }
 }
 
+function readDuplicateFolderState(folderPath, cacheOptions, videoIds, settings) {
+  const fingerprintKey = settings.fingerprintKey;
+  const emptyState = () => ({
+    videoIds,
+    signatureRows: [],
+    completeEntries: [],
+    failedIds: [],
+    mode: settings.comparisonMode,
+    comparisonRows: [],
+  });
+  return cache.withReadOnlyDb(folderPath, cacheOptions, (db) => ({
+    videoIds,
+    signatureRows: cache.loadSignatureRows(db, videoIds),
+    completeEntries: Array.from(cache.getFingerprintCounts(db, videoIds, settings.sampleCount, { fingerprintKey })),
+    failedIds: cache.loadFingerprintFailureIds(db, videoIds, { fingerprintKey }),
+    mode: settings.comparisonMode,
+    comparisonRows: settings.comparisonMode === 'phash'
+      ? cache.loadPHashRows(db, videoIds, settings.sampleCount, { fingerprintKey })
+      : cache.loadGraySampleRows(db, videoIds, settings.sampleCount, { fingerprintKey }),
+  }), emptyState);
+}
+
 async function executeCacheOperation(operation, args) {
   const { folderPath, cacheOptions } = args ?? {};
   switch (operation) {
@@ -34,6 +56,18 @@ async function executeCacheOperation(operation, args) {
       return run(folderPath, cacheOptions, (db) => cache.migrateJsonIfNeeded(folderPath, db));
     case 'loadVideos':
       return run(folderPath, cacheOptions, (db) => cache.loadCacheVideos(db, args.videoIds));
+    case 'loadVideosBatch': {
+      const results = [];
+      for (const entryFolder of Array.isArray(args.folderPaths) ? args.folderPaths : []) {
+        try {
+          const videos = await cache.loadCacheVideosReadOnly(entryFolder, cacheOptions);
+          if (videos.length > 0) results.push({ folderPath: entryFolder, videos });
+        } catch (err) {
+          log.warn(`[load-cached-folder] Could not read the cache of ${entryFolder}:`, err?.message || err);
+        }
+      }
+      return results;
+    }
     case 'saveVideos':
       return run(folderPath, cacheOptions, async (db) => {
         const options = args.options ?? {};
@@ -56,7 +90,13 @@ async function executeCacheOperation(operation, args) {
         const mergedVideos = args.videos.map((video) => mergeScannedVideoWithCache(video, cachedMap.get(video.id)));
         const loadDurationMs = performance.now() - loadStartedAt;
         const saveStartedAt = performance.now();
-        const payload = mergedVideos.map((video) => videoForDb(video, options.cacheRootDir));
+        // An unchanged video keeps its stored frames: thumbnails can be written for it while this check runs
+        // in the background (ADR-0008), and rewriting the list read above would undo them.
+        const payload = mergedVideos.map((video) => (
+          video.thumbnails === cachedMap.get(video.id)?.thumbnails
+            ? { ...videoForDb(video, options.cacheRootDir), thumbnails: undefined }
+            : videoForDb(video, options.cacheRootDir)
+        ));
         const writeStats = await cache.saveCacheChunked(db, payload, null, {
           updatedAt: options.updatedAt,
           existingVideos: cachedMap,
@@ -122,20 +162,14 @@ async function executeCacheOperation(operation, args) {
         cache.updateVideoThumbnailMetadataBatch(db, args.updates)
       ), 'background');
     case 'loadDuplicateFolderState':
-      return run(folderPath, cacheOptions, (db) => {
-        const { videoIds, settings } = args;
-        const fingerprintKey = settings.fingerprintKey;
-        return {
-          videoIds,
-          signatureRows: cache.loadSignatureRows(db, videoIds),
-          completeEntries: Array.from(cache.getFingerprintCounts(db, videoIds, settings.sampleCount, { fingerprintKey })),
-          failedIds: cache.loadFingerprintFailureIds(db, videoIds, { fingerprintKey }),
-          mode: settings.comparisonMode,
-          comparisonRows: settings.comparisonMode === 'phash'
-            ? cache.loadPHashRows(db, videoIds, settings.sampleCount, { fingerprintKey })
-            : cache.loadGraySampleRows(db, videoIds, settings.sampleCount, { fingerprintKey }),
-        };
-      });
+      return readDuplicateFolderState(folderPath, cacheOptions, args.videoIds, args.settings);
+    case 'loadDuplicateFolderStateBatch': {
+      const results = [];
+      for (const entry of Array.isArray(args.entries) ? args.entries : []) {
+        results.push(await readDuplicateFolderState(entry.folderPath, cacheOptions, entry.videoIds, args.settings));
+      }
+      return results;
+    }
     case 'updateVideoSignatures':
       return run(folderPath, cacheOptions, (db) => (
         cache.updateVideoSignatures(db, args.videoId, args.signatures)
@@ -149,7 +183,25 @@ async function executeCacheOperation(operation, args) {
         cache.markFingerprintFailure(db, args.videoId, { fingerprintKey: args.fingerprintKey })
       ));
     case 'loadAudioFingerprints':
-      return run(folderPath, cacheOptions, (db) => cache.loadAudioFingerprints(db, args.videoIds, args.audioKey));
+      return cache.withReadOnlyDb(
+        folderPath,
+        cacheOptions,
+        (db) => cache.loadAudioFingerprints(db, args.videoIds, args.audioKey),
+        () => [],
+      );
+    case 'loadAudioFingerprintsBatch': {
+      const results = [];
+      for (const entry of Array.isArray(args.entries) ? args.entries : []) {
+        const rows = await cache.withReadOnlyDb(
+          entry.folderPath,
+          cacheOptions,
+          (db) => cache.loadAudioFingerprints(db, entry.videoIds, args.audioKey),
+          () => [],
+        );
+        results.push({ folderPath: entry.folderPath, rows });
+      }
+      return results;
+    }
     case 'saveAudioFingerprint':
       return run(folderPath, cacheOptions, (db) => (
         cache.saveAudioFingerprint(db, args.videoId, args.audioKey, args.state, args.words)

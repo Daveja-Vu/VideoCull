@@ -17,7 +17,7 @@
   object-fit: contain;
   display: block;
   opacity: 0;
-  transition: opacity 160ms ease, transform 200ms ease;
+  transition: opacity 160ms ease;
   background: var(--media-bg);
 }
 
@@ -34,7 +34,6 @@
 .thumb-img-interactive {
   cursor: pointer;
 }
-
 /* ── Placeholder ── */
 .thumb-strip-placeholder {
   display: flex;

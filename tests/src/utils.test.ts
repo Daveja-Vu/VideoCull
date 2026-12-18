@@ -1,5 +1,6 @@
 import { expect, test, vi } from 'vitest';
 import {
+  altKeyName,
   fileManagerName,
   foldPathCase,
   modKeyName,
@@ -25,11 +26,13 @@ import { makeVideo } from '../helpers/videoFactory';
 
 test('folder labels are relative to the loaded folder, also when that is a drive root', () => {
   const label = (path: string, roots: string[]) => getFolderLabel(makeVideo('x', { path }), roots);
-  expect(label('P:\\AI\\Trips\\x.mp4', ['P:\\'])).toBe('AI\\Trips');
+  expect(label('P:\\AI\\Trips\\x.mp4', ['P:\\'])).toBe('AI / Trips');
   expect(label('P:\\x.mp4', ['P:\\'])).toBe('Root');
   expect(label('D:\\Media\\Trips\\x.mp4', ['D:\\Media'])).toBe('Trips');
   expect(label('D:\\Media\\Trips\\x.mp4', ['D:\\Media', 'P:\\'])).toBe('Media / Trips');
+  expect(label('D:\\Media\\Trips\\Day1\\x.mp4', ['D:\\Media', 'P:\\'])).toBe('Media / Trips / Day1');
   expect(label('P:\\Clips\\x.mp4', ['D:\\Media', 'P:\\'])).toBe('P: / Clips');
+  expect(label('C:\\videos\\subfolder\\x.mp4', ['C:\\', 'P:\\'])).toBe('C: / videos / subfolder');
 });
 
 test('format helpers produce user-facing strings for common values', () => {
@@ -130,11 +133,11 @@ test('names, shortcuts and path case follow the platform', () => {
   const on = (platform: string) => vi.stubGlobal('window', { electronAPI: { platform } });
   try {
     on('win32');
-    expect([fileManagerName(), modKeyName(), foldPathCase('D:\\Media')]).toEqual(['Explorer', 'Ctrl', 'd:\\media']);
+    expect([fileManagerName(), modKeyName(), altKeyName(), foldPathCase('D:\\Media')]).toEqual(['Explorer', 'Ctrl', 'Alt', 'd:\\media']);
     on('darwin');
-    expect([fileManagerName(), modKeyName(), foldPathCase('/Users/Media')]).toEqual(['Finder', 'Cmd', '/Users/Media']);
+    expect([fileManagerName(), modKeyName(), altKeyName(), foldPathCase('/Users/Media')]).toEqual(['Finder', 'Cmd', 'Option', '/Users/Media']);
     on('linux');
-    expect([fileManagerName(), modKeyName(), foldPathCase('/media/Clips')]).toEqual(['File Manager', 'Ctrl', '/media/Clips']);
+    expect([fileManagerName(), modKeyName(), altKeyName(), foldPathCase('/media/Clips')]).toEqual(['File Manager', 'Ctrl', 'Alt', '/media/Clips']);
   } finally {
     vi.unstubAllGlobals();
   }

@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const windowsPaths = { skip: process.platform !== 'win32' };
 
 const {
+  buildComparableVideosRejectionError,
   canRevealInExplorerPath,
   canServeThumbPath,
   canServeVideoPath,
@@ -11,6 +12,7 @@ const {
   filterValidCacheSaveVideos,
   isKnownLoadedFilePath,
   isPathWithinDir,
+  selectComparableVideos,
   cacheRelevantSettingsChanged,
   detectCompatibility,
   escapeHtml,
@@ -31,10 +33,14 @@ const {
   normalizeReportRoots,
   normalizeReviewStateChanges,
   removeEmptyDeletedVideoFolders,
+  resolveRealPath,
+  resolveRealPathViaLinks,
+  selectFollowedLinksForFolder,
   shouldRememberMediaProbeFailure,
   summarizeMediaProbeError,
   thumbAbsolute,
   thumbRelative,
+  updateFollowedLinksForScan,
   videoForDb,
 } = require('../../electron/main-helpers');
 
@@ -320,6 +326,9 @@ describe('cache path helpers', () => {
     assert.equal(getDriveKeyForPath('d:\\media\\clip.mp4'), 'D:');
     assert.equal(isFolderInsideSync('D:\\media\\clips', 'D:\\media'), true);
     assert.equal(isFolderInsideSync('D:\\media', 'D:\\media'), false);
+    assert.equal(isFolderInsideSync('D:\\media\\clips', 'D:\\'), true);
+    assert.equal(isFolderInsideSync('D:\\', 'D:\\'), false);
+    assert.equal(isFolderInsideSync('E:\\media', 'D:\\'), false);
     assert.equal(isSameFolderSync('D:\\media\\', 'd:/media'), true);
   });
 
@@ -415,6 +424,23 @@ describe('cache safety checks', () => {
     });
 
     assert.deepEqual(missing, ['D:\\Media\\Missing']);
+  });
+
+  test('skips offline folders and their descendants when pruning missing caches', windowsPaths, async () => {
+    const missing = await listMissingDescendantCacheFolders({
+      rootFolder: 'D:\\Media',
+      knownCacheFolders: [
+        'D:\\Media\\Offline',
+        'D:\\Media\\Offline\\Sub',
+        'D:\\Media\\Deleted',
+      ],
+      offlineFolders: ['D:\\Media\\Offline'],
+      statPath: async () => {
+        throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+      },
+    });
+
+    assert.deepEqual(missing, ['D:\\Media\\Deleted']);
   });
 
   test('skips cleanup candidates that still resolve to directories', windowsPaths, async () => {
@@ -672,10 +698,17 @@ describe('ffprobe error summaries', () => {
     );
   });
 
-  test('does not remember a timed-out probe as a failure, so the next scan retries it', () => {
+  test('does not remember a timed-out probe as a failure, so the next scan retries it', async () => {
+    const reachable = async () => ({ isDirectory: () => true });
     const timeout = Object.assign(new Error('ffprobe.exe timed out after 120000 ms'), { code: 'ETIMEDOUT' });
-    assert.equal(shouldRememberMediaProbeFailure(timeout), false);
-    assert.equal(shouldRememberMediaProbeFailure(new Error('Invalid data found when processing input')), true);
+    assert.equal(await shouldRememberMediaProbeFailure(timeout, 'D:\\media', reachable), false);
+    assert.equal(await shouldRememberMediaProbeFailure(new Error('Invalid data found when processing input'), 'D:\\media', reachable), true);
+  });
+
+  test('does not remember a failed probe when the video\'s folder cannot be reached', async () => {
+    const offline = async () => { throw Object.assign(new Error('no such folder'), { code: 'ENOENT' }); };
+    const failure = new Error('File not available to ffprobe: D:\\media\\a.mp4');
+    assert.equal(await shouldRememberMediaProbeFailure(failure, 'D:\\media', offline), false);
   });
 
   test('labels permission failures clearly', () => {
@@ -750,10 +783,222 @@ describe('containment through links', () => {
   test('a path whose real location cannot be read is refused', async () => {
     const realpath = vi.spyOn(require('node:fs').promises, 'realpath')
       .mockRejectedValue(Object.assign(new Error('denied'), { code: 'EACCES' }));
+    const cbRealpath = vi.spyOn(require('node:fs'), 'realpath');
     try {
       assert.equal(await isPathWithinDir('D:\\Media\\clip.mp4', 'D:\\Media'), false);
+      assert.equal(cbRealpath.mock.calls.length, 0);
     } finally {
       realpath.mockRestore();
+      cbRealpath.mockRestore();
+    }
+  });
+
+  test('falls back to fs.realpath on Windows virtual-drive ENOENT/EINVAL without allowing escapes or dangling links', async () => {
+    const nodeFs = require('node:fs');
+    const promisesRealpath = vi.spyOn(nodeFs.promises, 'realpath')
+      .mockRejectedValue(Object.assign(new Error('virtual drive'), { code: 'ENOENT' }));
+    const cbRealpath = vi.spyOn(nodeFs, 'realpath')
+      .mockImplementation((target, cb) => cb(null, String(target)));
+    try {
+      assert.equal(await resolveRealPath('F:\\Needs Sorting\\clip.mp4', 'win32'), 'F:\\Needs Sorting\\clip.mp4');
+      assert.equal(cbRealpath.mock.calls.length, 1);
+
+      // Non-Windows platforms do not fall back on ENOENT.
+      await assert.rejects(() => resolveRealPath('/mnt/drive/clip.mp4', 'linux'), { code: 'ENOENT' });
+    } finally {
+      promisesRealpath.mockRestore();
+      cbRealpath.mockRestore();
+    }
+  });
+
+  test('allows Windows virtual-drive paths in isPathWithinDir and canRevealInExplorerPath when fs.promises.realpath throws ENOENT', windowsPaths, async () => {
+    const nodeFs = require('node:fs');
+    const promisesRealpath = vi.spyOn(nodeFs.promises, 'realpath')
+      .mockRejectedValue(Object.assign(new Error('virtual drive'), { code: 'EINVAL' }));
+    const cbRealpath = vi.spyOn(nodeFs, 'realpath').mockImplementation((target, cb) => {
+      const value = String(target);
+      if (value === 'F:\\escape.mp4') return cb(null, 'C:\\Outside\\escape.mp4');
+      if (value === 'F:\\dangling.mp4') return cb(Object.assign(new Error('missing'), { code: 'ENOENT' }));
+      return cb(null, value);
+    });
+    const lstat = vi.spyOn(nodeFs.promises, 'lstat').mockResolvedValue({ isSymbolicLink: () => true });
+
+    try {
+      assert.equal(await isPathWithinDir('F:\\Needs Sorting\\clip.mp4', 'F:\\'), true);
+      assert.equal(await canRevealInExplorerPath({
+        filePath: 'F:\\Needs Sorting\\clip.mp4',
+        knownVideoPaths: { has: () => true },
+        loadedDirectories: new Set(['F:\\']),
+        isPathWithinAnyDir: async (filePath, dirs) => {
+          for (const dir of dirs) {
+            if (await isPathWithinDir(filePath, dir)) return true;
+          }
+          return false;
+        },
+      }), true);
+
+      // Escapes and dangling links stay rejected even when the fallback runs.
+      assert.equal(await isPathWithinDir('F:\\escape.mp4', 'F:\\'), false);
+      assert.equal(await isPathWithinDir('F:\\dangling.mp4', 'F:\\'), false);
+    } finally {
+      promisesRealpath.mockRestore();
+      cbRealpath.mockRestore();
+      lstat.mockRestore();
+    }
+  });
+
+  test('accepts paths under folders or filenames starting with ".." while rejecting parent traversal', async () => {
+    const tempRoot = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'videocull-dotdot-')));
+    try {
+      const root = path.join(tempRoot, 'library');
+      const dotDotDir = path.join(root, '..archive');
+      const nestedFile = path.join(dotDotDir, 'clip.mp4');
+      const dotDotFile = path.join(root, '..clip.mp4');
+      const siblingDir = path.join(tempRoot, 'sibling');
+      const siblingFile = path.join(siblingDir, 'outside.mp4');
+
+      await fsp.mkdir(dotDotDir, { recursive: true });
+      await fsp.mkdir(siblingDir, { recursive: true });
+      await fsp.writeFile(nestedFile, 'nested');
+      await fsp.writeFile(dotDotFile, 'dotdot');
+      await fsp.writeFile(siblingFile, 'outside');
+
+      assert.equal(await isPathWithinDir(nestedFile, root), true);
+      assert.equal(await isPathWithinDir(dotDotFile, root), true);
+      assert.equal(await isPathWithinDir(siblingFile, root), false);
+      assert.equal(await isPathWithinDir(path.join(root, '..'), root), false);
+      assert.equal(await isPathWithinDir(path.join(root, '..', 'sibling', 'outside.mp4'), root), false);
+    } finally {
+      await fsp.rm(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  test('resolves, selects, and updates stored followed links across scans', windowsPaths, () => {
+    const links = [
+      { link: 'D:\\Media\\linked', target: 'E:\\Shared' },
+      { link: 'D:\\Media\\linked\\nested.mp4', target: 'F:\\Vault\\nested.mp4' },
+      { link: 'D:\\Media\\clip.mp4', target: 'G:\\Clip\\clip.mp4' },
+      { link: 'D:\\Media\\sub\\deep', target: 'H:\\Deep' },
+      { link: 'C:\\Other\\ext', target: 'H:\\Ext' },
+    ];
+
+    assert.equal(resolveRealPathViaLinks('D:\\Media\\linked\\sub\\a.mp4', links), 'E:\\Shared\\sub\\a.mp4');
+    assert.equal(resolveRealPathViaLinks('D:\\Media\\linked\\nested.mp4', links), 'F:\\Vault\\nested.mp4');
+    assert.equal(resolveRealPathViaLinks('D:\\Media\\clip.mp4', links), 'G:\\Clip\\clip.mp4');
+    assert.equal(resolveRealPathViaLinks('D:\\Media\\plain.mp4', links), 'D:\\Media\\plain.mp4');
+
+    assert.deepEqual(
+      selectFollowedLinksForFolder(links, 'D:\\Media', false).map((entry) => entry.link),
+      ['D:\\Media\\linked', 'D:\\Media\\clip.mp4'],
+    );
+    assert.deepEqual(
+      selectFollowedLinksForFolder(links, 'D:\\Media', true).map((entry) => entry.link),
+      ['D:\\Media\\linked', 'D:\\Media\\linked\\nested.mp4', 'D:\\Media\\clip.mp4', 'D:\\Media\\sub\\deep'],
+    );
+
+    const same = updateFollowedLinksForScan(links, {
+      dirPath: 'D:\\Media',
+      includeSubfolders: true,
+      scannedLinks: links.slice(0, 4),
+    });
+    assert.equal(same.changed, false);
+
+    const updated = updateFollowedLinksForScan(links, {
+      dirPath: 'D:\\Media',
+      includeSubfolders: true,
+      scannedLinks: [{ link: 'D:\\Media\\linked', target: 'E:\\Shared2' }],
+      offlineFolders: ['D:\\Media\\sub'],
+    });
+    assert.equal(updated.changed, true);
+    assert.deepEqual(
+      updated.links,
+      [
+        { link: 'D:\\Media\\sub\\deep', target: 'H:\\Deep' },
+        { link: 'C:\\Other\\ext', target: 'H:\\Ext' },
+        { link: 'D:\\Media\\linked', target: 'E:\\Shared2' },
+      ],
+    );
+  });
+
+  test('selectComparableVideos skips per-video realpath on regular files, counts rejection gates, and builds actionable errors', windowsPaths, async () => {
+    const nodeFs = require('node:fs');
+    const promisesRealpath = vi.spyOn(nodeFs.promises, 'realpath');
+    const cbRealpath = vi.spyOn(nodeFs, 'realpath');
+    const loadedRoots = new Set(['F:\\Cloud', 'P:\\']);
+    const known = new Map([
+      ['f:\\cloud\\a.mp4', '0123456789abcdef'],
+      ['p:\\b.mp4', 'fedcba9876543210'],
+      ['f:\\cloud\\changed-link.mp4', '1111111111111111'],
+      ['f:\\cloud\\dup-link.mp4', '2222222222222222'],
+    ]);
+    const linkedTargets = new Map([
+      ['f:\\cloud\\changed-link.mp4', 'E:\\Elsewhere\\changed.mp4'],
+      ['f:\\cloud\\dup-link.mp4', 'f:\\cloud\\a.mp4'],
+    ]);
+
+    try {
+      const result = await selectComparableVideos({
+        videos: [
+          { id: 'bad-id', path: 'F:\\Cloud\\bad.mp4' },
+          { id: 'aaaaaaaaaaaaaaaa', path: 'F:\\Cloud\\unknown.mp4' },
+          { id: '0123456789abcdef', path: 'F:\\Cloud\\a.mp4' },
+          { id: 'fedcba9876543210', path: 'P:\\b.mp4' },
+          { id: '1111111111111111', path: 'F:\\Cloud\\changed-link.mp4' },
+          { id: '2222222222222222', path: 'F:\\Cloud\\dup-link.mp4' },
+        ],
+        loadedRoots,
+        isKnownVideoRecord: (v) => known.get(v.path.toLowerCase()) === v.id,
+        scannedRealPathFor: (filePath) => linkedTargets.get(filePath.toLowerCase()),
+        stillLeadsToScannedFile: async (filePath) => !filePath.toLowerCase().endsWith('changed-link.mp4'),
+      });
+
+      assert.equal(promisesRealpath.mock.calls.length, 0);
+      assert.equal(cbRealpath.mock.calls.length, 0);
+      assert.deepEqual(result.videos.map((v) => v.id), ['0123456789abcdef', 'fedcba9876543210']);
+      assert.equal(result.inputCount, 6);
+      assert.equal(result.rejectedCount, 3);
+      assert.deepEqual(result.counts, {
+        invalidId: 1,
+        unknownRecord: 1,
+        outsideLoadedRoots: 0,
+        linkTargetChanged: 1,
+        duplicateRealPath: 1,
+      });
+      assert.equal(result.samples.length, 3);
+
+      const outsideResult = await selectComparableVideos({
+        videos: [{ id: '0123456789abcdef', path: 'C:\\Outside\\clip.mp4' }],
+        loadedRoots,
+        isKnownVideoRecord: () => true,
+        scannedRealPathFor: () => undefined,
+        stillLeadsToScannedFile: async () => true,
+      });
+      assert.equal(outsideResult.counts.outsideLoadedRoots, 1);
+
+      const dedupOnly = await selectComparableVideos({
+        videos: [
+          { id: '0123456789abcdef', path: 'F:\\Cloud\\a.mp4' },
+          { id: '2222222222222222', path: 'F:\\Cloud\\dup-link.mp4' },
+        ],
+        loadedRoots,
+        isKnownVideoRecord: (v) => known.get(v.path.toLowerCase()) === v.id,
+        scannedRealPathFor: (filePath) => linkedTargets.get(filePath.toLowerCase()),
+        stillLeadsToScannedFile: async () => true,
+      });
+      assert.equal(dedupOnly.videos.length, 1);
+      assert.equal(dedupOnly.rejectedCount, 0);
+
+      assert.match(
+        buildComparableVideosRejectionError(5, 0, { invalidId: 0, unknownRecord: 0, outsideLoadedRoots: 0, linkTargetChanged: 5, duplicateRealPath: 0 }),
+        /linked files no longer match/i,
+      );
+      assert.match(
+        buildComparableVideosRejectionError(10, 1, { invalidId: 0, unknownRecord: 9, outsideLoadedRoots: 0, linkTargetChanged: 0, duplicateRealPath: 0 }),
+        /9 of 10 videos did not pass session validation/,
+      );
+    } finally {
+      promisesRealpath.mockRestore();
+      cbRealpath.mockRestore();
     }
   });
 });
