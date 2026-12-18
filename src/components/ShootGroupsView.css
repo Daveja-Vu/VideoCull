@@ -108,6 +108,14 @@
   color: var(--text-muted);
 }
 
+.shoot-tightness-value {
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  min-width: 32px;
+  text-align: right;
+  color: var(--text-primary);
+}
+
 .shoot-model-banner {
   display: flex;
   align-items: center;

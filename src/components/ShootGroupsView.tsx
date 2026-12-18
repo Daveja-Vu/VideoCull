@@ -378,6 +378,7 @@ export default function ShootGroupsView({
               aria-label="Shoot grouping strictness"
             />
             <span className="shoot-tightness-label">Strict</span>
+            <span className="shoot-tightness-value">{Math.round(tightness * 100)}%</span>
           </label>
           {hasManualEdits && (
             <label
