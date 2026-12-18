@@ -1297,6 +1297,7 @@ export default function App() {
                 flex: 1,
                 minHeight: 0,
                 visibility: reviewMode ? 'hidden' : 'visible',
+                contentVisibility: reviewMode ? 'hidden' : 'visible',
                 pointerEvents: reviewMode ? 'none' : 'auto',
               }}
               aria-hidden={reviewMode}
@@ -1317,6 +1318,7 @@ export default function App() {
                 flex: 1,
                 minHeight: 0,
                 visibility: reviewMode ? 'hidden' : 'visible',
+                contentVisibility: reviewMode ? 'hidden' : 'visible',
                 pointerEvents: reviewMode ? 'none' : 'auto',
               }}
               aria-hidden={reviewMode}
