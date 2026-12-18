@@ -3855,14 +3855,14 @@ ipcMain.handle('set-photo-fullscreen', async (_event, enabled) => {
     mainWindow.webContents.focus();
   };
 
-  // Work around Electron/macOS bug #54816: toggling setSimpleFullScreen while the cursor
+  // Work around Electron/macOS bug #54816: exiting setSimpleFullScreen while the cursor
   // is over the window mutates NSWindowStyleMaskTitled and breaks AppKit's NSTrackingArea,
   // freezing mousemove/:hover until the cursor leaves and re-enters the window.
-  // Briefly placing a tiny, nearly-invisible (opacity 0.01) hit-testable helper window
-  // directly under the cursor cycles mouseExited/resignKeyWindow -> mouseEntered/becomeKeyWindow
-  // without hiding mainWindow or flashing the desktop.
-  const toggleMacSimpleFullScreen = (enter) => {
-    mainWindow.setSimpleFullScreen(enter);
+  // Briefly placing a transparent, hit-testable (opacity 0.01) helper window over mainWindow
+  // on exit cycles mouseExited/resignKeyWindow -> mouseEntered/becomeKeyWindow without
+  // hiding mainWindow, flashing the desktop, or showing a black backing frame.
+  const exitMacSimpleFullScreen = () => {
+    mainWindow.setSimpleFullScreen(false);
     photoFullscreenRevealTimer = setTimeout(() => {
       photoFullscreenRevealTimer = null;
       if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -3873,6 +3873,8 @@ ipcMain.handle('set-photo-fullscreen', async (_event, enabled) => {
         width: Math.max(4, bounds.width),
         height: Math.max(4, bounds.height),
         frame: false,
+        transparent: true,
+        backgroundColor: '#00000000',
         hasShadow: false,
         resizable: false,
         movable: false,
@@ -3907,11 +3909,8 @@ ipcMain.handle('set-photo-fullscreen', async (_event, enabled) => {
       photoFullscreenActive = true;
     }
     if (!wasFullscreenBeforePhoto) {
-      if (isMac) {
-        toggleMacSimpleFullScreen(true);
-        return true;
-      }
-      mainWindow.setFullScreen(true);
+      if (isMac) mainWindow.setSimpleFullScreen(true);
+      else mainWindow.setFullScreen(true);
     }
     refocusWindow();
     setImmediate(refocusWindow);
@@ -3926,7 +3925,7 @@ ipcMain.handle('set-photo-fullscreen', async (_event, enabled) => {
     wasFullscreenBeforePhoto = false;
     if (shouldExit) {
       if (isMac) {
-        toggleMacSimpleFullScreen(false);
+        exitMacSimpleFullScreen();
         return false;
       }
       mainWindow.setFullScreen(false);
