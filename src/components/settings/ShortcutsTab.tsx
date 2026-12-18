@@ -5,7 +5,7 @@ import { DEFAULT_KEYBINDS } from '../../keybind-defaults';
 import { modKeyName } from '../../utils';
 import KeybindInput from '../KeybindInput';
 
-const KEYBIND_GROUPS: ShortcutGroup[] = ['Review mode', 'Global'];
+const KEYBIND_GROUPS: ShortcutGroup[] = ['Review mode', 'Compare', 'Global'];
 
 interface ShortcutsTabProps {
   localSettings: AppSettings;

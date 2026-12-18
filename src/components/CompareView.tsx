@@ -19,6 +19,8 @@ import {
 import useStore, { runWithUndoAction } from '../store';
 import { findPartialClipSync } from '../compareSync';
 import { isTopKeyScope, useKeyScope } from '../keyScope';
+import { formatKeybind, matchesKeybind } from '../keybinds';
+import { DEFAULT_KEYBINDS } from '../keybind-defaults';
 import { openVideoExternally } from '../appCommands';
 import AppMenu, { type AppMenuItem } from './AppMenu';
 import ThumbnailStrip from './ThumbnailStrip';
@@ -116,6 +118,9 @@ export default function CompareView() {
   const globalMute = useStore((s) => s.settings.globalMute);
   const compatEnabled = useStore((s) => s.settings.features.compatibilityCheck);
   const partialClips = useStore((s) => s.partialClips);
+  const duplicateGroups = useStore((s) => s.duplicateGroups);
+  const keyComparePrevGroup = useStore((s) => s.settings.keyComparePrevGroup ?? DEFAULT_KEYBINDS.keyComparePrevGroup);
+  const keyCompareNextGroup = useStore((s) => s.settings.keyCompareNextGroup ?? DEFAULT_KEYBINDS.keyCompareNextGroup);
 
   useKeyScope('compare-view', Boolean(compareSession));
 
@@ -506,6 +511,43 @@ export default function CompareView() {
     }
   }, [canPlayA, canPlayB, durationA, durationB, seekBoth]);
 
+  const validDuplicateGroups = useMemo(
+    () => duplicateGroups.filter((group) => group.videoIds.filter((id) => Boolean(videosById[id])).length >= 2),
+    [duplicateGroups, videosById],
+  );
+
+  const currentDuplicateGroupIndex = useMemo(() => {
+    if (!compareSession || validDuplicateGroups.length === 0) return -1;
+    if (compareSession.duplicateGroupId) {
+      const byId = validDuplicateGroups.findIndex((g) => g.id === compareSession.duplicateGroupId);
+      if (byId >= 0) return byId;
+    }
+    return validDuplicateGroups.findIndex(
+      (g) => g.videoIds.includes(compareSession.aId) && g.videoIds.includes(compareSession.bId),
+    );
+  }, [compareSession, validDuplicateGroups]);
+
+  const openDuplicateGroupAt = useCallback((index: number): boolean => {
+    const group = validDuplicateGroups[index];
+    if (!group) return false;
+    const candidateIds = group.videoIds.filter((id) => Boolean(videosById[id]));
+    if (candidateIds.length < 2) return false;
+    const keeperId = group.suggestedKeeperId && candidateIds.includes(group.suggestedKeeperId)
+      ? group.suggestedKeeperId
+      : candidateIds[0]!;
+    const secondId = candidateIds.find((id) => id !== keeperId) ?? candidateIds[1]!;
+    openCompare(keeperId, secondId, {
+      candidateIds,
+      suggestedKeeperId: group.suggestedKeeperId,
+      duplicateGroupId: group.id,
+      title: 'Compare duplicate group',
+    });
+    return true;
+  }, [openCompare, validDuplicateGroups, videosById]);
+
+  const canGoPrevGroup = currentDuplicateGroupIndex > 0;
+  const canGoNextGroup = currentDuplicateGroupIndex >= 0 && currentDuplicateGroupIndex < validDuplicateGroups.length - 1;
+
   useEffect(() => {
     if (!compareSession) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -532,6 +574,22 @@ export default function CompareView() {
         return;
       }
       if (isTextControl) return;
+      if (matchesKeybind(event, keyComparePrevGroup)) {
+        if (currentDuplicateGroupIndex > 0) {
+          event.preventDefault();
+          event.stopPropagation();
+          openDuplicateGroupAt(currentDuplicateGroupIndex - 1);
+        }
+        return;
+      }
+      if (matchesKeybind(event, keyCompareNextGroup)) {
+        if (currentDuplicateGroupIndex >= 0 && currentDuplicateGroupIndex < validDuplicateGroups.length - 1) {
+          event.preventDefault();
+          event.stopPropagation();
+          openDuplicateGroupAt(currentDuplicateGroupIndex + 1);
+        }
+        return;
+      }
       if (event.key === ' ' && !(target instanceof HTMLButtonElement)) {
         event.preventDefault();
         event.stopPropagation();
@@ -575,9 +633,25 @@ export default function CompareView() {
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [canPlayA, canPlayB, closeCompare, compareSession, handleSwapSides, seekBoth, stepFrames, toggleSyncPlay]);
+  }, [
+    canPlayA,
+    canPlayB,
+    closeCompare,
+    compareSession,
+    currentDuplicateGroupIndex,
+    handleSwapSides,
+    keyCompareNextGroup,
+    keyComparePrevGroup,
+    openDuplicateGroupAt,
+    seekBoth,
+    stepFrames,
+    toggleSyncPlay,
+    validDuplicateGroups.length,
+  ]);
 
   if (!compareSession || !videoA || !videoB || !winners) return null;
+
+  const isPhotoCompare = isPhotoPath(videoA.path) && isPhotoPath(videoB.path);
 
   const toggleStatus = (video: Video, status: VideoStatus) => {
     setVideoStatus(video.id, video.status === status ? 'pending' : status);
@@ -596,7 +670,11 @@ export default function CompareView() {
       kind: 'success',
       ...undo,
     });
-    closeCompare();
+    if (canGoNextGroup) {
+      openDuplicateGroupAt(currentDuplicateGroupIndex + 1);
+    } else {
+      closeCompare();
+    }
   };
 
   const handleKeepBoth = () => {
@@ -607,12 +685,16 @@ export default function CompareView() {
       ]);
     });
     pushToast({
-      title: 'Kept both videos',
+      title: isPhotoCompare ? 'Kept both photos' : 'Kept both videos',
       detail: `${videoA.filename} and ${videoB.filename}`,
       kind: 'success',
       ...undo,
     });
-    closeCompare();
+    if (canGoNextGroup) {
+      openDuplicateGroupAt(currentDuplicateGroupIndex + 1);
+    } else {
+      closeCompare();
+    }
   };
 
   const renderPane = (
@@ -782,7 +864,6 @@ export default function CompareView() {
   };
 
   const hasOffset = roundTenth(offsetBSecs) !== 0;
-  const isPhotoCompare = isPhotoPath(videoA.path) && isPhotoPath(videoB.path);
 
   return (
     <div
@@ -800,7 +881,34 @@ export default function CompareView() {
           )}
         </div>
         <div className="compare-header-actions">
-          <button type="button" className="compare-ghost-btn" onClick={handleSwapSides} title="Swap left and right videos (S)">
+          {currentDuplicateGroupIndex >= 0 && validDuplicateGroups.length > 1 && (
+            <div className="compare-group-nav" role="group" aria-label="Duplicate group navigation" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <button
+                type="button"
+                className="compare-ghost-btn"
+                disabled={!canGoPrevGroup}
+                onClick={() => openDuplicateGroupAt(currentDuplicateGroupIndex - 1)}
+                title={`Previous duplicate group (${formatKeybind(keyComparePrevGroup)})`}
+                aria-label="Previous duplicate group"
+              >
+                <ChevronLeft size={14} />
+              </button>
+              <span className="compare-subtitle" style={{ fontVariantNumeric: 'tabular-nums', padding: '0 4px' }}>
+                Group {currentDuplicateGroupIndex + 1} / {validDuplicateGroups.length}
+              </span>
+              <button
+                type="button"
+                className="compare-ghost-btn"
+                disabled={!canGoNextGroup}
+                onClick={() => openDuplicateGroupAt(currentDuplicateGroupIndex + 1)}
+                title={`Next duplicate group (${formatKeybind(keyCompareNextGroup)})`}
+                aria-label="Next duplicate group"
+              >
+                <ChevronRight size={14} />
+              </button>
+            </div>
+          )}
+          <button type="button" className="compare-ghost-btn" onClick={handleSwapSides} title="Swap left and right items (S)">
             <ArrowLeftRight size={14} />
             Swap sides
           </button>

@@ -9,7 +9,7 @@ export interface Keybind {
 }
 
 // ── Shortcut group / context ───────────────────────────────────────
-export type ShortcutGroup = 'Review mode' | 'Global';
+export type ShortcutGroup = 'Review mode' | 'Compare' | 'Global';
 
 // 'playing' / 'not-playing' disambiguates context-dependent keys
 // (e.g. ArrowLeft = prev video when not playing, seek -5s when playing)
@@ -31,7 +31,8 @@ export type KeybindSettingKey =
   | 'keyNextUndecided'
   | 'keySeekBack' | 'keySeekForward' | 'keySpeedDown' | 'keySpeedUp'
   | 'keyBookmark' | 'keyFavorite' | 'keyRatingUp' | 'keyRatingDown' | 'keyShowHelp'
-  | 'keyGlobalMute' | 'keyToggleTheme' | 'keySearch';
+  | 'keyGlobalMute' | 'keyToggleTheme' | 'keySearch'
+  | 'keyComparePrevGroup' | 'keyCompareNextGroup';
 
 export const ALL_SHORTCUTS: ShortcutDef[] = [
   { id: 'keyPrevVideo',          description: 'Previous video',            group: 'Review mode', section: 'Navigation', context: 'not-playing' },
@@ -53,6 +54,8 @@ export const ALL_SHORTCUTS: ShortcutDef[] = [
   { id: 'keySpeedDown',          description: 'Decrease speed',            group: 'Review mode', section: 'While playing', context: 'playing' },
   { id: 'keySpeedUp',            description: 'Increase speed',            group: 'Review mode', section: 'While playing', context: 'playing' },
   { id: 'keyBookmark',           description: 'Bookmark current position', group: 'Review mode', section: 'While playing', context: 'playing' },
+  { id: 'keyComparePrevGroup',   description: 'Previous duplicate group',  group: 'Compare', section: 'Navigation' },
+  { id: 'keyCompareNextGroup',   description: 'Next duplicate group',      group: 'Compare', section: 'Navigation' },
   { id: 'keyShowHelp',           description: 'Show keyboard shortcuts',   group: 'Global', section: 'App' },
   { id: 'keyGlobalMute',         description: 'Toggle global mute',        group: 'Global', section: 'App' },
   { id: 'keyToggleTheme',        description: 'Toggle color theme',        group: 'Global', section: 'App' },

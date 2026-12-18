@@ -328,6 +328,7 @@ describe('CompareView and Sync Play helpers', () => {
       aId: master.id,
       bId: dup.id,
       candidateIds: [dup.id, master.id],
+      duplicateGroupId: 'grp-1',
       suggestedKeeperId: master.id,
       title: 'Compare duplicate group',
     });

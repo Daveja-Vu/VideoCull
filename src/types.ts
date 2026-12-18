@@ -325,6 +325,7 @@ export interface CompareSession {
   initialOffsetBSecs?: number;
   initialTimeSecs?: number;
   suggestedKeeperId?: string | null;
+  duplicateGroupId?: string;
   title?: string;
 }
 export type DuplicateSortField = 'similarity' | 'groupSize' | 'totalSize';
@@ -689,6 +690,8 @@ export interface AppSettings {
   keyGlobalMute: Keybind;
   keyToggleTheme: Keybind;
   keySearch: Keybind;
+  keyComparePrevGroup: Keybind;
+  keyCompareNextGroup: Keybind;
 }
 
 // ── Store State ────────────────────────────────────────────────────

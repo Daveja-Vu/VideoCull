@@ -489,6 +489,7 @@ const DuplicateGroupHeaderPanel = memo(function DuplicateGroupHeaderPanel({
     useStore.getState().openCompare(keeperId, secondId, {
       candidateIds,
       suggestedKeeperId: groupView.group.suggestedKeeperId,
+      duplicateGroupId: groupView.group.id,
       title: 'Compare duplicate group',
     });
   };

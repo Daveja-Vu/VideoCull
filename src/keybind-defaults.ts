@@ -61,6 +61,8 @@ export const DEFAULT_KEYBINDS: Record<KeybindSettingKey, Keybind> = {
   keyGlobalMute:         kb('m'),
   keyToggleTheme:        kb('l', { ctrl: true, shift: true }),
   keySearch:             kb('f', { ctrl: true }),
+  keyComparePrevGroup:   kb('['),
+  keyCompareNextGroup:   kb(']'),
 };
 
 // SYNC NOTE: These defaults are duplicated in electron/duplicate-utils.js (DEFAULT_DUPLICATE_SETTINGS).
