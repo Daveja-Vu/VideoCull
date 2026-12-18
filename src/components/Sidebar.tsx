@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { usePartialClipCards } from './PartialClipsView';
 import { reclaimableBytes } from './locationMenus';
 import type { ColorTheme, DuplicateSortField, MediaMode, PartialClipKind, PartialClipSortField, RecentSession, StatusFilter, ToastInput, ToastKind, Video } from '../types';
-import useStore, { DEFAULT_PARTIAL_CLIP_KINDS, DUPLICATE_METHOD_NAMES, hasActiveFilters, otherDuplicateMethod } from '../store';
+import useStore, { DEFAULT_PARTIAL_CLIP_KINDS, DUPLICATE_METHOD_NAMES, hasActiveFilters, otherDuplicateMethod, runWithUndoAction } from '../store';
 import { hasSubfoldersOrMultipleRoots } from '../folderTree';
 import { isPartialClipsRunning, queuedActionKey } from '../actionQueue';
 import { beginDevInteraction } from '../perf-dev';
@@ -1176,6 +1176,21 @@ export default function Sidebar({
     });
   };
 
+  const handleClearKeptMarks = () => {
+    const keptIds = useStore.getState().videos.filter((v) => v.status === 'keep').map((v) => v.id);
+    if (keptIds.length === 0) return;
+    setShowKeptShootPicker(false);
+    const undo = runWithUndoAction(() => {
+      useStore.getState().setVideoStatusesBatch(keptIds, 'pending');
+    });
+    onNotify({
+      title: `Cleared Keep mark on ${keptIds.length} ${keptIds.length === 1 ? 'item' : 'items'}`,
+      detail: 'Status returned to Pending.',
+      kind: 'info',
+      ...undo,
+    });
+  };
+
   const keepCard = stats.total > 0 && stats.keep > 0 ? (
     <div className="sidebar-keep-card-shell">
       <div className="sidebar-keep-card">
@@ -1219,6 +1234,16 @@ export default function Sidebar({
           >
             <Copy size={12} aria-hidden="true" />
             {isTransferringKept === 'copy' ? 'Copying...' : 'Copy'}
+          </button>
+          <button
+            type="button"
+            className="sidebar-keep-btn"
+            onClick={handleClearKeptMarks}
+            disabled={isTransferringKept !== null || isScanning || isDeleting}
+            title={`Clear Keep mark on all ${stats.keep} ${stats.keep === 1 ? 'item' : 'items'} (set back to Pending)`}
+            aria-label={`Clear Keep mark on all ${stats.keep} items`}
+          >
+            <X size={12} aria-hidden="true" />
           </button>
         </div>
       </div>
