@@ -25,10 +25,14 @@ import ThumbnailStrip from './ThumbnailStrip';
 import {
   formatBitrate,
   formatCodecLabel,
+  formatDate,
   formatDuration,
+  formatFileType,
   formatFps,
   formatResolutionLabel,
   formatSize,
+  isPhotoPath,
+  isWebRenderablePhoto,
   isWebSupported,
   resolutionTier,
 } from '../utils';
@@ -49,7 +53,10 @@ export function resolveCompareWinners(a: Video, b: Video): CompareQualityWinners
   const tierB = resolutionTier(b.width, b.height);
   const pixelsA = (a.width ?? 0) * (a.height ?? 0);
   const pixelsB = (b.width ?? 0) * (b.height ?? 0);
-  const resolution: CompareWinner = tierA !== tierB ? cmp(tierA, tierB) : cmp(pixelsA, pixelsB);
+  const eitherPhoto = isPhotoPath(a.path) || isPhotoPath(b.path);
+  const resolution: CompareWinner = eitherPhoto
+    ? cmp(pixelsA, pixelsB)
+    : (tierA !== tierB ? cmp(tierA, tierB) : cmp(pixelsA, pixelsB));
 
   const brA = a.videoBitrate ?? a.totalBitrate ?? 0;
   const brB = b.videoBitrate ?? b.totalBitrate ?? 0;
@@ -614,10 +621,21 @@ export default function CompareView() {
     ref: React.RefObject<HTMLVideoElement | null>,
     playable: boolean,
   ) => {
+    const isPhoto = isPhotoPath(video.path);
     const bitrate = video.videoBitrate ?? video.totalBitrate;
-    const res = formatResolutionLabel(video.width, video.height) || '--';
+    const res = formatResolutionLabel(video.width, video.height, isPhoto) || '--';
+    const photoDimensions = isPhoto && video.width && video.height
+      ? `${video.width}×${video.height}${res !== '--' ? ` (${res})` : ''}`
+      : res;
+    const photoSrc = isPhoto
+      ? (isWebRenderablePhoto(video.path)
+        ? videoUrlFor(video)
+        : (video.thumbnails[0] ? `thumb://local/${encodeURIComponent(video.thumbnails[0])}` : videoUrlFor(video)))
+      : null;
     const fps = formatFps(video.fps) || '--';
     const codec = formatCodecLabel(video.videoCodec) || '--';
+    const fileType = formatFileType(video);
+    const dateLabel = formatDate(video.metadataDate || video.date);
     const isWinner = (key: keyof CompareQualityWinners) => winners[key] === side;
     const isSuggestedKeeper = compareSession.suggestedKeeperId === video.id;
 
@@ -680,7 +698,15 @@ export default function CompareView() {
         </div>
 
         <div className="compare-media-stage">
-          {isPlaying && playable ? (
+          {isPhoto && photoSrc ? (
+            <img
+              key={`${side}:${video.id}`}
+              className="compare-video"
+              src={photoSrc}
+              alt={video.filename}
+              draggable={false}
+            />
+          ) : isPlaying && playable ? (
             <video
               key={`${side}:${video.id}`}
               ref={ref}
@@ -719,17 +745,35 @@ export default function CompareView() {
 
         <div className="compare-spec-strip">
           <div className="compare-spec-items">
-            <span className={`compare-spec${isWinner('resolution') ? ' winner' : ''}`}>{res}</span>
-            <span className="compare-spec-dot" aria-hidden="true">·</span>
-            <span className={`compare-spec${isWinner('bitrate') ? ' winner' : ''}`}>{formatBitrate(bitrate)}</span>
-            <span className="compare-spec-dot" aria-hidden="true">·</span>
-            <span className={`compare-spec${isWinner('fps') ? ' winner' : ''}`}>{fps}</span>
-            <span className="compare-spec-dot" aria-hidden="true">·</span>
-            <span className="compare-spec">{formatDuration(video.durationSecs)}</span>
-            <span className="compare-spec-dot" aria-hidden="true">·</span>
-            <span className="compare-spec">{formatSize(video.sizeBytes)}</span>
-            <span className="compare-spec-dot" aria-hidden="true">·</span>
-            <span className="compare-spec">{codec}{video.audioCodec ? ` / ${video.audioCodec}` : ' (no audio)'}</span>
+            {isPhoto ? (
+              <>
+                <span className={`compare-spec${isWinner('resolution') ? ' winner' : ''}`}>{photoDimensions}</span>
+                <span className="compare-spec-dot" aria-hidden="true">·</span>
+                <span className="compare-spec">{formatSize(video.sizeBytes)}</span>
+                <span className="compare-spec-dot" aria-hidden="true">·</span>
+                <span className="compare-spec">{fileType}</span>
+                {dateLabel && (
+                  <>
+                    <span className="compare-spec-dot" aria-hidden="true">·</span>
+                    <span className="compare-spec">{dateLabel}</span>
+                  </>
+                )}
+              </>
+            ) : (
+              <>
+                <span className={`compare-spec${isWinner('resolution') ? ' winner' : ''}`}>{res}</span>
+                <span className="compare-spec-dot" aria-hidden="true">·</span>
+                <span className={`compare-spec${isWinner('bitrate') ? ' winner' : ''}`}>{formatBitrate(bitrate)}</span>
+                <span className="compare-spec-dot" aria-hidden="true">·</span>
+                <span className={`compare-spec${isWinner('fps') ? ' winner' : ''}`}>{fps}</span>
+                <span className="compare-spec-dot" aria-hidden="true">·</span>
+                <span className="compare-spec">{formatDuration(video.durationSecs)}</span>
+                <span className="compare-spec-dot" aria-hidden="true">·</span>
+                <span className="compare-spec">{formatSize(video.sizeBytes)}</span>
+                <span className="compare-spec-dot" aria-hidden="true">·</span>
+                <span className="compare-spec">{codec}{video.audioCodec ? ` / ${video.audioCodec}` : ' (no audio)'}</span>
+              </>
+            )}
           </div>
           <span className="compare-pane-path" title={video.path}>{video.path}</span>
         </div>
@@ -738,6 +782,7 @@ export default function CompareView() {
   };
 
   const hasOffset = roundTenth(offsetBSecs) !== 0;
+  const isPhotoCompare = isPhotoPath(videoA.path) && isPhotoPath(videoB.path);
 
   return (
     <div
@@ -771,24 +816,27 @@ export default function CompareView() {
       </div>
 
       <footer className="compare-footer">
-        <div className="compare-scrub-row">
-          <span className="compare-time-label">{formatDuration(sharedTime)}</span>
-          <input
-            type="range"
-            className="compare-scrub-slider"
-            aria-label="Synchronized seek"
-            min={0}
-            max={maxDuration || 1}
-            step={0.1}
-            value={Math.min(sharedTime, maxDuration || 1)}
-            disabled={!anyPlayable || maxDuration <= 0}
-            onChange={(event) => seekBoth(Number(event.target.value))}
-          />
-          <span className="compare-time-label">{formatDuration(maxDuration)}</span>
-        </div>
+        {!isPhotoCompare && (
+          <div className="compare-scrub-row">
+            <span className="compare-time-label">{formatDuration(sharedTime)}</span>
+            <input
+              type="range"
+              className="compare-scrub-slider"
+              aria-label="Synchronized seek"
+              min={0}
+              max={maxDuration || 1}
+              step={0.1}
+              value={Math.min(sharedTime, maxDuration || 1)}
+              disabled={!anyPlayable || maxDuration <= 0}
+              onChange={(event) => seekBoth(Number(event.target.value))}
+            />
+            <span className="compare-time-label">{formatDuration(maxDuration)}</span>
+          </div>
+        )}
 
-        <div className="compare-control-bar">
-          <div className="compare-transport-left">
+        <div className="compare-control-bar" style={isPhotoCompare ? { justifyContent: 'center' } : undefined}>
+          {!isPhotoCompare && (
+            <div className="compare-transport-left">
             <button
               type="button"
               className="compare-play-btn"
@@ -889,6 +937,7 @@ export default function CompareView() {
               )}
             </div>
           </div>
+          )}
 
           <div className="compare-decisions">
             <button
@@ -916,7 +965,8 @@ export default function CompareView() {
             </button>
           </div>
 
-          <div className="compare-transport-right">
+          {!isPhotoCompare && (
+            <div className="compare-transport-right">
             <div className="compare-audio-switch" role="group" aria-label="Audio source">
               <button
                 type="button"
@@ -967,6 +1017,7 @@ export default function CompareView() {
               title={`Volume ${Math.round((globalMute ? 0 : volume) * 100)}%`}
             />
           </div>
+          )}
         </div>
       </footer>
 

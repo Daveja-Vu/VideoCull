@@ -2005,10 +2005,7 @@ export default function GridMode({ onReviewFolder, onRegenerateThumbnails, onCom
         <div className="grid-batch-bar">
           <div className="grid-batch-count">{selectedIds.size} selected</div>
           <div className="grid-batch-actions">
-            {selectedIds.size === 2 && onCompareVideos && Array.from(selectedIds).every((id) => {
-              const item = videosById.get(id);
-              return Boolean(item && !isPhotoPath(item.path));
-            }) && (
+            {selectedIds.size === 2 && onCompareVideos && (
               <button
                 type="button"
                 className="btn btn-ghost grid-batch-btn grid-batch-compare"
