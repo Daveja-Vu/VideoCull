@@ -365,8 +365,8 @@ export default function ShootGroupsView({
         </div>
 
         <div className="shoot-groups-header-right">
-          <label className="shoot-tightness-control" title="Adjust grouping sensitivity without re-analyzing photos">
-            <span className="shoot-tightness-label">Loose</span>
+          <label className="shoot-tightness-control" title="Adjust grouping strictness without re-analyzing photos">
+            <span className="shoot-tightness-label">Broad</span>
             <input
               type="range"
               min={0}
@@ -375,14 +375,14 @@ export default function ShootGroupsView({
               value={Math.round(tightness * 100)}
               disabled={isGrouping}
               onChange={(e) => onRecluster(Number(e.target.value) / 100, preserveManualOnRescan)}
-              aria-label="Shoot grouping tightness"
+              aria-label="Shoot grouping strictness"
             />
             <span className="shoot-tightness-label">Strict</span>
           </label>
           {hasManualEdits && (
             <label
               className="shoot-preserve-manual-toggle"
-              title="When checked, Re-scan and Tightness keep your manually created or edited shoots intact. Uncheck to re-cluster everything from scratch."
+              title="When checked, Re-scan and Strictness keep your manually created or edited shoots intact. Uncheck to re-cluster everything from scratch."
             >
               <input
                 type="checkbox"
@@ -479,13 +479,32 @@ export default function ShootGroupsView({
         )}
 
         {!isGrouping && resolvedGroups.length === 0 && (
-          <div className="shoot-groups-empty">
-            <Layers size={28} />
-            <p>No multi-photo shoot sets matched at the current tightness.</p>
-            <p className="shoot-groups-empty-hint">
-              Try sliding <strong>Tightness</strong> toward <strong>Loose</strong>, or download the offline AI Vision model for stronger visual matching.
-            </p>
-          </div>
+          shootGroups.length === 0 && shootUngroupedIds.length === 0 ? (
+            <div className="shoot-groups-empty">
+              <Layers size={32} />
+              <p><strong>Group photos into shoots</strong></p>
+              <p className="shoot-groups-empty-hint">
+                Cluster photos from the same shoot or event using offline AI visual similarity and optional EXIF timestamps.
+              </p>
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ marginTop: 8 }}
+                onClick={() => onRunShootGrouping()}
+              >
+                <Layers size={14} />
+                Group into Shoots
+              </button>
+            </div>
+          ) : (
+            <div className="shoot-groups-empty">
+              <Layers size={28} />
+              <p>No multi-photo shoot sets matched at the current strictness.</p>
+              <p className="shoot-groups-empty-hint">
+                Try sliding <strong>Strictness</strong> toward <strong>Broad</strong>, or download an offline AI Vision model for stronger visual matching.
+              </p>
+            </div>
+          )
         )}
 
         {resolvedGroups.map((group, groupIndex) => {

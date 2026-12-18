@@ -64,7 +64,7 @@ export default function PhotoShootsTab({
             )}
           </SettingRow>
           <SettingRow
-            label="Default grouping tightness"
+            label="Default grouping strictness"
             help="Higher values require stronger visual similarity and split shoots more strictly. You can also adjust this live in Photo Shoot Sets."
           >
             {(id) => (

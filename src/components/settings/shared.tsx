@@ -103,7 +103,7 @@ const STATIC_SEARCH_ITEMS: SettingsSearchItem[] = [
   { tab: 'duplicates', tabLabel: 'Duplicates', section: 'Keeping and deleting', label: 'Suggested keeper priority', keywords: 'health resolution codec bitrate duration fps size audio' },
   { tab: 'duplicates', tabLabel: 'Duplicates', section: 'Keeping and deleting', label: 'Ignored matches', keywords: 'clear not a match' },
   { tab: 'duplicates', tabLabel: 'Duplicates', section: 'Advanced', label: 'Sampling window, length difference, blank frames, checkpoints', keywords: 'tolerance duration blank retries' },
-  { tab: 'shoots', tabLabel: 'Photo shoots', section: 'Vision model & clustering', label: 'Default vision model, tightness, EXIF timestamps, GPU acceleration', keywords: 'photo shoots ai onnx siglip dinov2 hybrid gpu webgpu embedding cache' },
+  { tab: 'shoots', tabLabel: 'Photo Shoot Grouping', section: 'Vision model & clustering', label: 'Default vision model, strictness, EXIF timestamps, GPU acceleration', keywords: 'photo shoots ai onnx siglip dinov2 hybrid gpu webgpu embedding cache strictness sensitivity' },
   { tab: 'shortcuts', tabLabel: 'Keyboard shortcuts', section: 'Folder Hotkeys', label: 'Folder Hotkeys (1–9, 0)', keywords: 'move folder quick hotkey number keys' },
   { tab: 'processing', tabLabel: 'Processing', section: 'Thumbnails', label: 'Thumbnails per video', keywords: 'frames strip count' },
   { tab: 'processing', tabLabel: 'Processing', section: 'Thumbnails', label: 'Skip intro blackframes', keywords: 'delay fade in' },
