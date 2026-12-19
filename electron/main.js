@@ -96,6 +96,7 @@ const {
   isSqliteCorruptionError,
   listMissingDescendantCacheFolders,
   checkFileIdentityAtPath,
+  matchesFileIdentityAtPath,
   mergeScannedVideoWithCache,
   normalizeReportRoots,
   normalizeReviewStateChanges,
