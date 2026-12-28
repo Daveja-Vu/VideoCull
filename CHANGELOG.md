@@ -4,6 +4,11 @@ All notable changes to VideoCull will be documented here.
 
 ## [Unreleased]
 
+## [2.8.1-photo.2] - 2026-12-28
+
+### Fixed
+- **Move/copy/restore folder hotkeys (`1`–`9`)**: restored missing `matchesFileIdentityAtPath` import in `electron/main.js` that caused a `ReferenceError` when moving or copying photos/videos to configured destination folders.
+
 ## [2.8.1-photo.1] - 2026-12-18
 
 ### Photo Support Fork
