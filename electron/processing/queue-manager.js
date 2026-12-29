@@ -11,6 +11,13 @@ const { spawn } = require('child_process');
 const { EventEmitter } = require('events');
 const { locateBinary } = require('./binary-locator');
 const { resolveOutputPath, getTempOutputPath, evaluateSizeDelta } = require('./output-naming');
+const {
+  normalizeClipRanges,
+  totalClipsDuration,
+  buildConcatListFile,
+  buildFfmetadataChapters,
+  buildConcatCommandArgs,
+} = require('./clip-concat');
 const { getTool } = require('./tools');
 const { writeJsonAtomic } = require('./profiles');
 
@@ -149,9 +156,11 @@ function createProcessingQueueManager(deps) {
         completedCount += 1;
         batchCount += 1;
         progressSum += 1;
-        totalInputBytes += Number(job.inputBytes) || 0;
-        totalOutputBytes += Number(job.outputBytes) || 0;
-        if (job.sizeDelta?.flagged) flaggedCount += 1;
+        if (job.profileSnapshot?.processingMode !== 'remux') {
+          totalInputBytes += Number(job.sizeDelta?.inputBytes ?? job.inputBytes) || 0;
+          totalOutputBytes += Number(job.outputBytes) || 0;
+          if (job.sizeDelta?.flagged) flaggedCount += 1;
+        }
       } else if (job.status === 'failed') {
         failedCount += 1;
       } else if (job.status === 'cancelled') {
@@ -232,8 +241,23 @@ function createProcessingQueueManager(deps) {
   }
 
   /**
-   * Enqueues one or more media items for processing.
-   * @param {Array<{ id?: string, path: string, filename?: string, sizeBytes?: number, durationSecs?: number | null, videoCodec?: string | null, sourceRootDir?: string | null }>} items
+   * Enqueues one or more media items for processing (including single-clip trims or combined multi-clip jobs).
+   * @param {Array<{
+   *   id?: string,
+   *   path: string,
+   *   filename?: string,
+   *   sizeBytes?: number,
+   *   durationSecs?: number | null,
+   *   sourceDurationSecs?: number | null,
+   *   videoCodec?: string | null,
+   *   sourceRootDir?: string | null,
+   *   clipStartSecs?: number | null,
+   *   clipEndSecs?: number | null,
+   *   clipLabel?: string | null,
+   *   isSeparateClip?: boolean,
+   *   combinedClips?: Array<{ startSecs: number, endSecs: number, label?: string }> | null,
+   *   addClipChapters?: boolean,
+   * }>} items
    * @param {{
    *   profileId?: string,
    *   profileSnapshot?: any,
@@ -291,6 +315,22 @@ function createProcessingQueueManager(deps) {
         ? 'remux'
         : (profile.videoCodec || 'hevc');
 
+      const combinedClips = normalizeClipRanges(item.combinedClips);
+      const hasCombinedClips = combinedClips.length >= 2;
+      const hasSingleClip = !hasCombinedClips
+        && Number.isFinite(Number(item.clipEndSecs))
+        && Number(item.clipEndSecs) > (Number(item.clipStartSecs) || 0);
+      const clipLabel = typeof item.clipLabel === 'string' && item.clipLabel.trim()
+        ? item.clipLabel.trim()
+        : (hasCombinedClips ? 'combined' : '');
+      // If the user gave a separate clip a custom label (not generic "Clip 1" / "combined"), use it directly as the filename stem.
+      const isCustomClipName = Boolean(
+        item.isSeparateClip
+        && clipLabel
+        && !/^clip\s*\d+$/i.test(clipLabel)
+        && clipLabel.toLowerCase() !== 'combined'
+      );
+
       const resolvedOut = resolveOutputPath({
         sourcePath: item.path,
         sourceRootDir: item.sourceRootDir || null,
@@ -301,6 +341,8 @@ function createProcessingQueueManager(deps) {
         overwritePolicy,
         codecLabel,
         profileName: profile.name,
+        clipLabel,
+        useClipLabelAsFilename: isCustomClipName,
         extension,
         reservedPaths,
       });
@@ -313,6 +355,7 @@ function createProcessingQueueManager(deps) {
         sourceFilename: item.filename || path.basename(item.path),
         sourceVideoCodec: item.videoCodec || null,
         durationSecs: item.durationSecs ?? null,
+        sourceDurationSecs: item.sourceDurationSecs ?? item.durationSecs ?? null,
         inputBytes,
         outputBytes: null,
         outputPath: resolvedOut.outputPath,
@@ -322,6 +365,12 @@ function createProcessingQueueManager(deps) {
         profileName: profile.name,
         profileSnapshot: { ...profile },
         toolId: profile.toolId,
+        clipStartSecs: hasSingleClip ? Math.max(0, Number(item.clipStartSecs) || 0) : null,
+        clipEndSecs: hasSingleClip ? Number(item.clipEndSecs) : null,
+        clipLabel: clipLabel || null,
+        isSeparateClip: Boolean(item.isSeparateClip),
+        combinedClips: hasCombinedClips ? combinedClips : null,
+        addClipChapters: Boolean(item.addClipChapters),
         sampleStartSec: options.sampleStartSec ?? null,
         sampleDurationSec: options.sampleDurationSec ?? null,
         status: 'queued',
@@ -432,7 +481,73 @@ function createProcessingQueueManager(deps) {
   }
 
   /**
-   * Executes a single queued job.
+   * Spawns one child process step for a job and streams progress/logs.
+   * @param {{
+   *   job: any,
+   *   binaryPath: string,
+   *   args: string[],
+   *   tempPath: string,
+   *   endPowerWork: (() => void) | null,
+   *   onLine?: (line: string) => void,
+   * }} params
+   * @returns {Promise<{ exitCode: number | null, cancelRequested: boolean }>}
+   */
+  async function runChildStep({ job, binaryPath, args, tempPath, endPowerWork, onLine }) {
+    job.logTail = appendLogTail(job.logTail, `$ ${binaryPath} ${args.join(' ')}\n`);
+
+    const child = spawnProcess(binaryPath, args, {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    const procEntry = { child, tempPath, cancelRequested: false, endPowerWork };
+    activeProcesses.set(job.id, procEntry);
+
+    let stdoutBuf = '';
+    let stderrBuf = '';
+
+    /**
+     * @param {string} chunkStr
+     * @param {boolean} isStderr
+     */
+    const handleLines = (chunkStr, isStderr) => {
+      job.logTail = appendLogTail(job.logTail, chunkStr);
+      if (isStderr) {
+        stderrBuf += chunkStr;
+        const parts = stderrBuf.split(/\r\n|\n|\r/);
+        stderrBuf = parts.pop() || '';
+        if (onLine) for (const line of parts) onLine(line);
+      } else {
+        stdoutBuf += chunkStr;
+        const parts = stdoutBuf.split(/\r\n|\n|\r/);
+        stdoutBuf = parts.pop() || '';
+        if (onLine) for (const line of parts) onLine(line);
+      }
+    };
+
+    if (child.stdout) {
+      child.stdout.on('data', (/** @type {Buffer} */ buf) => handleLines(buf.toString('utf8'), false));
+    }
+    if (child.stderr) {
+      child.stderr.on('data', (/** @type {Buffer} */ buf) => handleLines(buf.toString('utf8'), true));
+    }
+
+    const exitCode = await new Promise((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', (/** @type {number | null} */ code) => resolve(code));
+    });
+
+    if (onLine) {
+      if (stdoutBuf.trim()) onLine(stdoutBuf);
+      if (stderrBuf.trim()) onLine(stderrBuf);
+    }
+
+    activeProcesses.delete(job.id);
+    return { exitCode, cancelRequested: procEntry.cancelRequested };
+  }
+
+  /**
+   * Executes a single queued job (full video, single clip, or combined multi-clip stitch).
    * @param {any} job
    */
   async function runJob(job) {
@@ -458,64 +573,131 @@ function createProcessingQueueManager(deps) {
     emitState(true);
 
     const endPowerWork = powerManager ? powerManager.beginWork() : null;
+    /** @type {string | null} */
+    let segmentDir = null;
 
     try {
       const { tool, binaryInfo, capabilities } = await resolveToolRuntime(job.toolId);
       fs.mkdirSync(path.dirname(job.outputPath), { recursive: true });
 
       const binaryPath = /** @type {string} */ (binaryInfo.path);
-      const { args } = tool.buildCommand(job, job.profileSnapshot, tempPath, capabilities);
-      job.logTail = appendLogTail(job.logTail, `$ ${binaryPath} ${args.join(' ')}\n`);
+      const combinedClips = Array.isArray(job.combinedClips) && job.combinedClips.length >= 2
+        ? job.combinedClips
+        : null;
 
-      const child = spawnProcess(binaryPath, args, {
-        windowsHide: true,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
+      /** @type {number | null} */
+      let exitCode = 0;
+      let cancelRequested = false;
 
-      const procEntry = { child, tempPath, cancelRequested: false, endPowerWork };
-      activeProcesses.set(job.id, procEntry);
+      if (combinedClips) {
+        // Multi-clip combined stitch: encode/cut each clip segment with the job's tool,
+        // then losslessly concatenate with FFmpeg (-f concat -c copy) + optional chapters.
+        segmentDir = path.join(path.dirname(tempPath), `.videocull-clips-${job.id.slice(0, 8)}`);
+        fs.mkdirSync(segmentDir, { recursive: true });
 
-      let stdoutBuf = '';
-      let stderrBuf = '';
+        const totalDur = Math.max(0.1, totalClipsDuration(combinedClips));
+        let completedDur = 0;
+        /** @type {string[]} */
+        const segmentPaths = [];
+        const ext = path.extname(job.outputPath) || `.${job.profileSnapshot?.container || 'mkv'}`;
 
-      /**
-       * @param {string} chunkStr
-       * @param {boolean} isStderr
-       */
-      const handleLines = (chunkStr, isStderr) => {
-        job.logTail = appendLogTail(job.logTail, chunkStr);
-        if (isStderr) {
-          stderrBuf += chunkStr;
-          const parts = stderrBuf.split(/\r\n|\n|\r/);
-          stderrBuf = parts.pop() || '';
-          for (const line of parts) processOutputLine(tool, job, line);
-        } else {
-          stdoutBuf += chunkStr;
-          const parts = stdoutBuf.split(/\r\n|\n|\r/);
-          stdoutBuf = parts.pop() || '';
-          for (const line of parts) processOutputLine(tool, job, line);
+        for (let i = 0; i < combinedClips.length; i += 1) {
+          const clip = combinedClips[i];
+          const segDur = Math.max(0.1, clip.endSecs - clip.startSecs);
+          const segPath = path.join(segmentDir, `seg-${String(i + 1).padStart(3, '0')}${ext}`);
+          segmentPaths.push(segPath);
+
+          const segJob = {
+            ...job,
+            clipStartSecs: clip.startSecs,
+            clipEndSecs: clip.endSecs,
+            durationSecs: segDur,
+            _ffmpegProgress: {},
+          };
+          job.statusDetail = `Clip ${i + 1}/${combinedClips.length} · Starting…`;
+          emitState(true);
+
+          const { args } = tool.buildCommand(segJob, job.profileSnapshot, segPath, capabilities);
+          const stepRes = await runChildStep({
+            job,
+            binaryPath,
+            args,
+            tempPath,
+            endPowerWork,
+            onLine: (line) => {
+              const update = tool.parseProgress(line, segJob);
+              if (!update) return;
+              const segPct = typeof update.progress === 'number' ? update.progress : 0;
+              job.progress = Math.min(0.95, ((completedDur + segPct * segDur) / totalDur) * 0.95);
+              if (typeof update.fps === 'number') job.fps = update.fps;
+              if (typeof update.speed === 'number') job.speed = update.speed;
+              if (typeof update.etaSeconds === 'number') job.etaSeconds = update.etaSeconds;
+              job.statusDetail = `Clip ${i + 1}/${combinedClips.length} · ${(segPct * 100).toFixed(0)}%`;
+              emitState(false);
+            },
+          });
+
+          exitCode = stepRes.exitCode;
+          cancelRequested = stepRes.cancelRequested;
+          if (cancelRequested || exitCode !== 0) break;
+          completedDur += segDur;
         }
-      };
 
-      if (child.stdout) {
-        child.stdout.on('data', (/** @type {Buffer} */ buf) => handleLines(buf.toString('utf8'), false));
+        if (!cancelRequested && exitCode === 0) {
+          job.statusDetail = 'Stitching clips…';
+          job.progress = 0.96;
+          emitState(true);
+
+          const concatListPath = path.join(segmentDir, 'concat.txt');
+          fs.writeFileSync(concatListPath, buildConcatListFile(segmentPaths), 'utf8');
+
+          /** @type {string | null} */
+          let chaptersPath = null;
+          if (job.addClipChapters) {
+            chaptersPath = path.join(segmentDir, 'chapters.ffmeta');
+            fs.writeFileSync(chaptersPath, buildFfmetadataChapters(combinedClips), 'utf8');
+          }
+
+          const ffmpegInfo = await locateBinaryFn('ffmpeg', {
+            overridePath: settings.ffmpegPath || null,
+            allowBundledFallback: true,
+            probeVersion: false,
+          });
+          if (!ffmpegInfo.found || !ffmpegInfo.path) {
+            throw new Error('FFmpeg not found (required to stitch combined clips).');
+          }
+
+          const concatArgs = buildConcatCommandArgs({
+            concatListPath,
+            outputPath: tempPath,
+            container: job.profileSnapshot?.container || 'mkv',
+            chaptersMetadataPath: chaptersPath,
+          });
+          const concatRes = await runChildStep({
+            job,
+            binaryPath: ffmpegInfo.path,
+            args: concatArgs,
+            tempPath,
+            endPowerWork,
+          });
+          exitCode = concatRes.exitCode;
+          cancelRequested = concatRes.cancelRequested;
+        }
+      } else {
+        const { args } = tool.buildCommand(job, job.profileSnapshot, tempPath, capabilities);
+        const stepRes = await runChildStep({
+          job,
+          binaryPath,
+          args,
+          tempPath,
+          endPowerWork,
+          onLine: (line) => processOutputLine(tool, job, line),
+        });
+        exitCode = stepRes.exitCode;
+        cancelRequested = stepRes.cancelRequested;
       }
-      if (child.stderr) {
-        child.stderr.on('data', (/** @type {Buffer} */ buf) => handleLines(buf.toString('utf8'), true));
-      }
 
-      const exitCode = await new Promise((resolve, reject) => {
-        child.once('error', reject);
-        child.once('close', (/** @type {number | null} */ code) => resolve(code));
-      });
-
-      // Flush trailing line buffers
-      if (stdoutBuf.trim()) processOutputLine(tool, job, stdoutBuf);
-      if (stderrBuf.trim()) processOutputLine(tool, job, stderrBuf);
-
-      activeProcesses.delete(job.id);
-
-      if (procEntry.cancelRequested) {
+      if (cancelRequested) {
         safeUnlink(tempPath);
         job.status = 'cancelled';
         job.statusDetail = 'Cancelled';
@@ -562,10 +744,30 @@ function createProcessingQueueManager(deps) {
         }
 
         job.outputBytes = outputBytes;
-        job.sizeDelta = evaluateSizeDelta(job.inputBytes, outputBytes, settings.minSavingsPercent);
+        const isRemux = job.profileSnapshot?.processingMode === 'remux';
+        if (isRemux) {
+          // Savings/flagging only applies to re-encodes, not lossless stream-copy remuxes/cuts
+          job.sizeDelta = null;
+        } else {
+          // For trimmed/clip encodes, pro-rate the input size to the clip slice duration so savings % is meaningful
+          let baselineInputBytes = job.inputBytes;
+          let isProRatedSlice = false;
+          const fullDur = Number(job.sourceDurationSecs) || 0;
+          const clipDur = combinedClips
+            ? totalClipsDuration(combinedClips)
+            : (job.clipEndSecs != null && job.clipStartSecs != null ? Math.max(0, job.clipEndSecs - job.clipStartSecs) : 0);
+          if (fullDur > 0 && clipDur > 0 && clipDur < fullDur * 0.99) {
+            baselineInputBytes = Math.max(1, Math.round(job.inputBytes * (clipDur / fullDur)));
+            isProRatedSlice = true;
+          }
+          job.sizeDelta = {
+            ...evaluateSizeDelta(baselineInputBytes, outputBytes, settings.minSavingsPercent),
+            isProRatedSlice,
+          };
+        }
         job.progress = 1;
         job.status = 'completed';
-        job.statusDetail = job.sizeDelta.flagged
+        job.statusDetail = job.sizeDelta?.flagged
           ? (job.sizeDelta.isLarger ? 'Completed (Larger than original)' : `Completed (Savings below ${settings.minSavingsPercent}%)`)
           : 'Completed';
         job.etaSeconds = 0;
@@ -587,6 +789,9 @@ function createProcessingQueueManager(deps) {
       job.errorMessage = error instanceof Error ? error.message : String(error);
       job.completedAt = Date.now();
     } finally {
+      if (segmentDir) {
+        try { fs.rmSync(segmentDir, { recursive: true, force: true }); } catch { /* ignore */ }
+      }
       activeJobIds.delete(job.id);
       if (endPowerWork) endPowerWork();
       persist();

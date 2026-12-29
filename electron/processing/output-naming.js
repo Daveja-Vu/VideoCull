@@ -20,10 +20,10 @@ function sanitizeFilenameToken(value) {
 }
 
 /**
- * Expands a filename pattern using {name}, {codec}, {profile}, {ext}.
+ * Expands a filename pattern using {name}, {codec}, {profile}, {clip}, {ext}.
  * Ensures the resulting filename always ends with `.${ext}`.
  * @param {string} pattern
- * @param {{ name: string, codec?: string, profile?: string, ext: string }} tokens
+ * @param {{ name: string, codec?: string, profile?: string, clip?: string, ext: string }} tokens
  * @returns {string}
  */
 function expandFilenamePattern(pattern, tokens) {
@@ -32,11 +32,16 @@ function expandFilenamePattern(pattern, tokens) {
   const cleanName = sanitizeFilenameToken(tokens.name || 'video') || 'video';
   const cleanCodec = sanitizeFilenameToken(tokens.codec || 'encoded') || 'encoded';
   const cleanProfile = sanitizeFilenameToken(tokens.profile || 'profile') || 'profile';
+  const cleanClip = sanitizeFilenameToken(tokens.clip || '');
+
+  const hasClipToken = /\{clip\}/i.test(rawPattern);
+  const nameWithClip = cleanClip && !hasClipToken ? `${cleanName}_${cleanClip}` : cleanName;
 
   let expanded = rawPattern
-    .replace(/\{name\}/gi, cleanName)
+    .replace(/\{name\}/gi, nameWithClip)
     .replace(/\{codec\}/gi, cleanCodec)
     .replace(/\{profile\}/gi, cleanProfile)
+    .replace(/\{clip\}/gi, cleanClip || 'clip')
     .replace(/\{ext\}/gi, cleanExt);
 
   // Strip any accidental directory traversal from user pattern.
@@ -66,6 +71,8 @@ function expandFilenamePattern(pattern, tokens) {
  *   overwritePolicy?: 'keep_both' | 'overwrite' | 'ask',
  *   codecLabel?: string,
  *   profileName?: string,
+ *   clipLabel?: string,
+ *   useClipLabelAsFilename?: boolean,
  *   extension: string,
  *   reservedPaths?: Set<string>,
  *   pathExists?: (p: string) => boolean,
@@ -83,6 +90,8 @@ function resolveOutputPath(params) {
     overwritePolicy = 'keep_both',
     codecLabel = 'encoded',
     profileName = 'profile',
+    clipLabel = '',
+    useClipLabelAsFilename = false,
     extension,
     reservedPaths = null,
     pathExists = (p) => fs.existsSync(p),
@@ -102,12 +111,17 @@ function resolveOutputPath(params) {
     }
   }
 
-  const fileName = expandFilenamePattern(filenamePattern, {
-    name: sourceStem,
-    codec: codecLabel,
-    profile: profileName,
-    ext: extension,
-  });
+  const cleanCustomClip = useClipLabelAsFilename ? sanitizeFilenameToken(clipLabel) : '';
+  const cleanExt = sanitizeFilenameToken(extension || 'mp4').replace(/^\.+/, '').toLowerCase() || 'mp4';
+  const fileName = cleanCustomClip
+    ? (cleanCustomClip.toLowerCase().endsWith(`.${cleanExt}`) ? cleanCustomClip : `${cleanCustomClip}.${cleanExt}`)
+    : expandFilenamePattern(filenamePattern, {
+        name: sourceStem,
+        codec: codecLabel,
+        profile: profileName,
+        clip: clipLabel,
+        ext: extension,
+      });
 
   const baseCandidate = path.join(targetDir, fileName);
   /** @param {string} candidate */

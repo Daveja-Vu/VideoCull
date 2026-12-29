@@ -4,6 +4,18 @@ All notable changes to VideoCull will be documented here.
 
 ## [Unreleased]
 
+## [2.8.1-photo.4] - 2026-12-29
+
+### Added — Multi-Clip Editor, Combine & In-App File Rename
+- **Multi-Clip Editor in Review Mode:**
+  - Mark multiple In (`I`) / Out (`O`) clip ranges directly on the Review player with a fixed-height 3-row **Clips** bar, high-contrast color-coded timeline segments, single-frame keyboard stepping (`,` / `.`), `±0.5s` nudge controls, clip reordering (Up/Down), custom clip labels, **Play Clip**, **Preview Combined**, **Invert Ranges** (cut out unwanted sections), and **From Bookmarks**.
+  - **Send Clips to Queue (`Separate` or `Combined`):** Export each clip as its own file (using your custom clip label directly as the filename) or encode/cut segments and stitch them into a single combined video via lossless FFmpeg concat with optional MKV/MP4 chapter markers. Includes already-HEVC/AV1 detection with a one-click **Switch to Lossless Cut** banner.
+  - **Safe Clip Comparison & Queue Actions:** Clip jobs open in side-by-side **Compare View** cued directly to the clip's In point with clip-scoped playback and **Keep Clip** / **Discard Clip** controls that never overwrite the source file. Added **Keep All Clips** bulk action, automatic Library addition + thumbnail generation for kept clips, explicit **Trash Original…** confirmation modal, pro-rated slice size-delta reporting for re-encodes, and clean `Lossless remux` status (no false size warnings on lossless cuts).
+- **In-App File Rename:**
+  - Click the filename (or press `F2` / right-click → **Rename…**) in Review Mode to rename files inline while preserving playback position, paused state, and marked clips; right-click → **Rename…** in Grid/List Mode opens a Rename dialog. Automatically updates cache entries and regenerates thumbnails under the new filename so thumbnails persist across restarts.
+- **Optional Bookmarks Feature Toggle:**
+  - Added a **Bookmarks** toggle under **Settings → Features** (matching Favorites and Ratings) to hide bookmark UI and disable bookmark shortcuts when not needed.
+
 ## [2.8.1-photo.3] - 2026-12-28
 
 ### Added — Processing & Encoding Queue

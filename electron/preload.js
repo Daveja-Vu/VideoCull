@@ -116,6 +116,7 @@ const electronAPI = {
   moveVideosToFolder: (filePaths, targetFolder) => ipcRenderer.invoke('move-videos-to-folder', filePaths, targetFolder),
   copyVideosToFolder: (filePaths, targetFolder) => ipcRenderer.invoke('copy-videos-to-folder', filePaths, targetFolder),
   restoreMovedVideos: (moves) => ipcRenderer.invoke('restore-moved-videos', moves),
+  renameVideoFile: (filePath, newName) => ipcRenderer.invoke('rename-video-file', filePath, newName),
   exportReport: (videos, dirPaths) => ipcRenderer.invoke('export-report', videos, dirPaths),
   chooseReportScope: () => ipcRenderer.invoke('choose-report-scope'),
   setMenuState: (state) => ipcRenderer.send('set-menu-state', state),

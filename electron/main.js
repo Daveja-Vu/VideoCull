@@ -3691,6 +3691,57 @@ ipcMain.handle('validate-cache-location', async (_event, dirPath, expectedDriveK
   return testWritableDirectory(dirPath);
 });
 
+ipcMain.handle('rename-video-file', async (_event, filePath, newNameInput) => {
+  if (!filePath || typeof filePath !== 'string' || !await isValidLoadedPath(filePath)) {
+    return { ok: false, error: 'File is outside the loaded directory scope.' };
+  }
+  const rawName = typeof newNameInput === 'string' ? newNameInput.trim() : '';
+  if (!rawName || rawName === '.' || rawName === '..' || /[<>:"/\\|?*\x00-\x1F]/.test(rawName)) {
+    return { ok: false, error: 'Invalid filename. Avoid slashes or reserved characters.' };
+  }
+
+  const parsed = path.parse(filePath);
+  const origExt = parsed.ext;
+  const finalFilename = origExt && rawName.toLowerCase().endsWith(origExt.toLowerCase())
+    ? rawName
+    : `${rawName}${origExt}`;
+  const newPath = path.join(parsed.dir, finalFilename);
+
+  if (path.resolve(newPath) === path.resolve(filePath)) {
+    return { ok: true, oldPath: filePath, newPath: filePath, newFilename: parsed.base, newId: libraryRegistry.idFor(filePath) };
+  }
+
+  const isCaseOnlyRename = newPath.toLowerCase() === filePath.toLowerCase();
+  if (!isCaseOnlyRename && require('fs').existsSync(newPath)) {
+    return { ok: false, error: `A file named "${finalFilename}" already exists in this folder.` };
+  }
+
+  try {
+    await fs.rename(filePath, newPath);
+    const stat = await fs.stat(newPath);
+    const newId = makeVideoId(newPath, stat.size);
+    const fileIdentity = {
+      dev: stat.dev,
+      ino: stat.ino,
+      size: stat.size,
+      mtimeMs: stat.mtimeMs,
+    };
+    libraryRegistry.forget(filePath);
+    libraryRegistry.forget(newPath);
+    libraryRegistry.recordScanned([{ id: newId, path: newPath, fileIdentity }], new Map());
+    return {
+      ok: true,
+      oldPath: filePath,
+      newPath,
+      newFilename: finalFilename,
+      newId,
+    };
+  } catch (err) {
+    log.error('[rename-video-file] Failed:', err);
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+});
+
 ipcMain.handle('get-auto-concurrency', async (_event, settingsOverride) => {
   const config = settingsOverride && typeof settingsOverride === 'object'
     ? settingsOverride
@@ -4475,7 +4526,7 @@ ipcMain.handle('processing-apply-decision', async (_event, jobId, decision, opti
     const queue = queueManager.markJobResolution(jobId, resolution, result.finalEncodedPath);
 
     let encodedVideo = null;
-    if (decision === 'keep_encoded' && require('fs').existsSync(result.finalEncodedPath)) {
+    if ((decision === 'keep_encoded' || decision === 'keep_both') && require('fs').existsSync(result.finalEncodedPath)) {
       const settings = profileStore.getSettings();
       const ffprobeInfo = await locateBinary('ffprobe', {
         overridePath: settings.ffprobePath || null,
@@ -4494,7 +4545,9 @@ ipcMain.handle('processing-apply-decision', async (_event, jobId, decision, opti
         size: finalStat.size,
         mtimeMs: finalStat.mtimeMs,
       };
-      libraryRegistry.forget(job.sourcePath);
+      if (decision === 'keep_encoded') {
+        libraryRegistry.forget(job.sourcePath);
+      }
       libraryRegistry.forget(result.finalEncodedPath);
       libraryRegistry.recordScanned([encodedVideo], new Map());
     }
