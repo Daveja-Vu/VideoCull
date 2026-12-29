@@ -1,7 +1,7 @@
 name: Release
 
-# A version tag builds every platform and publishes the release only when all of them succeeded.
-# Running it by hand builds the same packages as workflow artifacts and publishes nothing.
+# A version tag builds Windows and Linux and publishes the release right away.
+# macOS builds independently (and attaches its DMG if a runner is available) so macOS runner queues never block a release.
 on:
   push:
     tags:
@@ -24,10 +24,6 @@ jobs:
               artifacts/packages/VideoCull.Setup.*.exe
               artifacts/packages/VideoCull.Setup.*.exe.blockmap
               artifacts/packages/latest.yml
-          - os: macos-latest
-            script: package:mac
-            files: |
-              artifacts/packages/VideoCull-*.dmg
           - os: ubuntu-latest
             script: package:linux
             files: |
@@ -131,8 +127,43 @@ jobs:
             packages/VideoCull.Setup.*.exe
             packages/VideoCull.Setup.*.exe.blockmap
             packages/latest.yml
-            packages/VideoCull-*.dmg
             packages/VideoCull-*.AppImage
             packages/VideoCull-*.deb
             packages/VideoCull-*.rpm
             packages/latest-linux.yml
+
+  build-mac:
+    runs-on: macos-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24.21.0'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build macOS packages
+        run: npm run package:mac
+
+      - name: Keep the packages as workflow artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: packages-macOS
+          path: artifacts/packages/VideoCull-*.dmg
+          if-no-files-found: error
+
+      - name: Attach macOS DMG to GitHub Release
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v3
+        with:
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          fail_on_unmatched_files: true
+          files: |
+            artifacts/packages/VideoCull-*.dmg
