@@ -134,7 +134,7 @@ async function main() {
   const { createServer } = require('vite');
   const repoRoot = path.join(__dirname, '..');
   const server = await createServer({
-    configFile: path.join(repoRoot, 'vite.config.js'),
+    configFile: path.join(repoRoot, 'vite.config.mjs'),
     server: { port: 5173 },
   });
 

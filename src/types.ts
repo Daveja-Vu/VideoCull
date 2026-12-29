@@ -327,6 +327,13 @@ export interface CompareSession {
   suggestedKeeperId?: string | null;
   duplicateGroupId?: string;
   title?: string;
+  /** External/synthetic Video entries (e.g. an encoded output outside the loaded library). */
+  externalVideos?: Record<string, Video>;
+  /** When set, CompareView operates in Original (A) vs. Encoded (B) mode for this queue job. */
+  processingJobId?: string;
+  /** When true, CompareView is previewing a temporary 10-second sample encode. */
+  isSampleCompare?: boolean;
+  paneLabels?: { a: string; b: string };
 }
 export type DuplicateSortField = 'similarity' | 'groupSize' | 'totalSize';
 export type PartialClipSortField = 'sharedLength' | 'similarity' | 'videoCount' | 'spaceToFree' | 'totalSize';
@@ -826,6 +833,11 @@ export interface VideoStore {
 
   // Photo shoot grouping
   shootGroupsMode: boolean;
+  processingQueueMode: boolean;
+  processingQueue: ProcessingQueueSnapshot | null;
+  processingProfiles: ProcessingProfile[];
+  processingSettings: ProcessingSettings | null;
+  sendToQueueVideos: Video[] | null;
   shootGroups: ShootGroup[];
   shootUngroupedIds: string[];
   shootGroupingTightness: number;
@@ -943,6 +955,14 @@ export interface VideoStore {
   setLastDuplicateMethod: (method: DuplicateComparisonMode) => void;
   clearDuplicateListFilters: () => void;
   setShootGroupsMode: (val: boolean) => void;
+  setProcessingQueueMode: (val: boolean) => void;
+  setProcessingQueue: (queue: ProcessingQueueSnapshot | null) => void;
+  setProcessingProfiles: (profiles: ProcessingProfile[]) => void;
+  setProcessingSettings: (settings: ProcessingSettings | null) => void;
+  openSendToQueueModal: (videos: Video[]) => void;
+  closeSendToQueueModal: () => void;
+  refreshProcessingState: () => Promise<void>;
+  replaceVideoWithEncoded: (originalPath: string, encodedVideo: Video, options?: { skipThumbnailGen?: boolean }) => Video | null;
   setIsGroupingShoots: (val: boolean) => void;
   setShootGroupingProgress: (progress: ShootGroupingProgress | null) => void;
   setShootModelAvailable: (available: boolean) => void;
@@ -1210,6 +1230,187 @@ export interface ReclusterShootResult {
 
 export type LegalFileName = 'license' | 'notices';
 
+// ── Processing & Encoding Queue ────────────────────────────────────
+export type ProcessingToolId = 'handbrake-cli' | 'ffmpeg-video' | string;
+export type ProcessingBinarySource = 'override' | 'homebrew' | 'system' | 'path' | 'bundled' | 'missing';
+export type ProcessingDestinationMode = 'side_by_side' | 'fixed_folder';
+export type ProcessingOverwritePolicy = 'keep_both' | 'overwrite' | 'ask';
+export type ProcessingJobStatus = 'queued' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
+
+export interface ProcessingBinaryInfo {
+  tool: 'handbrake-cli' | 'ffmpeg' | 'ffprobe';
+  found: boolean;
+  path: string | null;
+  source: ProcessingBinarySource;
+  version: string | null;
+  error?: string | null;
+}
+
+export interface HandBrakePresetInfo {
+  name: string;
+  category: string;
+  description: string;
+  fileFormat: string | null;
+  isUserPreset: boolean;
+}
+
+export interface ProcessingToolsStatus {
+  binaries: {
+    handbrakeCli: ProcessingBinaryInfo;
+    ffmpeg: ProcessingBinaryInfo;
+    ffprobe: ProcessingBinaryInfo;
+  };
+  capabilities: {
+    handbrakeCli: {
+      toolId: 'handbrake-cli';
+      encoders: string[];
+      guiPresetsFile: string | null;
+      userPresets: HandBrakePresetInfo[];
+      presets: HandBrakePresetInfo[];
+    } | null;
+    ffmpeg: {
+      toolId: 'ffmpeg-video';
+      encoders: string[];
+    } | null;
+  };
+}
+
+export interface ProcessingProfile {
+  id: string;
+  name: string;
+  isBuiltIn: boolean;
+  toolId: ProcessingToolId;
+  mediaType: 'video' | 'photo';
+  processingMode: 'encode' | 'remux';
+  handbrakeMode: 'gui_preset' | 'json_preset' | 'structured';
+  handbrakePresetName: string;
+  handbrakePresetFile: string;
+  videoCodec: 'hevc' | 'avc' | 'av1';
+  encoderBackend: 'hardware' | 'software';
+  explicitEncoder?: string;
+  use10Bit: boolean;
+  hardwareQuality: number;
+  softwareQualityRF: number;
+  softwarePreset: 'veryfast' | 'faster' | 'fast' | 'medium' | 'slow' | 'slower';
+  container: 'mkv' | 'mp4' | 'mov' | 'webm';
+  audioCodec: 'aac' | 'passthrough' | 'copy' | 'opus';
+  audioBitrateKbps: number;
+  includeAllAudioTracks: boolean;
+  preserveChapters: boolean;
+  passthroughSubtitles: boolean;
+  cropMode: 'auto' | 'none';
+  extraArgs: string;
+}
+
+export interface ProcessingSettings {
+  handbrakeCliPath: string;
+  ffmpegPath: string;
+  ffprobePath: string;
+  defaultProfileId: string;
+  destinationMode: ProcessingDestinationMode;
+  outputDir: string;
+  preserveSubfolders: boolean;
+  filenamePattern: string;
+  overwritePolicy: ProcessingOverwritePolicy;
+  stageInLocalTemp: boolean;
+  localTempDir: string;
+  minSavingsPercent: number;
+  autoStartQueue: boolean;
+  clearQueueOnExit: boolean;
+  notifyOnQueueComplete: boolean;
+  playSoundOnComplete: boolean;
+  preserveOriginalTimestamp: boolean;
+  maxConcurrency: number;
+}
+
+export interface ProcessingSizeDelta {
+  inputBytes: number;
+  outputBytes: number;
+  deltaBytes: number;
+  savingsPercent: number;
+  isLarger: boolean;
+  isBelowThreshold: boolean;
+  flagged: boolean;
+  flagReason: 'larger_than_original' | 'below_savings_threshold' | null;
+}
+
+export interface ProcessingJob {
+  id: string;
+  mediaId: string | null;
+  sourcePath: string;
+  sourceFilename: string;
+  sourceVideoCodec: string | null;
+  durationSecs: number | null;
+  inputBytes: number;
+  outputBytes: number | null;
+  outputPath: string;
+  tempOutputPath: string | null;
+  hasOutputConflict: boolean;
+  profileId: string;
+  profileName: string;
+  profileSnapshot: ProcessingProfile;
+  toolId: ProcessingToolId;
+  sampleStartSec: number | null;
+  sampleDurationSec: number | null;
+  status: ProcessingJobStatus;
+  statusDetail: string | null;
+  resolution?: 'kept_encoded' | 'kept_both' | 'discarded_encoded' | null;
+  progress: number;
+  fps: number | null;
+  speed: number | null;
+  etaSeconds: number | null;
+  sizeDelta: ProcessingSizeDelta | null;
+  errorMessage: string | null;
+  logTail: string;
+  createdAt: number;
+  startedAt: number | null;
+  completedAt: number | null;
+}
+
+export interface ProcessingQueueSummary {
+  totalCount: number;
+  queuedCount: number;
+  runningCount: number;
+  completedCount: number;
+  failedCount: number;
+  cancelledCount: number;
+  flaggedCount: number;
+  remainingCount: number;
+  overallProgress: number;
+  totalInputBytes: number;
+  totalOutputBytes: number;
+  netSavedBytes: number;
+}
+
+export interface ProcessingQueueSnapshot {
+  isRunning: boolean;
+  isPaused: boolean;
+  summary: ProcessingQueueSummary;
+  jobs: ProcessingJob[];
+}
+
+export interface ProcessingEnqueueItem {
+  id?: string;
+  path: string;
+  filename?: string;
+  sizeBytes?: number;
+  durationSecs?: number | null;
+  videoCodec?: string | null;
+  sourceRootDir?: string | null;
+}
+
+export interface ProcessingEnqueueOptions {
+  profileId?: string;
+  destinationMode?: ProcessingDestinationMode;
+  outputDir?: string;
+  preserveSubfolders?: boolean;
+  filenamePattern?: string;
+  overwritePolicy?: ProcessingOverwritePolicy;
+  sampleStartSec?: number | null;
+  sampleDurationSec?: number | null;
+  autoStart?: boolean;
+}
+
 // ── Electron API (exposed via preload) ─────────────────────────────
 export interface ElectronAPI {
   initialTheme: ColorTheme;
@@ -1326,6 +1527,56 @@ export interface ElectronAPI {
     colno?: number | null;
   }) => void;
   onAppNotification: (callback: (data: ToastInput) => void) => () => void;
+  // Processing & Encoding Queue
+  processingGetToolsStatus: (forceRefresh?: boolean) => Promise<ProcessingToolsStatus>;
+  processingSelectToolBinary: (tool: 'handbrake-cli' | 'ffmpeg' | 'ffprobe') => Promise<string | null>;
+  processingSelectHandBrakePresetFile: () => Promise<{ path: string; presets: HandBrakePresetInfo[]; error?: string } | null>;
+  processingGetState: () => Promise<{ settings: ProcessingSettings; profiles: ProcessingProfile[]; queue: ProcessingQueueSnapshot }>;
+  processingUpdateSettings: (partial: Partial<ProcessingSettings>) => Promise<ProcessingSettings>;
+  processingSaveProfile: (profile: Partial<ProcessingProfile>) => Promise<ProcessingProfile>;
+  processingDeleteProfile: (profileId: string) => Promise<boolean>;
+  processingExportProfiles: () => Promise<string>;
+  processingImportProfiles: (jsonText: string) => Promise<{ imported: number; profiles: ProcessingProfile[] }>;
+  processingEnqueue: (items: ProcessingEnqueueItem[], options?: ProcessingEnqueueOptions) => Promise<{ created: ProcessingJob[]; queue: ProcessingQueueSnapshot }>;
+  processingStartQueue: () => Promise<ProcessingQueueSnapshot>;
+  processingPauseQueue: () => Promise<ProcessingQueueSnapshot>;
+  processingResumeQueue: () => Promise<ProcessingQueueSnapshot>;
+  processingCancelJob: (jobId: string) => Promise<ProcessingQueueSnapshot>;
+  processingRetryJob: (jobId: string) => Promise<ProcessingQueueSnapshot>;
+  processingRemoveJob: (jobId: string) => Promise<ProcessingQueueSnapshot>;
+  processingReorderQueue: (orderedQueuedIds: string[]) => Promise<ProcessingQueueSnapshot>;
+  processingMoveJob: (jobId: string, direction: 'up' | 'down' | 'top') => Promise<ProcessingQueueSnapshot>;
+  processingClearFinished: () => Promise<ProcessingQueueSnapshot>;
+  processingClearAll: () => Promise<ProcessingQueueSnapshot>;
+  processingProbeOutput: (jobId: string) => Promise<{ ok: boolean; encodedVideo?: Video; error?: string }>;
+  processingApplyDecision: (
+    jobId: string,
+    decision: 'keep_encoded' | 'keep_original' | 'keep_both',
+    options?: { renameToOriginalStem?: boolean },
+  ) => Promise<{
+    ok: boolean;
+    decision?: 'keep_encoded' | 'keep_original' | 'keep_both';
+    finalEncodedPath?: string;
+    trashedPath?: string | null;
+    renamed?: boolean;
+    encodedVideo?: Video | null;
+    error?: string;
+    queue: ProcessingQueueSnapshot;
+  }>;
+  processingRunSample: (payload: {
+    sourcePath: string;
+    durationSecs?: number | null;
+    profileId?: string;
+    profileOverride?: Partial<ProcessingProfile>;
+  }) => Promise<{
+    ok: boolean;
+    sampleVideo?: Video;
+    samplePath?: string;
+    sampleStartSec?: number;
+    sampleDurationSec?: number;
+    error?: string;
+  }>;
+  onProcessingQueueUpdate: (callback: (snapshot: ProcessingQueueSnapshot) => void) => () => void;
   /** Called when the app is quitting; resolves with the number of review changes still unsaved. */
   onFlushPendingSaves: (callback: () => Promise<number>) => () => void;
 }

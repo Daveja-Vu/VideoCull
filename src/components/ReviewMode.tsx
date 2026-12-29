@@ -25,7 +25,7 @@ import './ReviewMode.css';
 import { openVideoExternally, revealInExplorer } from '../appCommands';
 import { startVideoFileDrag } from '../fileDrag';
 
-const REVIEW_MAX_MEDIA_WIDTH = 1950;
+const REVIEW_MAX_MEDIA_WIDTH = 2400;
 const REVIEW_ASPECT_RATIO = 16 / 9;
 // 24 notches (~2400 px on a standard mouse wheel) = 60 s at 1x sensitivity.
 const WHEEL_SEEK_SECS_PER_PX = 60 / 2400;
@@ -94,12 +94,9 @@ function PlayerHotkeys() {
 }
 
 function getReviewMediaWidth(viewportWidth: number, viewportHeight: number, isPlaying: boolean): number {
-  const horizontalReserve = viewportWidth >= 1600 ? 280 : 160;
-  const verticalReserve = viewportWidth >= 1800 && viewportHeight >= 1000
-    ? 470
-    : viewportHeight >= 1400
-      ? 520
-      : isPlaying ? 370 : 320;
+  const horizontalReserve = viewportWidth >= 1600 ? 200 : 160;
+  // Reserve room for the top counter, metadata row, and bottom decision dock without excessive dead space on large/full-screen displays.
+  const verticalReserve = isPlaying ? 295 : 280;
   const widthLimit = Math.max(320, viewportWidth - horizontalReserve);
   const heightLimit = Math.max(240, (viewportHeight - verticalReserve) * REVIEW_ASPECT_RATIO);
   return Math.round(Math.min(REVIEW_MAX_MEDIA_WIDTH, widthLimit, heightLimit));

@@ -5,6 +5,7 @@ import { create } from 'zustand';
 import type {
   AppSettings, DuplicateComparisonMode, DuplicateGroup,
   ShootGroup, ShootGroupingProgress, ShootGroupingResult, ShootModelStatus,
+  ProcessingQueueSnapshot, ProcessingProfile, ProcessingSettings,
   Video, VideoReviewChanges, VideoReviewUpdate, VideoStatus, VideoStats, SidebarAggregates, VideoStore, ThumbReadyEvent,
   ScanProgress, ThumbProgress, UndoEntry,
   StatusFilter, MediaTypeFilter, MediaMode, SortField, PhotoSortField, SortOrder, FolderSortField, ViewSortState, FolderFilter, RatingFilter, ResolutionBucket, MegapixelBucket, FolderHotkeySlot,
@@ -999,6 +1000,11 @@ const useStore = create<VideoStore>((set, get) => ({
   duplicateGroupJump: null,
   lastDuplicateMethod: null,
   shootGroupsMode: false,
+  processingQueueMode: false,
+  processingQueue: null,
+  processingProfiles: [],
+  processingSettings: null,
+  sendToQueueVideos: null,
   shootGroups: [],
   shootUngroupedIds: [],
   shootGroupingTightness: DEFAULT_SHOOT_GROUPING_SETTINGS.defaultTightness,
@@ -1115,6 +1121,11 @@ const useStore = create<VideoStore>((set, get) => ({
       partialClipsMode: false,
       duplicateProgress: null,
       shootGroupsMode: false,
+  processingQueueMode: false,
+  processingQueue: null,
+  processingProfiles: [],
+  processingSettings: null,
+  sendToQueueVideos: null,
       shootGroups: [],
       shootUngroupedIds: [],
       shootGroupingProgress: null,
@@ -1170,6 +1181,11 @@ const useStore = create<VideoStore>((set, get) => ({
       partialClipsMode: false,
       duplicateProgress: null,
       shootGroupsMode: false,
+  processingQueueMode: false,
+  processingQueue: null,
+  processingProfiles: [],
+  processingSettings: null,
+  sendToQueueVideos: null,
       shootGroups: [],
       shootUngroupedIds: [],
       shootGroupingProgress: null,
@@ -1698,7 +1714,7 @@ const useStore = create<VideoStore>((set, get) => ({
   // Leaving for the grid also leaves the partial clips list, so Duplicate Groups opens the groups again.
   setDuplicateGroupsMode: (duplicateGroupsMode: boolean) => set(
     duplicateGroupsMode
-      ? { duplicateGroupsMode, shootGroupsMode: false }
+      ? { duplicateGroupsMode, shootGroupsMode: false, processingQueueMode: false }
       : { duplicateGroupsMode, partialClipsMode: false },
   ),
   setDuplicateGroups: (duplicateGroups) => {
@@ -2307,9 +2323,79 @@ const useStore = create<VideoStore>((set, get) => ({
 
   setShootGroupsMode: (shootGroupsMode: boolean) => set(
     shootGroupsMode
-      ? { shootGroupsMode, duplicateGroupsMode: false, partialClipsMode: false }
+      ? { shootGroupsMode, duplicateGroupsMode: false, partialClipsMode: false, processingQueueMode: false }
       : { shootGroupsMode },
   ),
+  setProcessingQueueMode: (processingQueueMode: boolean) => set(
+    processingQueueMode
+      ? { processingQueueMode, duplicateGroupsMode: false, partialClipsMode: false, shootGroupsMode: false }
+      : { processingQueueMode },
+  ),
+  setProcessingQueue: (processingQueue: ProcessingQueueSnapshot | null) => set({ processingQueue }),
+  setProcessingProfiles: (processingProfiles: ProcessingProfile[]) => set({ processingProfiles }),
+  setProcessingSettings: (processingSettings: ProcessingSettings | null) => set({ processingSettings }),
+  openSendToQueueModal: (videos: Video[]) => set({ sendToQueueVideos: videos.length > 0 ? videos : null }),
+  closeSendToQueueModal: () => set({ sendToQueueVideos: null }),
+  refreshProcessingState: async () => {
+    const api = window.electronAPI;
+    if (!api?.processingGetState) return;
+    try {
+      const state = await api.processingGetState();
+      set({
+        processingSettings: state.settings,
+        processingProfiles: state.profiles,
+        processingQueue: state.queue,
+      });
+    } catch (err) {
+      console.warn('[processing] Failed to load processing state:', err);
+    }
+  },
+  replaceVideoWithEncoded: (originalPath: string, encodedVideo: Video, options?: { skipThumbnailGen?: boolean }) => {
+    const stateBefore = get();
+    const matchIndex = stateBefore.videos.findIndex((v) => v.path === originalPath);
+    if (matchIndex < 0) return null;
+    const original = stateBefore.videos[matchIndex]!;
+    const merged: Video = {
+      ...original,
+      ...encodedVideo,
+      // Preserve rating/favorite/bookmarks, clear Keep -> Pending, and start fresh thumbnails for the new file ID
+      status: original.status === 'keep' ? 'pending' : original.status,
+      rating: original.rating,
+      favorite: original.favorite,
+      bookmarks: original.bookmarks,
+      thumbnails: [],
+      thumbSeekSecs: undefined,
+      thumbGeneration: undefined,
+    };
+    const nextVideos = stateBefore.videos.slice();
+    nextVideos[matchIndex] = merged;
+    const nextStateForFilter = { ...stateBefore, videos: nextVideos };
+    set({
+      videos: nextVideos,
+      videosById: indexVideosById(nextVideos),
+      filteredVideos: computeFiltered(nextStateForFilter),
+      stats: computeStats(nextVideos),
+      sidebarAggregates: computeSidebarAggregates(nextVideos),
+      compareSession: null,
+    });
+    const rootDir = findRootForVideo(merged, stateBefore.directories, stateBefore.directory);
+    if (rootDir) {
+      const triggerThumbs = () => {
+        if (!options?.skipThumbnailGen) {
+          void window.electronAPI?.generateThumbnails?.([merged], rootDir, { force: true }).catch(() => {});
+        }
+      };
+      if (window.electronAPI?.saveCache) {
+        const rootVideos = nextVideos.filter((v) => findRootForVideo(v, stateBefore.directories, stateBefore.directory) === rootDir);
+        void window.electronAPI.saveCache(rootDir, rootVideos)
+          .then(triggerThumbs)
+          .catch(() => {});
+      } else {
+        triggerThumbs();
+      }
+    }
+    return merged;
+  },
   setIsGroupingShoots: (isGroupingShoots: boolean) => set({ isGroupingShoots }),
   setShootGroupingProgress: (shootGroupingProgress: ShootGroupingProgress | null) => set({ shootGroupingProgress }),
   setShootModelAvailable: (shootModelAvailable: boolean) => set({ shootModelAvailable }),

@@ -4,6 +4,20 @@ All notable changes to VideoCull will be documented here.
 
 ## [Unreleased]
 
+## [2.8.1-photo.3] - 2026-12-28
+
+### Added — Processing & Encoding Queue
+- **Pluggable External Processing Pipeline (`HandBrakeCLI` + `FFmpeg`):**
+  - Decoupled external binary locator (`HandBrakeCLI`, `ffmpeg`, `ffprobe`) supporting custom paths, Homebrew/system auto-detection, and bundled FFmpeg fallback under **Settings → Processing → External Encoding Tools**.
+  - **Encoding Profiles:** Built-in starter profiles (HEVC 10-bit HW, AV1 10-bit, H.264 MP4 HW, HEVC + Original Audio, Lossless Remux), full custom profile editor, **HandBrake GUI / exported `.json` preset import**, and portable JSON export/import.
+  - **Output, Naming & NAS/SMB Staging:** Side-by-side or fixed output folder (+ subfolder preservation), configurable filename pattern (`{name}`, `{codec}`, `{profile}`, `{ext}`), conflict/overwrite policy, atomic temp writes, and **Stage encodes in local temp folder** for fast, reliable SMB/NAS encoding.
+  - **Processing Queue Workspace (`Queue` Tab):** Send videos from the Sidebar **Keep** card (**Encode** button) or Library right-click context menu (**Send to Processing Queue…**) with pre-flight *"Skip already-HEVC/AV1"* detection. Includes Auto-Start toggle, Start/Pause/Resume/Cancel, drag-and-drop + Up/Down/Top reordering, batch progress bar, live FPS/speed/ETA telemetry, configurable `%` size-savings flagging, per-job **View Log** modal, macOS Dock badge, and desktop notifications.
+  - **Side-by-Side Compare, 10s Sample Preview & Bulk Replacement:** One-click **Compare** (Original vs. Encoded) and **Test 10s Sample** previews inside `CompareView`, plus **Keep Encoded · Trash Original** (single or **Bulk Keep Encoded** with size-criteria filtering, optional stem rename, rating/favorite handoff, `Keep` → `Pending` reset, and automatic batched thumbnail regeneration).
+
+### Improved
+- **Review Mode & Compare View:** Removed the `760px` cap on Review thumbnail grids, reduced excess vertical/horizontal padding in full-screen video Review, enabled clicking any thumbnail in Compare View to start synced playback from that timestamp, and added a clear notice when playing single-pane-compatible comparisons (e.g. WMV vs. MKV).
+- **Dev Tooling:** Renamed `vite.config.js` → `vite.config.mjs` to eliminate Vite 8 ESM config-loader warnings.
+
 ## [2.8.1-photo.2] - 2026-12-28
 
 ### Fixed

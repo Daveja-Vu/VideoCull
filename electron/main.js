@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net, Menu, nativeImage, nativeTheme, clipboard, powerSaveBlocker, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net, Menu, nativeImage, nativeTheme, clipboard, powerSaveBlocker, screen, Notification } = require('electron');
 const path = require('path');
 const fs = require('fs/promises');
 const { randomUUID } = require('crypto');
@@ -45,6 +45,13 @@ const log = require('./logger');
 const { getCacheLocationInfo } = require('./cache-location-info');
 const { openLegalFile, sourceCodeUrlForVersion } = require('./legal-files');
 const { checkMediaTools, ffmpegPath } = require('./media-tools');
+const { locateAllBinaries, locateBinary } = require('./processing/binary-locator');
+const { createProfileStore } = require('./processing/profiles');
+const { createProcessingQueueManager } = require('./processing/queue-manager');
+const { probeOutputVideoMetadata, applyProcessingDecision } = require('./processing/post-encode');
+const { runSampleEncode } = require('./processing/sample-runner');
+const { handbrakeCliTool, parseHandBrakePresetFile } = require('./processing/tools/handbrake-cli');
+const { ffmpegVideoTool } = require('./processing/tools/ffmpeg-video');
 const {
   getAllModelStatuses: getAllShootModelStatuses,
   getModelSpec: getShootModelSpec,
@@ -657,11 +664,15 @@ app.whenReady().then(async () => {
       filePath = filePath.replace(/^\//, '');
     }
 
-    if (!canServeVideoPath({
+    const allowedByProcessing = Boolean(
+      processingServices?.queueManager.isAllowedProcessingPath(filePath)
+      || sampleOutputPaths.has(path.resolve(filePath))
+    );
+    if (!allowedByProcessing && (!canServeVideoPath({
       filePath,
       knownVideoPaths: { has: libraryRegistry.isKnownPath },
       isServableVideoPath,
-    }) || !await stillLeadsToScannedFile(filePath)) {
+    }) || !await stillLeadsToScannedFile(filePath))) {
       return new Response('Access Denied', { status: 403 });
     }
 
@@ -835,6 +846,13 @@ app.on('window-all-closed', () => app.quit());
 const gracefulShutdown = createGracefulShutdown({
   prepare: () => {
     processingRuns.beginShutdown();
+    if (processingServices) {
+      processingServices.queueManager.shutdown();
+    }
+    for (const samplePath of sampleOutputPaths) {
+      try { if (require('fs').existsSync(samplePath)) require('fs').unlinkSync(samplePath); } catch { /* ignore */ }
+    }
+    sampleOutputPaths.clear();
     for (const interval of activeBatchIntervals) clearInterval(interval);
     activeBatchIntervals.clear();
   },
@@ -3940,7 +3958,8 @@ ipcMain.handle('set-photo-fullscreen', async (_event, enabled) => {
 });
 
 ipcMain.handle('open-video', async (_event, filePath) => {
-  if (!await isValidLoadedPath(filePath)) return false;
+  const allowedByProcessing = Boolean(processingServices?.queueManager.isAllowedProcessingPath(filePath));
+  if (!allowedByProcessing && !await isValidLoadedPath(filePath)) return false;
   // openPath reports failure by resolving to an error message instead of rejecting.
   const error = await shell.openPath(filePath);
   if (error) log.warn(`[open-video] Could not open ${filePath}: ${error}`);
@@ -4035,7 +4054,8 @@ ipcMain.handle('save-config', async (_event, config) => {
 
 // 10. Open a directory in explorer
 ipcMain.handle('open-in-explorer', async (_event, filePath) => {
-  const allowed = await canRevealInExplorerPath({
+  const allowedByProcessing = Boolean(processingServices?.queueManager.isAllowedProcessingPath(filePath));
+  const allowed = allowedByProcessing || await canRevealInExplorerPath({
     filePath,
     knownVideoPaths: { has: libraryRegistry.isKnownPath },
     loadedDirectories: libraryRegistry.loadedRoots(),
@@ -4192,3 +4212,332 @@ function setupAutoUpdater() {
     }
   }, 5000);
 }
+
+// ── Processing & Encoding Queue Services & IPC ──────────────────────────
+let processingServices = null;
+let cachedToolsStatus = null;
+const sampleOutputPaths = new Set();
+
+function getProcessingServices() {
+  if (processingServices) return processingServices;
+  const userDataDir = app.getPath('userData');
+  const profileStore = createProfileStore(path.join(userDataDir, 'processing-profiles.json'));
+  const queueManager = createProcessingQueueManager({
+    queueFilePath: path.join(userDataDir, 'processing-queue.json'),
+    profileStore,
+    powerManager,
+    logger: log,
+  });
+
+  let lastDockBadge = '';
+  queueManager.events.on('state-changed', (snapshot) => {
+    sendToRenderer('processing-queue-update', snapshot);
+    if (process.platform === 'darwin' && app.dock) {
+      const remaining = snapshot.summary.remainingCount;
+      const nextBadge = remaining > 0 ? String(remaining) : '';
+      if (nextBadge !== lastDockBadge) {
+        lastDockBadge = nextBadge;
+        app.dock.setBadge(nextBadge);
+        if (!app.isPackaged) {
+          app.dock.setIcon(path.join(__dirname, '..', 'src', 'assets', 'videocull-icon.png'));
+        }
+      }
+    }
+  });
+
+  queueManager.events.on('queue-completed', (snapshot) => {
+    const settings = profileStore.getSettings();
+    if (settings.notifyOnQueueComplete && Notification.isSupported()) {
+      const { completedCount, failedCount } = snapshot.summary;
+      const body = failedCount > 0
+        ? `Finished ${completedCount} item${completedCount === 1 ? '' : 's'} (${failedCount} failed).`
+        : `Finished processing ${completedCount} item${completedCount === 1 ? '' : 's'}.`;
+      try {
+        new Notification({
+          title: 'VideoCull Processing Complete',
+          body,
+          silent: !settings.playSoundOnComplete,
+        }).show();
+      } catch (err) {
+        log.warn('[processing-queue] Notification failed:', err);
+      }
+    }
+  });
+
+  processingServices = { profileStore, queueManager };
+  return processingServices;
+}
+
+ipcMain.handle('processing-get-tools-status', async (_event, forceRefresh = false) => {
+  const { profileStore, queueManager } = getProcessingServices();
+  if (!forceRefresh && cachedToolsStatus) return cachedToolsStatus;
+  if (forceRefresh) queueManager.clearCapabilitiesCache();
+
+  const settings = profileStore.getSettings();
+  const binaries = await locateAllBinaries({
+    handbrakeCliPath: settings.handbrakeCliPath || null,
+    ffmpegPath: settings.ffmpegPath || null,
+    ffprobePath: settings.ffprobePath || null,
+  });
+
+  const [hbCaps, ffmpegCaps] = await Promise.all([
+    binaries.handbrakeCli.found && binaries.handbrakeCli.path
+      ? handbrakeCliTool.probeCapabilities(binaries.handbrakeCli.path)
+      : Promise.resolve(null),
+    binaries.ffmpeg.found && binaries.ffmpeg.path
+      ? ffmpegVideoTool.probeCapabilities(binaries.ffmpeg.path)
+      : Promise.resolve(null),
+  ]);
+
+  cachedToolsStatus = {
+    binaries,
+    capabilities: {
+      handbrakeCli: hbCaps,
+      ffmpeg: ffmpegCaps,
+    },
+  };
+  return cachedToolsStatus;
+});
+
+ipcMain.handle('processing-select-tool-binary', async (_event, tool) => {
+  const label = tool === 'handbrake-cli' ? 'HandBrakeCLI' : tool === 'ffprobe' ? 'ffprobe' : 'FFmpeg';
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: `Select ${label} executable`,
+    properties: ['openFile'],
+    filters: process.platform === 'win32'
+      ? [{ name: 'Executables', extensions: ['exe'] }, { name: 'All Files', extensions: ['*'] }]
+      : undefined,
+  });
+  if (result.canceled || !result.filePaths.length) return null;
+  return result.filePaths[0];
+});
+
+ipcMain.handle('processing-select-handbrake-preset-file', async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: 'Select HandBrake Preset JSON File',
+    properties: ['openFile'],
+    filters: [{ name: 'HandBrake Presets (JSON)', extensions: ['json'] }],
+  });
+  if (result.canceled || !result.filePaths.length) return null;
+  const filePath = result.filePaths[0];
+  const parsed = parseHandBrakePresetFile(filePath);
+  return {
+    path: filePath,
+    presets: parsed.presets,
+    error: parsed.error,
+  };
+});
+
+ipcMain.handle('processing-get-state', () => {
+  const { profileStore, queueManager } = getProcessingServices();
+  return {
+    settings: profileStore.getSettings(),
+    profiles: profileStore.listProfiles(),
+    queue: queueManager.getSnapshot(),
+  };
+});
+
+ipcMain.handle('processing-update-settings', (_event, partial) => {
+  const { profileStore, queueManager } = getProcessingServices();
+  const prev = profileStore.getSettings();
+  const updated = profileStore.updateSettings(partial);
+  if (
+    prev.handbrakeCliPath !== updated.handbrakeCliPath ||
+    prev.ffmpegPath !== updated.ffmpegPath ||
+    prev.ffprobePath !== updated.ffprobePath
+  ) {
+    cachedToolsStatus = null;
+    queueManager.clearCapabilitiesCache();
+  }
+  return updated;
+});
+
+ipcMain.handle('processing-save-profile', (_event, profile) => {
+  const { profileStore } = getProcessingServices();
+  return profileStore.saveProfile(profile);
+});
+
+ipcMain.handle('processing-delete-profile', (_event, profileId) => {
+  const { profileStore } = getProcessingServices();
+  return profileStore.deleteProfile(profileId);
+});
+
+ipcMain.handle('processing-export-profiles', () => {
+  const { profileStore } = getProcessingServices();
+  return profileStore.exportProfilesJson();
+});
+
+ipcMain.handle('processing-import-profiles', (_event, jsonText) => {
+  const { profileStore } = getProcessingServices();
+  return profileStore.importProfilesJson(jsonText);
+});
+
+ipcMain.handle('processing-enqueue', (_event, items, options) => {
+  const { queueManager } = getProcessingServices();
+  const created = queueManager.enqueueJobs(items, options);
+  return { created, queue: queueManager.getSnapshot() };
+});
+
+ipcMain.handle('processing-start-queue', () => {
+  const { queueManager } = getProcessingServices();
+  return queueManager.startQueue();
+});
+
+ipcMain.handle('processing-pause-queue', () => {
+  const { queueManager } = getProcessingServices();
+  return queueManager.pauseQueue();
+});
+
+ipcMain.handle('processing-resume-queue', () => {
+  const { queueManager } = getProcessingServices();
+  return queueManager.resumeQueue();
+});
+
+ipcMain.handle('processing-cancel-job', (_event, jobId) => {
+  const { queueManager } = getProcessingServices();
+  return queueManager.cancelJob(jobId);
+});
+
+ipcMain.handle('processing-retry-job', (_event, jobId) => {
+  const { queueManager } = getProcessingServices();
+  return queueManager.retryJob(jobId);
+});
+
+ipcMain.handle('processing-remove-job', (_event, jobId) => {
+  const { queueManager } = getProcessingServices();
+  return queueManager.removeJob(jobId);
+});
+
+ipcMain.handle('processing-reorder-queue', (_event, orderedQueuedIds) => {
+  const { queueManager } = getProcessingServices();
+  return queueManager.reorderQueue(orderedQueuedIds);
+});
+
+ipcMain.handle('processing-move-job', (_event, jobId, direction) => {
+  const { queueManager } = getProcessingServices();
+  return queueManager.moveJob(jobId, direction);
+});
+
+ipcMain.handle('processing-clear-finished', () => {
+  const { queueManager } = getProcessingServices();
+  return queueManager.clearFinished();
+});
+
+ipcMain.handle('processing-clear-all', () => {
+  const { queueManager } = getProcessingServices();
+  return queueManager.clearAll();
+});
+
+ipcMain.handle('processing-probe-output', async (_event, jobId) => {
+  const { profileStore, queueManager } = getProcessingServices();
+  const job = queueManager.getJob(jobId);
+  if (!job || !job.outputPath) {
+    return { ok: false, error: 'Processing job not found' };
+  }
+  if (!require('fs').existsSync(job.outputPath)) {
+    return { ok: false, error: `Encoded file no longer exists: ${job.outputPath}` };
+  }
+  const settings = profileStore.getSettings();
+  const ffprobeInfo = await locateBinary('ffprobe', {
+    overridePath: settings.ffprobePath || null,
+    allowBundledFallback: true,
+    probeVersion: false,
+  });
+  const encodedVideo = await probeOutputVideoMetadata(
+    job.outputPath,
+    ffprobeInfo.found ? ffprobeInfo.path : null,
+    `encoded::${job.id}`
+  );
+  return { ok: true, encodedVideo };
+});
+
+ipcMain.handle('processing-apply-decision', async (_event, jobId, decision, options = {}) => {
+  const { profileStore, queueManager } = getProcessingServices();
+  const job = queueManager.getJob(jobId);
+  if (!job) {
+    return { ok: false, error: 'Processing job not found', queue: queueManager.getSnapshot() };
+  }
+  try {
+    const result = await applyProcessingDecision({
+      job,
+      decision,
+      renameToOriginalStem: Boolean(options?.renameToOriginalStem),
+      trashItemFn: (filePath) => shell.trashItem(filePath),
+    });
+    if (!result.ok) {
+      return { ...result, queue: queueManager.getSnapshot() };
+    }
+    const resolution = decision === 'keep_encoded'
+      ? 'kept_encoded'
+      : decision === 'keep_original'
+        ? 'discarded_encoded'
+        : 'kept_both';
+    const queue = queueManager.markJobResolution(jobId, resolution, result.finalEncodedPath);
+
+    let encodedVideo = null;
+    if (decision === 'keep_encoded' && require('fs').existsSync(result.finalEncodedPath)) {
+      const settings = profileStore.getSettings();
+      const ffprobeInfo = await locateBinary('ffprobe', {
+        overridePath: settings.ffprobePath || null,
+        allowBundledFallback: true,
+        probeVersion: false,
+      });
+      const finalStat = require('fs').statSync(result.finalEncodedPath);
+      encodedVideo = await probeOutputVideoMetadata(
+        result.finalEncodedPath,
+        ffprobeInfo.found ? ffprobeInfo.path : null,
+        makeVideoId(result.finalEncodedPath, finalStat.size)
+      );
+      encodedVideo.fileIdentity = {
+        dev: finalStat.dev,
+        ino: finalStat.ino,
+        size: finalStat.size,
+        mtimeMs: finalStat.mtimeMs,
+      };
+      libraryRegistry.forget(job.sourcePath);
+      libraryRegistry.forget(result.finalEncodedPath);
+      libraryRegistry.recordScanned([encodedVideo], new Map());
+    }
+
+    return {
+      ...result,
+      encodedVideo,
+      queue,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      decision,
+      finalEncodedPath: job.outputPath,
+      trashedPath: null,
+      renamed: false,
+      error: err instanceof Error ? err.message : String(err),
+      queue: queueManager.getSnapshot(),
+    };
+  }
+});
+
+ipcMain.handle('processing-run-sample', async (_event, payload) => {
+  const { profileStore } = getProcessingServices();
+  const settings = profileStore.getSettings();
+  const sourcePath = payload?.sourcePath;
+  if (!sourcePath || typeof sourcePath !== 'string' || !require('fs').existsSync(sourcePath)) {
+    return { ok: false, error: 'Source video file not found.' };
+  }
+  const profile = payload?.profileOverride
+    ? payload.profileOverride
+    : profileStore.getProfile(payload?.profileId || settings.defaultProfileId);
+  if (!profile) {
+    return { ok: false, error: 'Encoding profile not found.' };
+  }
+  const result = await powerManager.trackWork(() => runSampleEncode({
+    sourcePath,
+    durationSecs: payload?.durationSecs ?? null,
+    profile,
+    settings,
+  }));
+  if (result.ok && result.samplePath) {
+    sampleOutputPaths.add(path.resolve(result.samplePath));
+  }
+  return result;
+});

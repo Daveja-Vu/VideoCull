@@ -156,8 +156,8 @@
 
 .review-thumbs {
   position: relative;
-  width: min(100%, var(--review-media-width, 760px));
-  max-width: 760px;
+  width: min(100%, var(--review-media-width, 1280px));
+  max-width: min(100%, var(--review-media-width, 1280px));
   border-radius: var(--radius-lg);
   overflow: hidden;
   box-shadow: var(--shadow-lg);

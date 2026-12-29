@@ -16,6 +16,8 @@ import DeleteStagingModal from './components/DeleteStagingModal';
 import DuplicateGroupsView from './components/DuplicateGroupsView';
 import PartialClipsView from './components/PartialClipsView';
 import ShootGroupsView from './components/ShootGroupsView';
+import ProcessingQueueView from './components/ProcessingQueueView';
+import SendToQueueModal from './components/SendToQueueModal';
 import ShortcutsHelp from './components/ShortcutsHelp';
 import ShortVideosDialog from './components/ShortVideosDialog';
 import DocumentationModal from './components/DocumentationModal';
@@ -236,6 +238,16 @@ export default function App() {
   // while hidden it must not hold the keyboard either.
   const isSettingsOpen = useStore((s) => s.isSettingsModalOpen);
   const deleteStagingOpen = useStore((s) => s.deleteStagingOpen);
+  const processingQueueMode = useStore((s) => s.processingQueueMode);
+  const sendToQueueOpen = useStore((s) => s.sendToQueueVideos !== null);
+
+  useEffect(() => {
+    void useStore.getState().refreshProcessingState();
+    const unsub = window.electronAPI?.onProcessingQueueUpdate?.((snapshot) => {
+      useStore.getState().setProcessingQueue(snapshot);
+    });
+    return () => { unsub?.(); };
+  }, []);
   const whatsNewVisible = Boolean(whatsNew?.length) && !isPrivate && !isScanning && !isSettingsOpen;
 
   useEffect(() => {
@@ -1187,6 +1199,7 @@ export default function App() {
       )}
       {paletteQuery !== null && !isPrivate && <CommandPalette key={paletteQuery} initialQuery={paletteQuery} onClose={closePalette} />}
       <SettingsModal initialTab={settingsTab} tabRequestId={settingsTabRequestId} />
+      <SendToQueueModal onOpenProcessingSettings={() => openSettings('processing')} />
       <DeleteStagingModal />
       <StoreTransition />
       {showShortcutsHelp && (
@@ -1290,7 +1303,7 @@ export default function App() {
               </div>
             </Profiler>
           )}
-          {directory && videoCount > 0 && shootGroupsMode && !duplicateGroupsMode && (
+          {directory && videoCount > 0 && shootGroupsMode && !duplicateGroupsMode && !processingQueueMode && (
             <div
               style={{
                 display: 'flex',
@@ -1311,7 +1324,22 @@ export default function App() {
               />
             </div>
           )}
-          {directory && videoCount > 0 && !duplicateGroupsMode && !shootGroupsMode && (
+          {processingQueueMode && !duplicateGroupsMode && !shootGroupsMode && (
+            <div
+              style={{
+                display: 'flex',
+                flex: 1,
+                minHeight: 0,
+                visibility: reviewMode ? 'hidden' : 'visible',
+                contentVisibility: reviewMode ? 'hidden' : 'visible',
+                pointerEvents: reviewMode ? 'none' : 'auto',
+              }}
+              aria-hidden={reviewMode}
+            >
+              <ProcessingQueueView onOpenProcessingSettings={() => openSettings('processing')} />
+            </div>
+          )}
+          {directory && videoCount > 0 && !duplicateGroupsMode && !shootGroupsMode && !processingQueueMode && (
             <div
               style={{
                 display: 'flex',
@@ -1342,6 +1370,7 @@ export default function App() {
                   || dropModalPath !== null
                   || pendingQueueConfirm !== null
                   || deleteStagingOpen
+                  || sendToQueueOpen
                   || (compareSession !== null && !isPrivate)
                 }
               />

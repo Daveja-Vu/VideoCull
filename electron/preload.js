@@ -145,6 +145,32 @@ const electronAPI = {
   reportRendererError: (payload) => ipcRenderer.send('renderer-error', payload),
   onAppNotification: (callback) => subscribe('app-notification', callback),
 
+  // Processing & Encoding Queue
+  processingGetToolsStatus: (forceRefresh) => ipcRenderer.invoke('processing-get-tools-status', forceRefresh),
+  processingSelectToolBinary: (tool) => ipcRenderer.invoke('processing-select-tool-binary', tool),
+  processingSelectHandBrakePresetFile: () => ipcRenderer.invoke('processing-select-handbrake-preset-file'),
+  processingGetState: () => ipcRenderer.invoke('processing-get-state'),
+  processingUpdateSettings: (partial) => ipcRenderer.invoke('processing-update-settings', partial),
+  processingSaveProfile: (profile) => ipcRenderer.invoke('processing-save-profile', profile),
+  processingDeleteProfile: (profileId) => ipcRenderer.invoke('processing-delete-profile', profileId),
+  processingExportProfiles: () => ipcRenderer.invoke('processing-export-profiles'),
+  processingImportProfiles: (jsonText) => ipcRenderer.invoke('processing-import-profiles', jsonText),
+  processingEnqueue: (items, options) => ipcRenderer.invoke('processing-enqueue', items, options),
+  processingStartQueue: () => ipcRenderer.invoke('processing-start-queue'),
+  processingPauseQueue: () => ipcRenderer.invoke('processing-pause-queue'),
+  processingResumeQueue: () => ipcRenderer.invoke('processing-resume-queue'),
+  processingCancelJob: (jobId) => ipcRenderer.invoke('processing-cancel-job', jobId),
+  processingRetryJob: (jobId) => ipcRenderer.invoke('processing-retry-job', jobId),
+  processingRemoveJob: (jobId) => ipcRenderer.invoke('processing-remove-job', jobId),
+  processingReorderQueue: (orderedQueuedIds) => ipcRenderer.invoke('processing-reorder-queue', orderedQueuedIds),
+  processingMoveJob: (jobId, direction) => ipcRenderer.invoke('processing-move-job', jobId, direction),
+  processingClearFinished: () => ipcRenderer.invoke('processing-clear-finished'),
+  processingClearAll: () => ipcRenderer.invoke('processing-clear-all'),
+  processingProbeOutput: (jobId) => ipcRenderer.invoke('processing-probe-output', jobId),
+  processingApplyDecision: (jobId, decision, options) => ipcRenderer.invoke('processing-apply-decision', jobId, decision, options),
+  processingRunSample: (payload) => ipcRenderer.invoke('processing-run-sample', payload),
+  onProcessingQueueUpdate: (callback) => subscribe('processing-queue-update', callback),
+
   // Quit: main waits for the answer before it closes the cache.
   onFlushPendingSaves: (callback) => subscribe('flush-pending-saves', async () => {
     ipcRenderer.send('pending-saves-flushed', await callback());

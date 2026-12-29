@@ -111,6 +111,10 @@ const STATIC_SEARCH_ITEMS: SettingsSearchItem[] = [
   { tab: 'processing', tabLabel: 'Processing', section: 'FFmpeg', label: 'Parallel FFmpeg processes', keywords: 'concurrency workers cpu threads' },
   { tab: 'processing', tabLabel: 'Processing', section: 'FFmpeg', label: 'Enable Hardware Acceleration', keywords: 'gpu decode' },
   { tab: 'processing', tabLabel: 'Processing', section: 'Power', label: 'Keep the PC awake while processing', keywords: 'sleep power' },
+  { tab: 'processing', tabLabel: 'Processing', section: 'External Encoding Tools', label: 'HandBrakeCLI, FFmpeg, FFprobe binary paths', keywords: 'handbrake ffmpeg homebrew encoder binary external tool' },
+  { tab: 'processing', tabLabel: 'Processing', section: 'Encoding Profiles', label: 'HandBrake GUI presets, JSON presets, HEVC, AVC, AV1 profiles', keywords: 'profile preset handbrake hevc av1 videotoolbox nvenc import export' },
+  { tab: 'processing', tabLabel: 'Processing', section: 'Encoding Output & Naming', label: 'Output folder, filename pattern, overwrite policy', keywords: 'side by side output folder pattern rename conflict' },
+  { tab: 'processing', tabLabel: 'Processing', section: 'Encoding Queue & Size Flagging', label: 'Size savings threshold, auto-start queue, notifications', keywords: 'queue size flag threshold larger auto start' },
   { tab: 'updates', tabLabel: 'Updates', section: 'Updates', label: 'Check for updates and automatic updates', keywords: 'version install startup' },
   { tab: 'about', tabLabel: 'About', section: 'About', label: 'Version, license, notices, support', keywords: 'agpl github source' },
 ];

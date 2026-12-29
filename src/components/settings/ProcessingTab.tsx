@@ -1,5 +1,6 @@
 import type { AppSettings } from '../../types';
 import { SettingRow, SwitchRow } from '../SettingRow';
+import ProcessingQueueSettings from './ProcessingQueueSettings';
 
 interface ProcessingTabProps {
   localSettings: AppSettings;
@@ -125,6 +126,7 @@ export default function ProcessingTab({
           </div>
         </div>
       </section>
+      <ProcessingQueueSettings />
     </div>
   );
 }

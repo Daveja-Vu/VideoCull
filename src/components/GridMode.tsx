@@ -1687,6 +1687,11 @@ export default function GridMode({ onReviewFolder, onRegenerateThumbnails, onCom
 
   const videoContextMenuItems = useMemo(() => {
     if (!contextMenuVideo) return [];
+    const selectedIds = useStore.getState().gridSelectionIds;
+    const targetVideos = selectedIds.has(contextMenuVideo.id) && selectedIds.size > 1
+      ? Array.from(selectedIds).map((id) => videosById.get(id)).filter((v): v is Video => Boolean(v))
+      : [contextMenuVideo];
+    const hasVideoTarget = targetVideos.some((v) => !isPhotoPath(v.path));
     return buildLibraryGridVideoMenu({
       onPlay: () => {
         const syntheticEvent = { ctrlKey: false } as ReactMouseEvent;
@@ -1698,6 +1703,9 @@ export default function GridMode({ onReviewFolder, onRegenerateThumbnails, onCom
       onReveal: () => {
         revealInExplorer(contextMenuVideo.path);
       },
+      onSendToQueue: hasVideoTarget ? () => {
+        useStore.getState().openSendToQueueModal(targetVideos);
+      } : undefined,
       onResetPending: () => setVideoStatusesBatch([contextMenuVideo.id], 'pending'),
       onResetEverything: () => resetEverything([contextMenuVideo.id]),
       onRegenerateThumbnails: () => {
@@ -1707,7 +1715,7 @@ export default function GridMode({ onReviewFolder, onRegenerateThumbnails, onCom
         void handleCopyPath(contextMenuVideo.path);
       },
     });
-  }, [contextMenuVideo, handleCardPlay, handleCopyPath, onRegenerateThumbnails, resetEverything, setVideoStatusesBatch]);
+  }, [contextMenuVideo, handleCardPlay, handleCopyPath, onRegenerateThumbnails, resetEverything, setVideoStatusesBatch, videosById]);
 
   const listHeight = Math.max(
     0,

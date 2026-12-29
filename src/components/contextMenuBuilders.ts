@@ -15,22 +15,29 @@ export function buildLibraryGridVideoMenu(actions: {
   onPlay: Action;
   onOpenExternal: Action;
   onReveal: Action;
+  onSendToQueue?: Action;
   onResetPending: Action;
   onResetEverything: Action;
   onRegenerateThumbnails: Action;
   onCopyPath: Action;
 }): ContextMenuItem[] {
-  return [
+  const items: ContextMenuItem[] = [
     { key: 'play', label: 'Play', onSelect: actions.onPlay },
     { key: 'external', label: 'Open in external player', onSelect: actions.onOpenExternal },
     { key: 'reveal', label: `Reveal in ${fileManagerName()}`, onSelect: actions.onReveal },
+  ];
+  if (actions.onSendToQueue) {
+    items.push({ key: 'send-to-queue', label: 'Send to Processing Queue…', onSelect: actions.onSendToQueue });
+  }
+  items.push(
     separator('sep-top'),
     { key: 'reset', label: 'Reset status', title: 'Sets the status to Pending', onSelect: actions.onResetPending, tone: 'secondary' },
     { key: 'reset-everything', label: 'Reset everything', title: RESET_EVERYTHING_HINT, onSelect: actions.onResetEverything, tone: 'danger' },
     { key: 'thumbs', label: 'Regenerate thumbnails and metadata', onSelect: actions.onRegenerateThumbnails },
     separator('sep-bottom'),
     { key: 'copy', label: 'Copy full path', onSelect: actions.onCopyPath, tone: 'secondary' },
-  ];
+  );
+  return items;
 }
 
 export function buildDuplicateVideoMenu(actions: {

@@ -24,7 +24,7 @@ import {
   FolderOpen, Folder, FolderTree as FolderTreeIcon, RefreshCw, Play, Trash2, Filter,
   ArrowUpDown, X, Settings, ChevronDown,
   Heart, Star, AlertTriangle, Volume2, VolumeX, CopyCheck, Grid3X3, List, CircleHelp, Moon, Sun, History, FolderPlus, FolderMinus,
-  Search, SlidersHorizontal, ListChecks, PanelLeftClose, PanelLeftOpen, Library, Scissors, Layers, Clock, Check, Film, Image, Copy, FolderInput
+  Search, SlidersHorizontal, ListChecks, ListVideo, PanelLeftClose, PanelLeftOpen, Library, Scissors, Layers, Clock, Check, Film, Image, Copy, FolderInput
 } from 'lucide-react';
 import './Sidebar.css';
 
@@ -1028,10 +1028,17 @@ export default function Sidebar({
   const partialClipsEnabled = useStore((s) => s.settings.duplicates.partialClips !== 'off');
   const shootGroupsMode = useStore((s) => s.shootGroupsMode);
   const setShootGroupsMode = useStore((s) => s.setShootGroupsMode);
+  const processingQueueMode = useStore((s) => s.processingQueueMode);
+  const setProcessingQueueMode = useStore((s) => s.setProcessingQueueMode);
+  const processingQueue = useStore((s) => s.processingQueue);
+  const openSendToQueueModal = useStore((s) => s.openSendToQueueModal);
   const shootGroups = useStore((s) => s.shootGroups);
   const shootGroupCount = shootGroups.length;
   const isGroupingShoots = useStore((s) => s.isGroupingShoots);
   const photoCount = useStore((s) => s.videos.reduce((count, v) => count + (isPhotoPath(v.path) ? 1 : 0), 0));
+  const keptVideoCount = useStore((s) => s.videos.reduce((count, v) => count + (v.status === 'keep' && !isPhotoPath(v.path) ? 1 : 0), 0));
+  const queueRemainingCount = processingQueue?.summary.remainingCount ?? 0;
+  const queueTotalCount = processingQueue?.summary.totalCount ?? 0;
 
   const isDeleting = useStore((s) => s.isDeleting);
   const moveKeptVideosToFolder = useStore((s) => s.moveKeptVideosToFolder);
@@ -1213,6 +1220,22 @@ export default function Sidebar({
               Shoot
             </button>
           )}
+          {keptVideoCount > 0 && (
+            <button
+              type="button"
+              className="sidebar-keep-btn"
+              onClick={() => {
+                const keptVideos = useStore.getState().videos.filter((v) => v.status === 'keep' && !isPhotoPath(v.path));
+                openSendToQueueModal(keptVideos);
+              }}
+              disabled={isTransferringKept !== null || isScanning || isDeleting}
+              title={`Send ${keptVideoCount} kept ${keptVideoCount === 1 ? 'video' : 'videos'} to the Processing Queue`}
+              aria-label={`Encode ${keptVideoCount} kept videos`}
+            >
+              <ListVideo size={12} aria-hidden="true" />
+              Encode
+            </button>
+          )}
           <button
             type="button"
             className="sidebar-keep-btn"
@@ -1324,8 +1347,9 @@ export default function Sidebar({
   const showDuplicatesWorkspace = duplicatesEnabled || (duplicateGroupsMode && !partialClipsMode);
   const showClipsWorkspace = (duplicatesEnabled && (partialClipsEnabled || partialClips !== null)) || (duplicateGroupsMode && partialClipsMode);
   const showShootsWorkspace = photoCount >= 2 || shootGroupCount > 0 || shootGroupsMode;
-  const showWorkspaceSwitcher = stats.total > 0 && (showDuplicatesWorkspace || showClipsWorkspace || showShootsWorkspace);
-  const showFolderPaneToggle = Boolean(onToggleFolderPane) && stats.total > 0 && !duplicateGroupsMode && !shootGroupsMode && hasFolders;
+  const showQueueWorkspace = stats.total > 0 || queueTotalCount > 0 || processingQueueMode;
+  const showWorkspaceSwitcher = stats.total > 0 && (showDuplicatesWorkspace || showClipsWorkspace || showShootsWorkspace || showQueueWorkspace);
+  const showFolderPaneToggle = Boolean(onToggleFolderPane) && stats.total > 0 && !duplicateGroupsMode && !shootGroupsMode && !processingQueueMode && hasFolders;
 
   if (sidebarCollapsed) {
     return (
@@ -1349,22 +1373,22 @@ export default function Sidebar({
             <div className="sidebar-rail-divider" />
             <button
               type="button"
-              className={`sidebar-rail-btn${!duplicateGroupsMode && !shootGroupsMode ? ' active' : ''}`}
-              onClick={() => { setShootGroupsMode(false); setPartialClipsMode(false); setDuplicateGroupsMode(false); }}
+              className={`sidebar-rail-btn${!duplicateGroupsMode && !shootGroupsMode && !processingQueueMode ? ' active' : ''}`}
+              onClick={() => { setProcessingQueueMode(false); setShootGroupsMode(false); setPartialClipsMode(false); setDuplicateGroupsMode(false); }}
               title="Library"
               aria-label="Library workspace"
-              aria-pressed={!duplicateGroupsMode && !shootGroupsMode}
+              aria-pressed={!duplicateGroupsMode && !shootGroupsMode && !processingQueueMode}
             >
               <Library size={17} />
             </button>
             {showDuplicatesWorkspace && (
               <button
                 type="button"
-                className={`sidebar-rail-btn${duplicateGroupsMode && !partialClipsMode && !shootGroupsMode ? ' active' : ''}`}
-                onClick={() => { setShootGroupsMode(false); setPartialClipsMode(false); setDuplicateGroupsMode(true); }}
+                className={`sidebar-rail-btn${duplicateGroupsMode && !partialClipsMode && !shootGroupsMode && !processingQueueMode ? ' active' : ''}`}
+                onClick={() => { setProcessingQueueMode(false); setShootGroupsMode(false); setPartialClipsMode(false); setDuplicateGroupsMode(true); }}
                 title={duplicateGroupCount > 0 ? `Duplicates (${duplicateGroupCount.toLocaleString()})` : 'Duplicates'}
                 aria-label="Duplicates workspace"
-                aria-pressed={duplicateGroupsMode && !partialClipsMode && !shootGroupsMode}
+                aria-pressed={duplicateGroupsMode && !partialClipsMode && !shootGroupsMode && !processingQueueMode}
               >
                 <CopyCheck size={17} />
               </button>
@@ -1372,11 +1396,11 @@ export default function Sidebar({
             {showClipsWorkspace && (
               <button
                 type="button"
-                className={`sidebar-rail-btn${duplicateGroupsMode && partialClipsMode && !shootGroupsMode ? ' active' : ''}`}
-                onClick={() => { setShootGroupsMode(false); setPartialClipsMode(true); setDuplicateGroupsMode(true); }}
+                className={`sidebar-rail-btn${duplicateGroupsMode && partialClipsMode && !shootGroupsMode && !processingQueueMode ? ' active' : ''}`}
+                onClick={() => { setProcessingQueueMode(false); setShootGroupsMode(false); setPartialClipsMode(true); setDuplicateGroupsMode(true); }}
                 title={partialClips !== null ? `Partial clips (${partialEntryCount})` : 'Partial clips'}
                 aria-label="Partial clips workspace"
-                aria-pressed={duplicateGroupsMode && partialClipsMode && !shootGroupsMode}
+                aria-pressed={duplicateGroupsMode && partialClipsMode && !shootGroupsMode && !processingQueueMode}
               >
                 <Scissors size={17} />
               </button>
@@ -1384,13 +1408,25 @@ export default function Sidebar({
             {showShootsWorkspace && (
               <button
                 type="button"
-                className={`sidebar-rail-btn${shootGroupsMode ? ' active' : ''}`}
-                onClick={() => { setDuplicateGroupsMode(false); setPartialClipsMode(false); setShootGroupsMode(true); }}
+                className={`sidebar-rail-btn${shootGroupsMode && !processingQueueMode ? ' active' : ''}`}
+                onClick={() => { setProcessingQueueMode(false); setDuplicateGroupsMode(false); setPartialClipsMode(false); setShootGroupsMode(true); }}
                 title={shootGroupCount > 0 ? `Photo shoots (${shootGroupCount.toLocaleString()})` : 'Photo shoots'}
                 aria-label="Photo shoots workspace"
-                aria-pressed={shootGroupsMode}
+                aria-pressed={shootGroupsMode && !processingQueueMode}
               >
                 <Image size={17} />
+              </button>
+            )}
+            {showQueueWorkspace && (
+              <button
+                type="button"
+                className={`sidebar-rail-btn${processingQueueMode ? ' active' : ''}`}
+                onClick={() => setProcessingQueueMode(true)}
+                title={queueRemainingCount > 0 ? `Processing Queue (${queueRemainingCount} pending)` : 'Processing Queue'}
+                aria-label="Processing Queue workspace"
+                aria-pressed={processingQueueMode}
+              >
+                <ListVideo size={17} />
               </button>
             )}
           </>
@@ -1568,9 +1604,9 @@ export default function Sidebar({
           <div role="group" className="workspace-switcher" aria-label="Workspace">
             <button
               type="button"
-              className={`workspace-tab${!duplicateGroupsMode && !shootGroupsMode ? ' active' : ''}`}
-              onClick={() => { setShootGroupsMode(false); setPartialClipsMode(false); setDuplicateGroupsMode(false); }}
-              aria-pressed={!duplicateGroupsMode && !shootGroupsMode}
+              className={`workspace-tab${!duplicateGroupsMode && !shootGroupsMode && !processingQueueMode ? ' active' : ''}`}
+              onClick={() => { setProcessingQueueMode(false); setShootGroupsMode(false); setPartialClipsMode(false); setDuplicateGroupsMode(false); }}
+              aria-pressed={!duplicateGroupsMode && !shootGroupsMode && !processingQueueMode}
             >
               <span className="workspace-tab-label">Library</span>
               <span className="workspace-tab-top">
@@ -1580,9 +1616,9 @@ export default function Sidebar({
             {showDuplicatesWorkspace && (
               <button
                 type="button"
-                className={`workspace-tab${duplicateGroupsMode && !partialClipsMode && !shootGroupsMode ? ' active' : ''}`}
-                onClick={() => { setShootGroupsMode(false); setPartialClipsMode(false); setDuplicateGroupsMode(true); }}
-                aria-pressed={duplicateGroupsMode && !partialClipsMode && !shootGroupsMode}
+                className={`workspace-tab${duplicateGroupsMode && !partialClipsMode && !shootGroupsMode && !processingQueueMode ? ' active' : ''}`}
+                onClick={() => { setProcessingQueueMode(false); setShootGroupsMode(false); setPartialClipsMode(false); setDuplicateGroupsMode(true); }}
+                aria-pressed={duplicateGroupsMode && !partialClipsMode && !shootGroupsMode && !processingQueueMode}
               >
                 <span className="workspace-tab-label">Duplicates</span>
                 <span className="workspace-tab-top">
@@ -1596,9 +1632,9 @@ export default function Sidebar({
             {showClipsWorkspace && (
               <button
                 type="button"
-                className={`workspace-tab${duplicateGroupsMode && partialClipsMode && !shootGroupsMode ? ' active' : ''}`}
-                onClick={() => { setShootGroupsMode(false); setPartialClipsMode(true); setDuplicateGroupsMode(true); }}
-                aria-pressed={duplicateGroupsMode && partialClipsMode && !shootGroupsMode}
+                className={`workspace-tab${duplicateGroupsMode && partialClipsMode && !shootGroupsMode && !processingQueueMode ? ' active' : ''}`}
+                onClick={() => { setProcessingQueueMode(false); setShootGroupsMode(false); setPartialClipsMode(true); setDuplicateGroupsMode(true); }}
+                aria-pressed={duplicateGroupsMode && partialClipsMode && !shootGroupsMode && !processingQueueMode}
               >
                 <span className="workspace-tab-label">Clips</span>
                 <span className="workspace-tab-top">
@@ -1612,15 +1648,33 @@ export default function Sidebar({
             {showShootsWorkspace && (
               <button
                 type="button"
-                className={`workspace-tab${shootGroupsMode ? ' active' : ''}`}
-                onClick={() => { setDuplicateGroupsMode(false); setPartialClipsMode(false); setShootGroupsMode(true); }}
-                aria-pressed={shootGroupsMode}
+                className={`workspace-tab${shootGroupsMode && !processingQueueMode ? ' active' : ''}`}
+                onClick={() => { setProcessingQueueMode(false); setDuplicateGroupsMode(false); setPartialClipsMode(false); setShootGroupsMode(true); }}
+                aria-pressed={shootGroupsMode && !processingQueueMode}
               >
                 <span className="workspace-tab-label">Shoots</span>
                 <span className="workspace-tab-top">
                   <Image size={14} aria-hidden="true" />
                   {shootGroupCount > 0 && (
                     <span className="workspace-tab-badge">{shootGroupCount.toLocaleString()}</span>
+                  )}
+                </span>
+              </button>
+            )}
+            {showQueueWorkspace && (
+              <button
+                type="button"
+                className={`workspace-tab${processingQueueMode ? ' active' : ''}`}
+                onClick={() => setProcessingQueueMode(true)}
+                aria-pressed={processingQueueMode}
+              >
+                <span className="workspace-tab-label">Queue</span>
+                <span className="workspace-tab-top">
+                  <ListVideo size={14} aria-hidden="true" />
+                  {queueTotalCount > 0 && (
+                    <span className="workspace-tab-badge">
+                      {queueRemainingCount > 0 ? queueRemainingCount.toLocaleString() : queueTotalCount.toLocaleString()}
+                    </span>
                   )}
                 </span>
               </button>

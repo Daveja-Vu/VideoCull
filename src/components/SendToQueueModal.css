@@ -1,0 +1,119 @@
+.send-queue-modal {
+  width: min(620px, 94vw);
+}
+
+.send-queue-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 20px 18px;
+}
+
+.send-queue-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-primary);
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-elevated, rgba(255, 255, 255, 0.04));
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+}
+
+.send-queue-muted {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.send-queue-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.3);
+  color: #fbbf24;
+  font-size: 12px;
+}
+
+.send-queue-notice-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.send-queue-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.send-queue-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.send-queue-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.send-queue-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  font-size: 11px;
+}
+
+.send-queue-field select,
+.send-queue-field input[type="text"] {
+  padding: 7px 9px;
+  font-size: 13px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color, rgba(255, 255, 255, 0.14));
+  background: var(--bg-input, rgba(0, 0, 0, 0.25));
+  color: var(--text-primary);
+}
+
+.send-queue-path-row {
+  display: flex;
+  gap: 6px;
+}
+
+.send-queue-path-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.send-queue-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.send-queue-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+}
+
+.send-queue-footer .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}

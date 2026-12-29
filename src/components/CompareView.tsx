@@ -114,6 +114,8 @@ export default function CompareView() {
   const videosById = useStore((s) => s.videosById);
   const setVideoStatus = useStore((s) => s.setVideoStatus);
   const applyStatusEdits = useStore((s) => s.applyStatusEdits);
+  const setProcessingQueue = useStore((s) => s.setProcessingQueue);
+  const replaceVideoWithEncoded = useStore((s) => s.replaceVideoWithEncoded);
   const pushToast = useStore((s) => s.pushToast);
   const globalMute = useStore((s) => s.settings.globalMute);
   const compatEnabled = useStore((s) => s.settings.features.compatibilityCheck);
@@ -215,9 +217,15 @@ export default function CompareView() {
 
   const lookupVideo = useCallback((id: string | null): Video | null => {
     if (!id) return null;
+    if (compareSession?.externalVideos?.[id]) return compareSession.externalVideos[id];
     if (videosById[id]) return videosById[id];
     return videos.find((v) => v.id === id) ?? null;
-  }, [videos, videosById]);
+  }, [compareSession?.externalVideos, videos, videosById]);
+
+  const isProcessingCompare = Boolean(compareSession?.processingJobId);
+  const isSampleCompare = Boolean(compareSession?.isSampleCompare);
+  const [renameToOriginalStem, setRenameToOriginalStem] = useState(true);
+  const [applyingProcessingDecision, setApplyingProcessingDecision] = useState(false);
 
   const videoA = lookupVideo(paneAId);
   const videoB = lookupVideo(paneBId);
@@ -241,6 +249,11 @@ export default function CompareView() {
   const maxDuration = useMemo(() => (
     Math.max(durationA ?? 0, durationB ?? 0)
   ), [durationA, durationB]);
+
+  const sampleStartA = isSampleCompare ? (compareSession?.initialTimeSecs ?? 0) : 0;
+  const sampleWindowDuration = isSampleCompare ? (durationB ?? 10) : maxDuration;
+  const scrubMin = isSampleCompare ? sampleStartA : 0;
+  const scrubMax = isSampleCompare ? sampleStartA + sampleWindowDuration : (maxDuration || 1);
 
   const winners = useMemo(() => (
     videoA && videoB ? resolveCompareWinners(videoA, videoB) : null
@@ -312,7 +325,9 @@ export default function CompareView() {
     const offset = options?.offset ?? offsetBSecsRef.current;
     const pausedAfterSeek = options?.forcePaused ?? isPausedRef.current;
     const ensureMounted = options?.ensureMounted ?? true;
-    const clampedA = Math.max(0, maxDuration > 0 ? Math.min(maxDuration, nextTimeA) : nextTimeA);
+    const minBound = isSampleCompare ? sampleStartA : 0;
+    const maxBound = isSampleCompare ? sampleStartA + sampleWindowDuration : (maxDuration > 0 ? maxDuration : nextTimeA);
+    const clampedA = Math.max(minBound, Math.min(maxBound, nextTimeA));
     sharedTimeRef.current = clampedA;
     setSharedTime(clampedA);
 
@@ -344,11 +359,22 @@ export default function CompareView() {
     if (!pausedAfterSeek) {
       tryStartBothIfReady();
     }
-  }, [anyPlayable, applyTimeToSide, canPlayA, canPlayB, durationA, durationB, maxDuration, tryStartBothIfReady]);
+  }, [anyPlayable, applyTimeToSide, canPlayA, canPlayB, durationA, durationB, isSampleCompare, maxDuration, sampleStartA, sampleWindowDuration, tryStartBothIfReady]);
 
   const toggleSyncPlay = useCallback(() => {
     if (!anyPlayable) return;
     if (!isPlayingRef.current) {
+      if (!bothPlayable && videoA && videoB) {
+        const unplayable = !canPlayA ? videoA : videoB;
+        const playableLabel = !canPlayA
+          ? (compareSession?.paneLabels?.b ?? 'B')
+          : (compareSession?.paneLabels?.a ?? 'A');
+        pushToast({
+          title: `Playing ${playableLabel} only`,
+          detail: `${unplayable.filename} uses an unsupported codec for built-in playback — use "Open externally" to view it.`,
+          kind: 'info',
+        });
+      }
       pendingSeekRef.current = { a: false, b: false };
       readySidesRef.current = { a: false, b: false };
       isPlayingRef.current = true;
@@ -362,6 +388,14 @@ export default function CompareView() {
     if (isPausedRef.current) {
       isPausedRef.current = false;
       setIsPaused(false);
+      if (isSampleCompare) {
+        const sampleStartA = compareSession?.initialTimeSecs ?? 0;
+        const sampleDur = (elB?.duration && Number.isFinite(elB.duration) ? elB.duration : durationB) ?? 10;
+        if (sharedTimeRef.current >= sampleStartA + sampleDur - 0.15) {
+          seekBoth(sampleStartA, { forcePaused: false, ensureMounted: false });
+          return;
+        }
+      }
       tryStartBothIfReady();
     } else {
       isPausedRef.current = true;
@@ -369,7 +403,7 @@ export default function CompareView() {
       elA?.pause();
       elB?.pause();
     }
-  }, [anyPlayable, canPlayA, canPlayB, tryStartBothIfReady]);
+  }, [anyPlayable, bothPlayable, canPlayA, canPlayB, compareSession?.initialTimeSecs, compareSession?.paneLabels?.a, compareSession?.paneLabels?.b, durationB, isSampleCompare, pushToast, seekBoth, tryStartBothIfReady, videoA, videoB]);
 
   const stepFrames = useCallback((direction: -1 | 1) => {
     if (!anyPlayable) return;
@@ -476,6 +510,12 @@ export default function CompareView() {
         const synced = computeSyncedTimeB(tA, offsetBSecsRef.current, elB.duration || durationB);
         if (!synced.inRange) {
           if (!elB.paused) elB.pause();
+          if (isSampleCompare && isPlayingRef.current && !isPausedRef.current) {
+            el.pause();
+            isPausedRef.current = true;
+            setIsPaused(true);
+            return;
+          }
           if (shouldCorrectDrift(elB.currentTime, synced.targetTime, DRIFT_THRESHOLD_SECS)) {
             applyTimeToSide('b', elB, synced.targetTime, durationB);
           }
@@ -495,10 +535,17 @@ export default function CompareView() {
       sharedTimeRef.current = nextShared;
       setSharedTime(nextShared);
     }
-  }, [applyTimeToSide, canPlayA, canPlayB, durationB]);
+  }, [applyTimeToSide, canPlayA, canPlayB, durationB, isSampleCompare]);
 
   const handleMasterEnded = useCallback((side: 'a' | 'b', el: HTMLVideoElement) => {
     if (isPausedRef.current) return;
+    if (isSampleCompare && side === 'b') {
+      videoARef.current?.pause();
+      videoBRef.current?.pause();
+      isPausedRef.current = true;
+      setIsPaused(true);
+      return;
+    }
     if (side === 'a') {
       const elB = videoBRef.current;
       const durB = elB?.duration || durationB;
@@ -516,7 +563,7 @@ export default function CompareView() {
       const synced = computeSyncedTimeB(0, offsetBSecsRef.current, videoBRef.current.duration || durationB);
       if (synced.inRange || !canPlayA) void videoBRef.current.play().catch(() => {});
     }
-  }, [canPlayA, canPlayB, durationA, durationB, seekBoth]);
+  }, [canPlayA, canPlayB, durationA, durationB, isSampleCompare, seekBoth]);
 
   const validDuplicateGroups = useMemo(
     () => duplicateGroups.filter((group) => group.videoIds.filter((id) => Boolean(videosById[id])).length >= 2),
@@ -602,6 +649,69 @@ export default function CompareView() {
     }
   }, [applyStatusEdits, canGoNextGroup, closeCompare, currentDuplicateGroupIndex, isPhotoCompare, openDuplicateGroupAt, pushToast, videoA, videoB]);
 
+  const handleProcessingDecision = useCallback(async (decision: 'keep_original' | 'keep_both' | 'keep_encoded') => {
+    const jobId = compareSession?.processingJobId;
+    if (!jobId || !videoA || !videoB || !window.electronAPI?.processingApplyDecision || applyingProcessingDecision) return;
+    setApplyingProcessingDecision(true);
+    try {
+      const res = await window.electronAPI.processingApplyDecision(jobId, decision, {
+        renameToOriginalStem: decision === 'keep_encoded' ? renameToOriginalStem : false,
+      });
+      if (res.queue) setProcessingQueue(res.queue);
+      if (!res.ok) {
+        pushToast({
+          title: 'Could not apply decision',
+          detail: res.error || 'Operation failed',
+          kind: 'error',
+        });
+        return;
+      }
+      if (decision === 'keep_encoded') {
+        if (res.encodedVideo) {
+          replaceVideoWithEncoded(videoA.path, res.encodedVideo);
+        }
+        pushToast({
+          title: 'Kept encoded video · Trashed original',
+          detail: res.renamed
+            ? `Renamed to ${res.encodedVideo?.filename || videoA.filename}; rating & favorites preserved (Keep cleared).`
+            : 'Original moved to Trash; rating & favorites preserved (Keep cleared).',
+          kind: 'success',
+        });
+      } else if (decision === 'keep_original') {
+        pushToast({
+          title: 'Kept original · Trashed encoded output',
+          detail: videoB.filename,
+          kind: 'info',
+        });
+      } else {
+        pushToast({
+          title: 'Kept both files',
+          detail: `${videoA.filename} and ${videoB.filename}`,
+          kind: 'success',
+        });
+      }
+      closeCompare();
+    } catch (err) {
+      pushToast({
+        title: 'Could not apply decision',
+        detail: err instanceof Error ? err.message : String(err),
+        kind: 'error',
+      });
+    } finally {
+      setApplyingProcessingDecision(false);
+    }
+  }, [
+    applyingProcessingDecision,
+    closeCompare,
+    compareSession?.processingJobId,
+    pushToast,
+    renameToOriginalStem,
+    replaceVideoWithEncoded,
+    setProcessingQueue,
+    videoA,
+    videoB,
+  ]);
+
   useEffect(() => {
     if (!compareSession) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -644,23 +754,26 @@ export default function CompareView() {
         }
         return;
       }
-      if (videoA && videoB) {
+      if (videoA && videoB && !isSampleCompare) {
         if (matchesKeybind(event, keyCompareKeepA)) {
           event.preventDefault();
           event.stopPropagation();
-          handlePairDecision(videoA, videoB);
+          if (isProcessingCompare) void handleProcessingDecision('keep_original');
+          else handlePairDecision(videoA, videoB);
           return;
         }
         if (matchesKeybind(event, keyCompareKeepBoth)) {
           event.preventDefault();
           event.stopPropagation();
-          handleKeepBoth();
+          if (isProcessingCompare) void handleProcessingDecision('keep_both');
+          else handleKeepBoth();
           return;
         }
         if (matchesKeybind(event, keyCompareKeepB)) {
           event.preventDefault();
           event.stopPropagation();
-          handlePairDecision(videoB, videoA);
+          if (isProcessingCompare) void handleProcessingDecision('keep_encoded');
+          else handlePairDecision(videoB, videoA);
           return;
         }
         const hoveredSide = hoveredSideRef.current;
@@ -670,7 +783,8 @@ export default function CompareView() {
           if (matchesKeybind(event, keyKeep)) {
             event.preventDefault();
             event.stopPropagation();
-            handlePairDecision(hoveredVideo, otherVideo);
+            if (isProcessingCompare) void handleProcessingDecision(hoveredSide === 'a' ? 'keep_original' : 'keep_encoded');
+            else handlePairDecision(hoveredVideo, otherVideo);
             return;
           }
           if (matchesKeybind(event, keyDelete)) {
@@ -759,6 +873,46 @@ export default function CompareView() {
     videoB,
   ]);
 
+  const getThumbnailSeekTime = useCallback((video: Video, index: number): number => {
+    const exact = video.thumbSeekSecs?.[index];
+    if (typeof exact === 'number' && Number.isFinite(exact) && exact >= 0) {
+      return exact;
+    }
+    const dur = video.durationSecs ?? maxDuration ?? 0;
+    const count = video.thumbnails.length;
+    if (dur > 0 && count > 0) {
+      return Math.max(0, Math.min(dur, ((index + 0.5) / count) * dur));
+    }
+    return 0;
+  }, [maxDuration]);
+
+  const startSyncPlayAt = useCallback((side: 'a' | 'b', frameTimeSecs: number) => {
+    if (!anyPlayable) return;
+    if (isSampleCompare) {
+      sharedTimeRef.current = sampleStartA;
+      setSharedTime(sampleStartA);
+      pendingSeekRef.current = { a: false, b: false };
+      readySidesRef.current = { a: false, b: false };
+      isPlayingRef.current = true;
+      isPausedRef.current = false;
+      setIsPlaying(true);
+      setIsPaused(false);
+      return;
+    }
+    const targetA = side === 'b'
+      ? Math.max(0, frameTimeSecs - offsetBSecsRef.current)
+      : Math.max(0, frameTimeSecs);
+    const clampedA = maxDuration > 0 ? Math.min(maxDuration, targetA) : targetA;
+    sharedTimeRef.current = clampedA;
+    setSharedTime(clampedA);
+    pendingSeekRef.current = { a: false, b: false };
+    readySidesRef.current = { a: false, b: false };
+    isPlayingRef.current = true;
+    isPausedRef.current = false;
+    setIsPlaying(true);
+    setIsPaused(false);
+  }, [anyPlayable, isSampleCompare, maxDuration, sampleStartA]);
+
   if (!compareSession || !videoA || !videoB || !winners) return null;
 
   const renderPane = (
@@ -793,7 +947,7 @@ export default function CompareView() {
         onMouseLeave={() => { if (hoveredSideRef.current === side) hoveredSideRef.current = null; }}
       >
         <div className="compare-pane-bar">
-          <span className="compare-pane-tag">{side.toUpperCase()}</span>
+          <span className="compare-pane-tag">{compareSession.paneLabels?.[side] ?? side.toUpperCase()}</span>
           {candidates.length >= 3 ? (
             <select
               className="compare-pane-select"
@@ -872,9 +1026,30 @@ export default function CompareView() {
               onCanPlay={() => handleCanPlay(side)}
               onEnded={(event) => handleMasterEnded(side, event.currentTarget)}
             />
+          ) : !isPlaying && playable && (isSampleCompare || (video.thumbnails.length === 0 && !video.osThumbnail)) ? (
+            <video
+              key={`${side}:preview:${video.id}`}
+              className="compare-video"
+              src={videoUrlFor(video)}
+              preload="metadata"
+              muted
+              playsInline
+              style={{ cursor: 'pointer' }}
+              title={isSampleCompare ? 'Click to play 10s sample' : 'Click to start synced playback'}
+              onLoadedMetadata={isSampleCompare && side === 'a' && sampleStartA > 0
+                ? (event) => { event.currentTarget.currentTime = sampleStartA; }
+                : undefined}
+              onClick={() => startSyncPlayAt(side, 0)}
+            />
           ) : (
             <>
-              <ThumbnailStrip thumbnails={video.thumbnails} osThumbnail={video.osThumbnail} compact />
+              <ThumbnailStrip
+                thumbnails={video.thumbnails}
+                osThumbnail={video.osThumbnail}
+                compact
+                onFrameClick={anyPlayable ? (index) => startSyncPlayAt(side, getThumbnailSeekTime(video, index)) : undefined}
+                frameTitle={anyPlayable ? (index) => (isSampleCompare ? 'Play 10s sample' : `Play both from ${formatDuration(getThumbnailSeekTime(video, index))}`) : undefined}
+              />
               {!playable && (
                 <div className="compare-unsupported-overlay">
                   <span>Unsupported codec for built-in playback</span>
@@ -995,19 +1170,19 @@ export default function CompareView() {
       <footer className="compare-footer">
         {!isPhotoCompare && (
           <div className="compare-scrub-row">
-            <span className="compare-time-label">{formatDuration(sharedTime)}</span>
+            <span className="compare-time-label">{formatDuration(Math.max(0, sharedTime - scrubMin))}</span>
             <input
               type="range"
               className="compare-scrub-slider"
               aria-label="Synchronized seek"
-              min={0}
-              max={maxDuration || 1}
+              min={scrubMin}
+              max={scrubMax}
               step={0.1}
-              value={Math.min(sharedTime, maxDuration || 1)}
-              disabled={!anyPlayable || maxDuration <= 0}
+              value={Math.max(scrubMin, Math.min(sharedTime, scrubMax))}
+              disabled={!anyPlayable || sampleWindowDuration <= 0}
               onChange={(event) => seekBoth(Number(event.target.value))}
             />
-            <span className="compare-time-label">{formatDuration(maxDuration)}</span>
+            <span className="compare-time-label">{formatDuration(sampleWindowDuration)}</span>
           </div>
         )}
 
@@ -1022,7 +1197,11 @@ export default function CompareView() {
               title={anyPlayable ? 'Play or pause synchronized playback (Space)' : 'Built-in playback unavailable for both files'}
             >
               {isPlaying && !isPaused ? <Pause size={14} /> : <Play size={14} />}
-              <span>{isPlaying && !isPaused ? 'Pause both' : 'Sync play'}</span>
+              <span>
+                {isPlaying && !isPaused
+                  ? (bothPlayable ? 'Pause both' : 'Pause')
+                  : (bothPlayable ? 'Sync play' : `Play ${canPlayA ? (compareSession.paneLabels?.a ?? 'A') : (compareSession.paneLabels?.b ?? 'B')} only`)}
+              </span>
             </button>
 
             <button
@@ -1117,32 +1296,87 @@ export default function CompareView() {
           )}
 
           <div className="compare-decisions">
-            <button
-              type="button"
-              className="compare-decision-btn keep-a"
-              onClick={() => handlePairDecision(videoA, videoB)}
-              title={`Keep A · Delete B (${formatKeybind(keyCompareKeepA)})`}
-            >
-              {compareSession.suggestedKeeperId === videoA.id && <Check size={14} />}
-              Keep A · Delete B
-            </button>
-            <button
-              type="button"
-              className="compare-decision-btn keep-both"
-              onClick={handleKeepBoth}
-              title={`Keep Both (${formatKeybind(keyCompareKeepBoth)})`}
-            >
-              Keep Both
-            </button>
-            <button
-              type="button"
-              className="compare-decision-btn keep-b"
-              onClick={() => handlePairDecision(videoB, videoA)}
-              title={`Keep B · Delete A (${formatKeybind(keyCompareKeepB)})`}
-            >
-              {compareSession.suggestedKeeperId === videoB.id && <Check size={14} />}
-              Keep B · Delete A
-            </button>
+            {isSampleCompare ? (
+              <button
+                type="button"
+                className="compare-decision-btn keep-both"
+                onClick={closeCompare}
+                title="Close 10-second sample preview (Esc)"
+              >
+                Close Sample Preview
+              </button>
+            ) : isProcessingCompare ? (
+              <>
+                <button
+                  type="button"
+                  className="compare-decision-btn keep-a"
+                  disabled={applyingProcessingDecision}
+                  onClick={() => void handleProcessingDecision('keep_original')}
+                  title={`Keep Original · Trash Encoded (${formatKeybind(keyCompareKeepA)})`}
+                >
+                  Keep Original · Trash Encoded
+                </button>
+                <button
+                  type="button"
+                  className="compare-decision-btn keep-both"
+                  disabled={applyingProcessingDecision}
+                  onClick={() => void handleProcessingDecision('keep_both')}
+                  title={`Keep Both (${formatKeybind(keyCompareKeepBoth)})`}
+                >
+                  Keep Both
+                </button>
+                <button
+                  type="button"
+                  className="compare-decision-btn keep-b"
+                  disabled={applyingProcessingDecision}
+                  onClick={() => void handleProcessingDecision('keep_encoded')}
+                  title={`Keep Encoded · Trash Original (${formatKeybind(keyCompareKeepB)})`}
+                >
+                  <Check size={14} />
+                  Keep Encoded · Trash Original
+                </button>
+                <label
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, color: 'var(--text-secondary)', marginLeft: 4, cursor: 'pointer', whiteSpace: 'nowrap' }}
+                  title="Rename the encoded file to match the original filename (keeping the new extension) when trashing the original"
+                >
+                  <input
+                    type="checkbox"
+                    checked={renameToOriginalStem}
+                    onChange={(e) => setRenameToOriginalStem(e.target.checked)}
+                  />
+                  <span>Rename to original</span>
+                </label>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="compare-decision-btn keep-a"
+                  onClick={() => handlePairDecision(videoA, videoB)}
+                  title={`Keep A · Delete B (${formatKeybind(keyCompareKeepA)})`}
+                >
+                  {compareSession.suggestedKeeperId === videoA.id && <Check size={14} />}
+                  Keep A · Delete B
+                </button>
+                <button
+                  type="button"
+                  className="compare-decision-btn keep-both"
+                  onClick={handleKeepBoth}
+                  title={`Keep Both (${formatKeybind(keyCompareKeepBoth)})`}
+                >
+                  Keep Both
+                </button>
+                <button
+                  type="button"
+                  className="compare-decision-btn keep-b"
+                  onClick={() => handlePairDecision(videoB, videoA)}
+                  title={`Keep B · Delete A (${formatKeybind(keyCompareKeepB)})`}
+                >
+                  {compareSession.suggestedKeeperId === videoB.id && <Check size={14} />}
+                  Keep B · Delete A
+                </button>
+              </>
+            )}
           </div>
 
           {!isPhotoCompare && (
