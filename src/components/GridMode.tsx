@@ -16,6 +16,7 @@ import type { ListImperativeAPI, RowComponentProps } from 'react-window';
 import { FOLDER_HOTKEY_SLOTS, type FolderHotkeySlot, type FolderSortField, type GridViewMode, type Video } from '../types';
 import useStore, { hasActiveFilters, hasNonSearchFilters, runWithUndoAction } from '../store';
 import useActiveValue from '../hooks/useActiveValue';
+import ModalDialog from './ModalDialog';
 import {
   LIST_COLUMNS,
   LIST_SCROLLBAR_GUTTER,
@@ -1685,6 +1686,34 @@ export default function GridMode({ onReviewFolder, onRegenerateThumbnails, onCom
     });
   }, [contextMenuFolder, handleCopyPath, onRegenerateThumbnails, onReviewFolder, persistCurrentScroll, resetEverything, setFolderFilter, setVideoStatusesBatch, videosById]);
 
+  const [renameTarget, setRenameTarget] = useState<Video | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [renamingBusy, setRenamingBusy] = useState(false);
+
+  const openGridRename = useCallback((target: Video) => {
+    const dot = target.filename.lastIndexOf('.');
+    setRenameDraft(dot > 0 ? target.filename.slice(0, dot) : target.filename);
+    setRenameTarget(target);
+  }, []);
+
+  const handleGridRenameSubmit = useCallback(async () => {
+    if (!renameTarget || renamingBusy) return;
+    const trimmed = renameDraft.trim();
+    if (!trimmed) return;
+    setRenamingBusy(true);
+    try {
+      const res = await useStore.getState().renameVideoFile(renameTarget.id, trimmed);
+      if (res.ok) {
+        setRenameTarget(null);
+        pushToast({ title: 'Renamed file', detail: res.newFilename || trimmed, kind: 'success' });
+      } else {
+        pushToast({ title: 'Could not rename file', detail: res.error || 'Rename failed.', kind: 'error' });
+      }
+    } finally {
+      setRenamingBusy(false);
+    }
+  }, [pushToast, renameDraft, renameTarget, renamingBusy]);
+
   const videoContextMenuItems = useMemo(() => {
     if (!contextMenuVideo) return [];
     const selectedIds = useStore.getState().gridSelectionIds;
@@ -1703,6 +1732,7 @@ export default function GridMode({ onReviewFolder, onRegenerateThumbnails, onCom
       onReveal: () => {
         revealInExplorer(contextMenuVideo.path);
       },
+      onRename: !contextMenuVideo.offline ? () => openGridRename(contextMenuVideo) : undefined,
       onSendToQueue: hasVideoTarget ? () => {
         useStore.getState().openSendToQueueModal(targetVideos);
       } : undefined,
@@ -1715,7 +1745,7 @@ export default function GridMode({ onReviewFolder, onRegenerateThumbnails, onCom
         void handleCopyPath(contextMenuVideo.path);
       },
     });
-  }, [contextMenuVideo, handleCardPlay, handleCopyPath, onRegenerateThumbnails, resetEverything, setVideoStatusesBatch, videosById]);
+  }, [contextMenuVideo, handleCardPlay, handleCopyPath, onRegenerateThumbnails, openGridRename, resetEverything, setVideoStatusesBatch, videosById]);
 
   const listHeight = Math.max(
     0,
@@ -2114,6 +2144,64 @@ export default function GridMode({ onReviewFolder, onRegenerateThumbnails, onCom
           }}
         />
       )}
+
+      <ModalDialog
+        open={Boolean(renameTarget)}
+        onClose={() => { if (!renamingBusy) setRenameTarget(null); }}
+        ariaLabelledBy="grid-rename-title"
+        className="dialog-window send-queue-modal"
+      >
+        <div className="dialog-header">
+          <h2 id="grid-rename-title">Rename File</h2>
+          <button
+            type="button"
+            className="dialog-close-btn"
+            onClick={() => { if (!renamingBusy) setRenameTarget(null); }}
+            aria-label="Close"
+          >
+            <X size={16} />
+          </button>
+        </div>
+        <div className="send-queue-body">
+          <label className="send-queue-field">
+            <span>New filename</span>
+            <div className="send-queue-path-row" style={{ alignItems: 'center' }}>
+              <input
+                type="text"
+                autoFocus
+                value={renameDraft}
+                disabled={renamingBusy}
+                onFocus={(e) => e.currentTarget.select()}
+                onChange={(e) => setRenameDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleGridRenameSubmit();
+                  }
+                }}
+              />
+              {renameTarget && renameTarget.filename.lastIndexOf('.') > 0 && (
+                <span style={{ fontSize: 13, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
+                  {renameTarget.filename.slice(renameTarget.filename.lastIndexOf('.'))}
+                </span>
+              )}
+            </div>
+          </label>
+          <div className="send-queue-footer">
+            <button type="button" className="btn btn-ghost" disabled={renamingBusy} onClick={() => setRenameTarget(null)}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={renamingBusy || !renameDraft.trim()}
+              onClick={() => void handleGridRenameSubmit()}
+            >
+              {renamingBusy ? 'Renaming…' : 'Rename'}
+            </button>
+          </div>
+        </div>
+      </ModalDialog>
     </div>
   );
 }

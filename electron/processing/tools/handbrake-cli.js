@@ -339,7 +339,13 @@ const handbrakeCliTool = {
 
   /**
    * Builds the HandBrakeCLI argument list for a job + profile.
-   * @param {{ sourcePath: string, sampleStartSec?: number | null, sampleDurationSec?: number | null }} job
+   * @param {{
+   *   sourcePath: string,
+   *   clipStartSecs?: number | null,
+   *   clipEndSecs?: number | null,
+   *   sampleStartSec?: number | null,
+   *   sampleDurationSec?: number | null,
+   * }} job
    * @param {any} profile
    * @param {string} tempOutputPath
    * @param {{ encoders?: string[], guiPresetsFile?: string | null, platform?: string }} [capabilities]
@@ -421,8 +427,16 @@ const handbrakeCliTool = {
       codecLabel = profile.videoCodec || 'hevc';
     }
 
-    // Optional 10-second sample slice
-    if (Number.isFinite(Number(job.sampleDurationSec)) && Number(job.sampleDurationSec) > 0) {
+    // Optional single-clip trim range OR 10-second sample slice
+    if (
+      Number.isFinite(Number(job.clipEndSecs))
+      && Number(job.clipEndSecs) > (Number(job.clipStartSecs) || 0)
+    ) {
+      const startSec = Math.max(0, Number(job.clipStartSecs) || 0);
+      const durSec = Math.max(0.1, Number(job.clipEndSecs) - startSec);
+      const fmt = (/** @type {number} */ v) => String(Math.round(v * 1000) / 1000);
+      args.push('--start-at', `seconds:${fmt(startSec)}`, '--stop-at', `seconds:${fmt(durSec)}`);
+    } else if (Number.isFinite(Number(job.sampleDurationSec)) && Number(job.sampleDurationSec) > 0) {
       const startSec = Math.max(0, Math.floor(Number(job.sampleStartSec) || 0));
       const durSec = Math.max(1, Math.floor(Number(job.sampleDurationSec)));
       args.push('--start-at', `seconds:${startSec}`, '--stop-at', `seconds:${durSec}`);

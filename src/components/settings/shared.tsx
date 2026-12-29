@@ -29,6 +29,7 @@ export const sourceCodeUrl = (version: string) => `${PRODUCT.repository.url}/tre
 export const FEATURE_TOGGLES = [
   { key: 'ratings', label: '5-star rating', description: 'Rating controls on video cards and in Review.' },
   { key: 'favorites', label: 'Favorites', description: 'A heart toggle on each video and a favorites filter.' },
+  { key: 'bookmarks', label: 'Bookmarks', description: 'Timestamp bookmark button, chips, and B hotkey in Review.' },
 ] as const satisfies ReadonlyArray<{
   key: typeof OPTIONAL_FEATURE_KEYS[number];
   label: string;
@@ -85,6 +86,7 @@ const STATIC_SEARCH_ITEMS: SettingsSearchItem[] = [
   { tab: 'view', tabLabel: 'Grid & review', section: 'Review mode', label: 'Photo Spacebar action', keywords: 'photo fullscreen external viewer spacebar' },
   { tab: 'view', tabLabel: 'Grid & review', section: 'Optional features', label: '5-star rating', keywords: 'stars score' },
   { tab: 'view', tabLabel: 'Grid & review', section: 'Optional features', label: 'Favorites', keywords: 'heart bookmark' },
+  { tab: 'view', tabLabel: 'Grid & review', section: 'Optional features', label: 'Bookmarks', keywords: 'timestamp marker review b key' },
   { tab: 'library', tabLabel: 'Library & cache', section: 'Scanning', label: 'Follow symbolic links and junctions', keywords: 'symlink link experimental' },
   { tab: 'library', tabLabel: 'Library & cache', section: 'Cache', label: 'Cache storage', keywords: 'centralised per-drive distributed sqlite folder location' },
   { tab: 'library', tabLabel: 'Library & cache', section: 'Cache', label: 'Auto-clean stale cache after scans', keywords: 'prune missing deleted cleanup' },

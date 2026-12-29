@@ -50,6 +50,7 @@ export default function ProcessingQueueView({ onOpenProcessingSettings }: Proces
   const refreshProcessingState = useStore((s) => s.refreshProcessingState);
   const openCompare = useStore((s) => s.openCompare);
   const replaceVideoWithEncoded = useStore((s) => s.replaceVideoWithEncoded);
+  const addKeptEncodedToLibrary = useStore((s) => s.addKeptEncodedToLibrary);
   const pushToast = useStore((s) => s.pushToast);
 
   const [logModalJob, setLogModalJob] = useState<ProcessingJob | null>(null);
@@ -63,6 +64,10 @@ export default function ProcessingQueueView({ onOpenProcessingSettings }: Proces
   const [bulkRename, setBulkRename] = useState(true);
   const [bulkDiscardSkipped, setBulkDiscardSkipped] = useState(false);
   const [bulkApplying, setBulkApplying] = useState(false);
+
+  // Explicit "Trash Original Movie" confirmation for separate-clip splits
+  const [trashOriginalTarget, setTrashOriginalTarget] = useState<{ sourcePath: string; sourceFilename: string; keptClipCount: number } | null>(null);
+  const [trashingOriginal, setTrashingOriginal] = useState(false);
 
   useEffect(() => {
     void refreshProcessingState();
@@ -181,14 +186,21 @@ export default function ProcessingQueueView({ onOpenProcessingSettings }: Proces
       };
 
       const encodedVideo = res.encodedVideo;
+      const isSingleClipTrim = job.clipStartSecs != null && job.clipEndSecs != null && !job.combinedClips;
       openCompare(originalVideo.id, encodedVideo.id, {
         externalVideos: {
           [originalVideo.id]: originalVideo,
           [encodedVideo.id]: encodedVideo,
         },
         processingJobId: job.id,
-        paneLabels: { a: 'Original', b: 'Encoded' },
-        title: `Compare: ${job.sourceFilename}`,
+        isSeparateClipCompare: Boolean(job.isSeparateClip),
+        isClipWindowCompare: isSingleClipTrim,
+        ...(isSingleClipTrim ? {
+          initialTimeSecs: job.clipStartSecs!,
+          initialOffsetBSecs: -job.clipStartSecs!,
+        } : {}),
+        paneLabels: { a: 'Original', b: job.clipLabel || 'Encoded' },
+        title: `Compare: ${job.sourceFilename}${job.clipLabel ? ` (${job.clipLabel})` : ''}`,
       });
     } catch (err) {
       pushToast({
@@ -201,12 +213,12 @@ export default function ProcessingQueueView({ onOpenProcessingSettings }: Proces
     }
   };
 
-  const handleQuickDecision = async (job: ProcessingJob, decision: 'keep_encoded' | 'keep_original') => {
+  const handleQuickDecision = async (job: ProcessingJob, decision: 'keep_encoded' | 'keep_original' | 'keep_both') => {
     if (!window.electronAPI?.processingApplyDecision || busyJobId) return;
     setBusyJobId(job.id);
     try {
       const res = await window.electronAPI.processingApplyDecision(job.id, decision, {
-        renameToOriginalStem: decision === 'keep_encoded',
+        renameToOriginalStem: decision === 'keep_encoded' && !job.isSeparateClip,
       });
       if (res.queue) setProcessingQueue(res.queue);
       if (!res.ok) {
@@ -220,15 +232,54 @@ export default function ProcessingQueueView({ onOpenProcessingSettings }: Proces
           detail: res.renamed ? `Renamed to ${res.encodedVideo?.filename || job.sourceFilename}` : job.sourceFilename,
           kind: 'success',
         });
+      } else if (decision === 'keep_both') {
+        if (res.encodedVideo) addKeptEncodedToLibrary(res.encodedVideo);
+        pushToast({
+          title: job.isSeparateClip ? 'Clip kept (original untouched)' : 'Kept both files',
+          detail: job.clipLabel ? `${job.clipLabel} — ${job.sourceFilename}` : job.sourceFilename,
+          kind: 'success',
+        });
       } else {
         pushToast({
-          title: 'Discarded encoded output',
+          title: job.isSeparateClip ? 'Discarded clip' : 'Discarded encoded output',
           detail: 'Moved encoded file to Trash.',
           kind: 'info',
         });
       }
     } finally {
       setBusyJobId(null);
+    }
+  };
+
+  const handleConfirmTrashOriginal = async () => {
+    if (!trashOriginalTarget || trashingOriginal || !window.electronAPI?.batchDelete) return;
+    setTrashingOriginal(true);
+    try {
+      const res = await window.electronAPI.batchDelete([trashOriginalTarget.sourcePath]);
+      const first = res?.[0];
+      if (first?.success) {
+        // Remove the trashed original from the loaded Library if present
+        const state = useStore.getState();
+        const origVideo = state.videos.find((v) => v.path === trashOriginalTarget.sourcePath);
+        if (origVideo) {
+          state.removeDeletedVideos([origVideo.id]);
+        }
+        pushToast({
+          title: 'Original moved to Trash',
+          detail: `${trashOriginalTarget.sourceFilename} trashed; your ${trashOriginalTarget.keptClipCount} clips remain untouched.`,
+          kind: 'success',
+        });
+        setTrashOriginalTarget(null);
+      } else {
+        pushToast({
+          title: 'Could not trash original',
+          detail: first?.error || 'File may already have been moved or deleted.',
+          kind: 'warning',
+        });
+        setTrashOriginalTarget(null);
+      }
+    } finally {
+      setTrashingOriginal(false);
     }
   };
 
@@ -251,7 +302,9 @@ export default function ProcessingQueueView({ onOpenProcessingSettings }: Proces
   };
 
   const hasFinished = summary.completedCount + summary.failedCount + summary.cancelledCount > 0;
-  const unresolvedCompleted = jobs.filter((j) => j.status === 'completed' && !j.resolution);
+  // Separate-clip jobs are excluded from Bulk Keep Encoded so keeping Clip 1 never accidentally trashes the full original.
+  const unresolvedCompleted = jobs.filter((j) => j.status === 'completed' && !j.resolution && !j.isSeparateClip);
+  const unresolvedSeparateClips = jobs.filter((j) => j.status === 'completed' && !j.resolution && j.isSeparateClip);
   const bulkMatchedJobs = unresolvedCompleted.filter((j) => {
     if (bulkCriteria === 'all') return true;
     if (bulkCriteria === 'smaller') return j.sizeDelta ? !j.sizeDelta.isLarger : true;
@@ -318,6 +371,41 @@ export default function ProcessingQueueView({ onOpenProcessingSettings }: Proces
     }
   };
 
+  const handleKeepAllClips = async () => {
+    if (!window.electronAPI?.processingApplyDecision || bulkApplying || unresolvedSeparateClips.length === 0) return;
+    setBulkApplying(true);
+    let keptCount = 0;
+    const addedVideos: Video[] = [];
+    try {
+      for (const job of unresolvedSeparateClips) {
+        const res = await window.electronAPI.processingApplyDecision(job.id, 'keep_both');
+        if (res.queue) setProcessingQueue(res.queue);
+        if (res.ok) {
+          keptCount += 1;
+          if (res.encodedVideo) {
+            const added = addKeptEncodedToLibrary(res.encodedVideo, { skipThumbnailGen: true });
+            if (added) addedVideos.push(added);
+          }
+        }
+      }
+      if (addedVideos.length > 0 && window.electronAPI?.generateThumbnails) {
+        const rootDir = useStore.getState().directory;
+        if (rootDir) {
+          void window.electronAPI.generateThumbnails(addedVideos, rootDir, { force: true }).catch(() => {});
+        }
+      }
+      pushToast({
+        title: `Kept ${keptCount} ${keptCount === 1 ? 'clip' : 'clips'}`,
+        detail: addedVideos.length > 0
+          ? 'Added clips to Library with filenames intact (original files untouched).'
+          : 'All clips kept with their filenames intact (original files untouched).',
+        kind: 'success',
+      });
+    } finally {
+      setBulkApplying(false);
+    }
+  };
+
   return (
     <div className="proc-queue-view">
       {/* Header & Toolbar */}
@@ -369,6 +457,19 @@ export default function ProcessingQueueView({ onOpenProcessingSettings }: Proces
             >
               <Play size={14} />
               {isPaused ? 'Resume Queue' : 'Start Queue'}
+            </button>
+          )}
+
+          {unresolvedSeparateClips.length > 0 && (
+            <button
+              type="button"
+              className="btn btn-outline proc-toolbar-btn"
+              disabled={bulkApplying}
+              onClick={() => void handleKeepAllClips()}
+              title="Mark all completed clips as kept (preserves clip filenames and leaves original movies untouched)"
+            >
+              <CheckCheck size={14} />
+              Keep All Clips ({unresolvedSeparateClips.length})
             </button>
           )}
 
@@ -504,6 +605,17 @@ export default function ProcessingQueueView({ onOpenProcessingSettings }: Proces
 
                     <span className="proc-badge proc-badge-neutral">{job.profileName}</span>
 
+                    {job.combinedClips && job.combinedClips.length >= 2 && (
+                      <span className="proc-badge proc-badge-muted">
+                        {job.combinedClips.length} clips combined
+                      </span>
+                    )}
+                    {!job.combinedClips && job.clipEndSecs != null && job.clipStartSecs != null && (
+                      <span className="proc-badge proc-badge-muted">
+                        {job.clipLabel || 'Clip'} ({formatEta(job.clipStartSecs)}–{formatEta(job.clipEndSecs)})
+                      </span>
+                    )}
+
                     <span className={`proc-status-pill status-${job.status}`}>
                       {job.status === 'running'
                         ? `${pct}%`
@@ -547,16 +659,16 @@ export default function ProcessingQueueView({ onOpenProcessingSettings }: Proces
                     </div>
                   )}
 
-                  {/* Completed Size Delta Badge */}
-                  {job.status === 'completed' && job.sizeDelta && (
+                  {/* Completed Size Delta Badge (re-encodes) or clean size readout (lossless remux/cut) */}
+                  {job.status === 'completed' && job.sizeDelta ? (
                     <div className="proc-job-delta">
                       <span>
-                        {formatSize(job.sizeDelta.inputBytes)} → {formatSize(job.sizeDelta.outputBytes)}
+                        {job.sizeDelta.isProRatedSlice ? `~${formatSize(job.sizeDelta.inputBytes)} slice` : formatSize(job.sizeDelta.inputBytes)} → {formatSize(job.sizeDelta.outputBytes)}
                       </span>
                       {job.sizeDelta.isLarger ? (
                         <span className="proc-delta-badge proc-delta-badge-bad">
                           <AlertTriangle size={12} />
-                          +{Math.abs(job.sizeDelta.savingsPercent).toFixed(1)}% · Larger than original
+                          +{Math.abs(job.sizeDelta.savingsPercent).toFixed(1)}% · Larger than {job.sizeDelta.isProRatedSlice ? 'slice' : 'original'}
                         </span>
                       ) : job.sizeDelta.isBelowThreshold ? (
                         <span className="proc-delta-badge proc-delta-badge-warn">
@@ -565,11 +677,16 @@ export default function ProcessingQueueView({ onOpenProcessingSettings }: Proces
                         </span>
                       ) : (
                         <span className="proc-delta-badge proc-delta-badge-good">
-                          −{job.sizeDelta.savingsPercent.toFixed(1)}% saved
+                          −{job.sizeDelta.savingsPercent.toFixed(1)}% {job.sizeDelta.isProRatedSlice ? 'vs. slice' : 'saved'}
                         </span>
                       )}
                     </div>
-                  )}
+                  ) : job.status === 'completed' && job.outputBytes != null ? (
+                    <div className="proc-job-delta">
+                      <span>{formatSize(job.outputBytes)}</span>
+                      <span className="proc-badge proc-badge-muted">Lossless remux</span>
+                    </div>
+                  ) : null}
 
                   {/* Error Message */}
                   {job.status === 'failed' && job.errorMessage && (
@@ -634,7 +751,29 @@ export default function ProcessingQueueView({ onOpenProcessingSettings }: Proces
                         <ArrowLeftRight size={13} />
                         Compare
                       </button>
-                      {isFlagged ? (
+                      {job.isSeparateClip ? (
+                        <>
+                          <button
+                            type="button"
+                            className="btn btn-ghost proc-btn-xs"
+                            disabled={busyJobId === job.id}
+                            title="Keep this clip with its clip name and leave the original file untouched"
+                            onClick={() => void handleQuickDecision(job, 'keep_both')}
+                          >
+                            <Check size={13} />
+                            Keep Clip
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost proc-btn-xs proc-danger-btn"
+                            disabled={busyJobId === job.id}
+                            title="Move this clip to Trash and leave original untouched"
+                            onClick={() => void handleQuickDecision(job, 'keep_original')}
+                          >
+                            Discard Clip
+                          </button>
+                        </>
+                      ) : isFlagged ? (
                         <button
                           type="button"
                           className="btn btn-ghost proc-btn-xs proc-danger-btn"
@@ -657,6 +796,26 @@ export default function ProcessingQueueView({ onOpenProcessingSettings }: Proces
                         </button>
                       )}
                     </>
+                  )}
+
+                  {job.status === 'completed' && job.isSeparateClip && job.resolution === 'kept_both' && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost proc-btn-xs proc-danger-btn"
+                      title="Optionally move the original source movie to Trash (your kept clips stay untouched)"
+                      onClick={() => {
+                        const keptCount = jobs.filter(
+                          (j) => j.sourcePath === job.sourcePath && j.status === 'completed' && j.resolution !== 'discarded_encoded',
+                        ).length;
+                        setTrashOriginalTarget({
+                          sourcePath: job.sourcePath,
+                          sourceFilename: job.sourceFilename,
+                          keptClipCount: keptCount,
+                        });
+                      }}
+                    >
+                      Trash Original…
+                    </button>
                   )}
 
                   {job.status === 'completed' && job.resolution !== 'discarded_encoded' && (
@@ -829,6 +988,55 @@ export default function ProcessingQueueView({ onOpenProcessingSettings }: Proces
                 : bulkMatchedJobs.length > 0
                   ? `Keep ${bulkMatchedJobs.length} Encoded · Trash ${bulkMatchedJobs.length} Original${bulkMatchedJobs.length === 1 ? '' : 's'}`
                   : `Discard ${bulkSkippedJobs.length} Flagged Output${bulkSkippedJobs.length === 1 ? '' : 's'}`}
+            </button>
+          </div>
+        </div>
+      </ModalDialog>
+
+      {/* Explicit Trash Original Confirmation Modal (for separate-clip splits) */}
+      <ModalDialog
+        open={Boolean(trashOriginalTarget)}
+        onClose={() => { if (!trashingOriginal) setTrashOriginalTarget(null); }}
+        ariaLabelledBy="proc-trash-orig-title"
+        className="dialog-window proc-bulk-modal"
+      >
+        <div className="dialog-header">
+          <h2 id="proc-trash-orig-title">Move Original Movie to Trash?</h2>
+          <button
+            type="button"
+            className="dialog-close-btn"
+            onClick={() => { if (!trashingOriginal) setTrashOriginalTarget(null); }}
+            aria-label="Close"
+          >
+            <X size={16} />
+          </button>
+        </div>
+        <div className="proc-bulk-body">
+          <div className="proc-bulk-summary">
+            <div>
+              Move <strong>{trashOriginalTarget?.sourceFilename}</strong> to the Trash?
+            </div>
+            <div className="proc-bulk-muted">
+              Your <strong>{trashOriginalTarget?.keptClipCount ?? 0}</strong> exported clip{(trashOriginalTarget?.keptClipCount ?? 0) === 1 ? '' : 's'} will remain untouched with their custom clip names.
+            </div>
+          </div>
+          <div className="proc-bulk-footer">
+            <button
+              type="button"
+              className="btn btn-ghost"
+              disabled={trashingOriginal}
+              onClick={() => setTrashOriginalTarget(null)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={trashingOriginal}
+              onClick={() => void handleConfirmTrashOriginal()}
+            >
+              <Trash2 size={14} />
+              {trashingOriginal ? 'Moving to Trash…' : 'Move Original to Trash'}
             </button>
           </div>
         </div>

@@ -117,7 +117,7 @@ const BUILT_IN_PROFILES = Object.freeze([
   },
   {
     id: 'builtin-ffmpeg-remux-mkv',
-    name: 'Lossless Remux (MKV — No Re-Encode)',
+    name: 'Lossless Remux / Cut (MKV — No Re-Encode)',
     isBuiltIn: true,
     toolId: 'ffmpeg-video',
     mediaType: 'video',

@@ -13,6 +13,8 @@ import {
   ZoomIn, ZoomOut, Maximize2, Minimize2,
   Repeat,
   Repeat1,
+  Scissors,
+  Pencil,
 } from 'lucide-react';
 import '@videojs/react/video/neutral-skin.css';
 import { NeutralVideoSkin, Video, VideoPlayer as VideoJsPlayer } from '@videojs/react/video';
@@ -21,6 +23,8 @@ import { matchesKeybind, formatKeybind } from '../keybinds';
 import { beginDevInteraction, completeDevInteractionOnNextPaint, recordDevCounter } from '../perf-dev';
 import ContextMenu, { copyTextToClipboard } from './ContextMenu';
 import { buildCopyPathSuccessDetail, buildReviewVideoMenu } from './contextMenuBuilders';
+import ReviewClipBar, { type ClipPreviewMode, type ReviewClipItem } from './ReviewClipBar';
+import SendClipsToQueueModal from './SendClipsToQueueModal';
 import './ReviewMode.css';
 import { openVideoExternally, revealInExplorer } from '../appCommands';
 import { startVideoFileDrag } from '../fileDrag';
@@ -78,7 +82,6 @@ const PLAYER_HOTKEYS = [
   { keys: '<', action: 'speedDown' },
   { keys: 'f', action: 'toggleFullscreen' },
   { keys: 'c', action: 'toggleSubtitles' },
-  { keys: 'i', action: 'togglePictureInPicture' },
 ] satisfies HotkeyProps[];
 
 const SEEK_BACK_KEYS = new Set(['ArrowLeft', 'j']);
@@ -93,10 +96,10 @@ function PlayerHotkeys() {
   });
 }
 
-function getReviewMediaWidth(viewportWidth: number, viewportHeight: number, isPlaying: boolean): number {
+function getReviewMediaWidth(viewportWidth: number, viewportHeight: number, isPlaying: boolean, clipBarExtraHeight = 0): number {
   const horizontalReserve = viewportWidth >= 1600 ? 200 : 160;
-  // Reserve room for the top counter, metadata row, and bottom decision dock without excessive dead space on large/full-screen displays.
-  const verticalReserve = isPlaying ? 295 : 280;
+  // Reserve room for the top counter, metadata row, bottom decision dock, and optional Clips bar.
+  const verticalReserve = (isPlaying ? 295 : 280) + (isPlaying ? clipBarExtraHeight : 0);
   const widthLimit = Math.max(320, viewportWidth - horizontalReserve);
   const heightLimit = Math.max(240, (viewportHeight - verticalReserve) * REVIEW_ASPECT_RATIO);
   return Math.round(Math.min(REVIEW_MAX_MEDIA_WIDTH, widthLimit, heightLimit));
@@ -176,11 +179,12 @@ function buildReviewScope(videosById: Map<string, ReturnType<typeof useStore.get
 // Memoized so it never re-renders due to currentTime/bookmark state updates in the parent.
 // Frequent re-renders of the @videojs/react Player stack while the native decoder is active
 // can trigger a 0xC0000005 access violation in Chromium's media pipeline.
-const VideoPlayer = memo(({ videoUrl, videoRef, muted, loop }: {
+const VideoPlayer = memo(({ videoUrl, videoRef, muted, loop, autoPlay = true }: {
   videoUrl: string;
   videoRef: React.RefObject<HTMLVideoElement | null>;
   muted: boolean;
   loop: boolean;
+  autoPlay?: boolean;
 }) => (
   <VideoJsPlayer>
     <NeutralVideoSkin className="review-video-skin">
@@ -188,7 +192,7 @@ const VideoPlayer = memo(({ videoUrl, videoRef, muted, loop }: {
         ref={videoRef}
         className="video-player"
         src={videoUrl}
-        autoPlay
+        autoPlay={autoPlay}
         muted={muted}
         loop={loop}
         playsInline
@@ -488,9 +492,13 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
   useEffect(() => () => {
     photoPreloadCacheRef.current.clear();
   }, []);
+  const [clipBarOpen, setClipBarOpen] = useState(false);
+  const [clips, setClips] = useState<ReviewClipItem[]>([]);
+  // Reserve a constant 3-row height whenever the Clips bar is open so adding clips never rescales the video player.
+  const clipBarExtraHeight = clipBarOpen ? 225 : 0;
   const reviewMediaWidth = useMemo(() => (
-    getReviewMediaWidth(viewportSize.width, viewportSize.height, isPlaying)
-  ), [isPlaying, viewportSize.height, viewportSize.width]);
+    getReviewMediaWidth(viewportSize.width, viewportSize.height, isPlaying, clipBarExtraHeight)
+  ), [clipBarExtraHeight, isPlaying, viewportSize.height, viewportSize.width]);
   // The nav arrows line up with the player's edges in preview too, so they do not move on Play.
   const reviewPlayerWidth = useMemo(() => (
     getReviewMediaWidth(viewportSize.width, viewportSize.height, true)
@@ -521,6 +529,16 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
     const currentVideoId = video?.id ?? null;
     if (lastVideoIdRef.current === currentVideoId) return;
     lastVideoIdRef.current = currentVideoId;
+
+    const renameResume = pendingRenameResumeRef.current;
+    if (renameResume && currentVideoId && renameResume.oldVideoId !== currentVideoId) {
+      clipsByVideoRef.current.delete(renameResume.oldVideoId);
+      if (renameResume.oldClips.length > 0) {
+        clipsByVideoRef.current.set(currentVideoId, renameResume.oldClips);
+      }
+      setLoopCurrentVideoId((prev) => (prev === renameResume.oldVideoId ? currentVideoId : prev));
+      return;
+    }
 
     const shouldPlay = useStore.getState().reviewAutoPlay;
     pendingSeekTimeRef.current = null;
@@ -1179,10 +1197,387 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
     if (videoRef.current) videoRef.current.currentTime = time;
   }, []);
 
+  // ── Multi-Clip Editor state (persisted per video in current session) ──
+  const clipsByVideoRef = useRef<Map<string, ReviewClipItem[]>>(new Map());
+  const [pendingInSecs, setPendingInSecs] = useState<number | null>(null);
+  const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
+  const [clipPreviewMode, setClipPreviewMode] = useState<ClipPreviewMode>(null);
+  const [sendClipsModalOpen, setSendClipsModalOpen] = useState(false);
+
+  // ── Inline Click-to-Rename state ──
+  const renameVideoFile = useStore((s) => s.renameVideoFile);
+  const [isRenamingFilename, setIsRenamingFilename] = useState(false);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [renamingBusy, setRenamingBusy] = useState(false);
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingRenameResumeRef = useRef<{
+    oldVideoId: string;
+    wasPlaying: boolean;
+    wasPaused: boolean;
+    resumeTime: number;
+    playbackRate: number;
+    oldClips: ReviewClipItem[];
+    oldPendingInSecs: number | null;
+    oldSelectedClipId: string | null;
+  } | null>(null);
+
+  const splitFilename = useCallback((filename: string) => {
+    const dot = filename.lastIndexOf('.');
+    if (dot <= 0) return { stem: filename, ext: '' };
+    return { stem: filename.slice(0, dot), ext: filename.slice(dot) };
+  }, []);
+
+  const startInlineRename = useCallback(() => {
+    if (!video || video.offline) return;
+    const { stem } = splitFilename(video.filename);
+    setRenameDraft(stem);
+    setIsRenamingFilename(true);
+    requestAnimationFrame(() => {
+      renameInputRef.current?.focus();
+      renameInputRef.current?.select();
+    });
+  }, [splitFilename, video]);
+
+  const cancelInlineRename = useCallback(() => {
+    setIsRenamingFilename(false);
+    setRenameDraft('');
+  }, []);
+
+  const commitInlineRename = useCallback(async () => {
+    if (!video || !isRenamingFilename || renamingBusy) return;
+    const trimmed = renameDraft.trim();
+    const { stem } = splitFilename(video.filename);
+    if (!trimmed || trimmed === stem) {
+      setIsRenamingFilename(false);
+      return;
+    }
+    const el = videoRef.current;
+    pendingRenameResumeRef.current = {
+      oldVideoId: video.id,
+      wasPlaying: isPlaying,
+      wasPaused: Boolean(el?.paused),
+      resumeTime: el && Number.isFinite(el.currentTime) ? el.currentTime : currentTime,
+      playbackRate: el && Number.isFinite(el.playbackRate) ? el.playbackRate : playbackSpeed,
+      oldClips: clips,
+      oldPendingInSecs: pendingInSecs,
+      oldSelectedClipId: selectedClipId,
+    };
+    setRenamingBusy(true);
+    try {
+      const res = await renameVideoFile(video.id, trimmed);
+      if (res.ok) {
+        setIsRenamingFilename(false);
+        pushToast({
+          title: 'Renamed file',
+          detail: res.newFilename || trimmed,
+          kind: 'success',
+        });
+      } else {
+        pendingRenameResumeRef.current = null;
+        pushToast({
+          title: 'Could not rename file',
+          detail: res.error || 'Rename failed.',
+          kind: 'error',
+        });
+      }
+    } catch (err) {
+      pendingRenameResumeRef.current = null;
+      throw err;
+    } finally {
+      setRenamingBusy(false);
+    }
+  }, [clips, currentTime, isPlaying, isRenamingFilename, pendingInSecs, playbackSpeed, pushToast, renameDraft, renameVideoFile, renamingBusy, selectedClipId, splitFilename, video]);
+
+  useEffect(() => {
+    setIsRenamingFilename(false);
+    setRenameDraft('');
+  }, [video?.id]);
+
+  const activeVideoId = video?.id ?? null;
+  const effectiveDurationSecs = (videoRef.current?.duration && Number.isFinite(videoRef.current.duration)
+    ? videoRef.current.duration
+    : video?.durationSecs) ?? 0;
+
+  useEffect(() => {
+    if (!activeVideoId) {
+      setClips([]);
+      setPendingInSecs(null);
+      setSelectedClipId(null);
+      setClipPreviewMode(null);
+      setSendClipsModalOpen(false);
+      return;
+    }
+    const renameResume = pendingRenameResumeRef.current;
+    if (renameResume && renameResume.oldVideoId !== activeVideoId) {
+      setClips(renameResume.oldClips);
+      setPendingInSecs(renameResume.oldPendingInSecs);
+      setSelectedClipId(renameResume.oldSelectedClipId);
+      setClipPreviewMode(null);
+      return;
+    }
+    const saved = clipsByVideoRef.current.get(activeVideoId) ?? [];
+    setClips(saved);
+    setPendingInSecs(null);
+    setSelectedClipId(saved[0]?.id ?? null);
+    setClipPreviewMode(null);
+  }, [activeVideoId]);
+
+  // Restore exact playback position and paused/playing state after an inline rename reloads videoUrl.
+  useEffect(() => {
+    const pending = pendingRenameResumeRef.current;
+    if (!pending || !video || video.id === pending.oldVideoId) return;
+    pendingRenameResumeRef.current = null;
+    if (!isPlaying || !pending.wasPlaying) return;
+    const el = videoRef.current;
+    if (!el) return;
+
+    const { resumeTime, wasPaused, playbackRate } = pending;
+    let cancelled = false;
+    const restore = () => {
+      if (cancelled) return;
+      el.playbackRate = playbackRate;
+      if (resumeTime > 0) {
+        const maxTime = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : resumeTime;
+        el.currentTime = Math.min(resumeTime, maxTime);
+        setCurrentTime(el.currentTime);
+      }
+      if (wasPaused) {
+        el.pause();
+        setIsPaused(true);
+      }
+    };
+
+    if (el.readyState >= HTMLMediaElement.HAVE_METADATA) {
+      restore();
+      return;
+    }
+    el.addEventListener('loadedmetadata', restore, { once: true });
+    return () => {
+      cancelled = true;
+      el.removeEventListener('loadedmetadata', restore);
+    };
+  }, [isPlaying, video, videoUrl]);
+
+  const updateClipsForCurrent = useCallback((updater: (prev: ReviewClipItem[]) => ReviewClipItem[]) => {
+    if (!activeVideoId) return;
+    setClips((prev) => {
+      const next = updater(prev);
+      clipsByVideoRef.current.set(activeVideoId, next);
+      return next;
+    });
+  }, [activeVideoId]);
+
+  const handleSetClipIn = useCallback(() => {
+    if (!video || isPhoto || !videoRef.current) return;
+    const t = Math.round(videoRef.current.currentTime * 100) / 100;
+    setClipBarOpen(true);
+    setPendingInSecs(t);
+  }, [isPhoto, video]);
+
+  const handleSetClipOut = useCallback(() => {
+    if (!video || isPhoto || !videoRef.current) return;
+    const t = Math.round(videoRef.current.currentTime * 100) / 100;
+    setClipBarOpen(true);
+
+    if (pendingInSecs !== null) {
+      if (t <= pendingInSecs + 0.1) {
+        pushToast({
+          title: 'Out point must be after In point',
+          detail: `Current playhead (${formatDuration(t)}) is at or before In (${formatDuration(pendingInSecs)}).`,
+          kind: 'warning',
+        });
+        return;
+      }
+      const newId = `clip-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      updateClipsForCurrent((prev) => [
+        ...prev,
+        {
+          id: newId,
+          startSecs: pendingInSecs,
+          endSecs: t,
+          label: `Clip ${prev.length + 1}`,
+        },
+      ]);
+      setSelectedClipId(newId);
+      setPendingInSecs(null);
+      return;
+    }
+
+    if (selectedClipId) {
+      const target = clips.find((c) => c.id === selectedClipId);
+      if (target && t > target.startSecs + 0.1) {
+        updateClipsForCurrent((prev) => prev.map((c) => (c.id === selectedClipId ? { ...c, endSecs: t } : c)));
+        return;
+      }
+    }
+
+    pushToast({
+      title: 'Set an In point first (I)',
+      detail: 'Press I at the clip start, scrub forward, then press O to finish the clip.',
+      kind: 'info',
+    });
+  }, [clips, isPhoto, pendingInSecs, pushToast, selectedClipId, updateClipsForCurrent, video]);
+
+  const handleUpdateClip = useCallback((clipId: string, patch: Partial<Pick<ReviewClipItem, 'startSecs' | 'endSecs' | 'label'>>) => {
+    updateClipsForCurrent((prev) => prev.map((c) => (c.id === clipId ? { ...c, ...patch } : c)));
+  }, [updateClipsForCurrent]);
+
+  const handleRemoveClip = useCallback((clipId: string) => {
+    setClipPreviewMode((prev) => (prev?.type === 'single' && prev.clipId === clipId ? null : prev));
+    updateClipsForCurrent((prev) => prev.filter((c) => c.id !== clipId));
+    setSelectedClipId((prev) => (prev === clipId ? null : prev));
+  }, [updateClipsForCurrent]);
+
+  const handleMoveClip = useCallback((clipId: string, dir: 'up' | 'down') => {
+    updateClipsForCurrent((prev) => {
+      const idx = prev.findIndex((c) => c.id === clipId);
+      if (idx < 0) return prev;
+      const swapIdx = dir === 'up' ? idx - 1 : idx + 1;
+      if (swapIdx < 0 || swapIdx >= prev.length) return prev;
+      const copy = prev.slice();
+      [copy[idx], copy[swapIdx]] = [copy[swapIdx]!, copy[idx]!];
+      return copy;
+    });
+  }, [updateClipsForCurrent]);
+
+  const handleInvertClipRanges = useCallback(() => {
+    if (!effectiveDurationSecs || clips.length === 0) return;
+    const sorted = clips.slice().sort((a, b) => a.startSecs - b.startSecs);
+    // Merge overlapping ranges before inverting
+    const merged: Array<{ start: number; end: number }> = [];
+    for (const c of sorted) {
+      const last = merged[merged.length - 1];
+      if (!last || c.startSecs > last.end) {
+        merged.push({ start: c.startSecs, end: c.endSecs });
+      } else {
+        last.end = Math.max(last.end, c.endSecs);
+      }
+    }
+    const inverted: ReviewClipItem[] = [];
+    let cursor = 0;
+    for (const m of merged) {
+      if (m.start - cursor > 0.2) {
+        inverted.push({
+          id: `clip-${Date.now()}-${inverted.length}`,
+          startSecs: Math.round(cursor * 100) / 100,
+          endSecs: Math.round(m.start * 100) / 100,
+          label: `Clip ${inverted.length + 1}`,
+        });
+      }
+      cursor = Math.max(cursor, m.end);
+    }
+    if (effectiveDurationSecs - cursor > 0.2) {
+      inverted.push({
+        id: `clip-${Date.now()}-${inverted.length}`,
+        startSecs: Math.round(cursor * 100) / 100,
+        endSecs: Math.round(effectiveDurationSecs * 100) / 100,
+        label: `Clip ${inverted.length + 1}`,
+      });
+    }
+    updateClipsForCurrent(() => inverted);
+    setSelectedClipId(inverted[0]?.id ?? null);
+    setClipPreviewMode(null);
+  }, [clips, effectiveDurationSecs, updateClipsForCurrent]);
+
+  const handleImportBookmarksAsClips = useCallback(() => {
+    if (bookmarks.length < 2) return;
+    const sorted = [...new Set(bookmarks)].sort((a, b) => a - b);
+    const created: ReviewClipItem[] = [];
+    for (let i = 0; i + 1 < sorted.length; i += 2) {
+      const start = sorted[i]!;
+      const end = sorted[i + 1]!;
+      if (end > start + 0.1) {
+        created.push({
+          id: `clip-bm-${Date.now()}-${i}`,
+          startSecs: Math.round(start * 100) / 100,
+          endSecs: Math.round(end * 100) / 100,
+          label: `Clip ${created.length + 1}`,
+        });
+      }
+    }
+    if (sorted.length % 2 === 1 && effectiveDurationSecs > sorted[sorted.length - 1]! + 0.2) {
+      created.push({
+        id: `clip-bm-${Date.now()}-last`,
+        startSecs: Math.round(sorted[sorted.length - 1]! * 100) / 100,
+        endSecs: Math.round(effectiveDurationSecs * 100) / 100,
+        label: `Clip ${created.length + 1}`,
+      });
+    }
+    if (created.length > 0) {
+      updateClipsForCurrent(() => created);
+      setSelectedClipId(created[0]!.id);
+      setClipBarOpen(true);
+    }
+  }, [bookmarks, effectiveDurationSecs, updateClipsForCurrent]);
+
+  const handlePlaySingleClip = useCallback((clip: ReviewClipItem) => {
+    const el = videoRef.current;
+    if (!el) return;
+    setSelectedClipId(clip.id);
+    setClipPreviewMode({ type: 'single', clipId: clip.id });
+    el.currentTime = clip.startSecs;
+    void el.play().catch(() => {});
+  }, []);
+
+  const handleTogglePreviewCombined = useCallback(() => {
+    const el = videoRef.current;
+    if (!el || clips.length === 0) return;
+    if (clipPreviewMode?.type === 'combined') {
+      setClipPreviewMode(null);
+      el.pause();
+      return;
+    }
+    setSelectedClipId(clips[0]!.id);
+    setClipPreviewMode({ type: 'combined', clipIndex: 0 });
+    el.currentTime = clips[0]!.startSecs;
+    void el.play().catch(() => {});
+  }, [clipPreviewMode?.type, clips]);
+
+  // Live single-clip and combined-clips preview playback controller
+  useEffect(() => {
+    if (!isPlaying || !clipPreviewMode) return;
+    const el = videoRef.current;
+    if (!el) return;
+
+    const onTimeUpdate = () => {
+      if (clipPreviewMode.type === 'single') {
+        const clip = clips.find((c) => c.id === clipPreviewMode.clipId);
+        if (!clip || el.currentTime >= clip.endSecs) {
+          el.pause();
+          setClipPreviewMode(null);
+        }
+        return;
+      }
+      // Combined preview
+      const currentClip = clips[clipPreviewMode.clipIndex];
+      if (!currentClip) {
+        el.pause();
+        setClipPreviewMode(null);
+        return;
+      }
+      if (el.currentTime >= currentClip.endSecs) {
+        const nextIdx = clipPreviewMode.clipIndex + 1;
+        const nextClip = clips[nextIdx];
+        if (nextClip) {
+          setSelectedClipId(nextClip.id);
+          setClipPreviewMode({ type: 'combined', clipIndex: nextIdx });
+          el.currentTime = nextClip.startSecs;
+          if (el.paused) void el.play().catch(() => {});
+        } else {
+          el.pause();
+          setClipPreviewMode(null);
+        }
+      }
+    };
+
+    el.addEventListener('timeupdate', onTimeUpdate);
+    return () => el.removeEventListener('timeupdate', onTimeUpdate);
+  }, [clipPreviewMode, clips, isPlaying]);
+
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
-      if (shortcutsBlocked) return;
+      if (shortcutsBlocked || sendClipsModalOpen || isRenamingFilename) return;
       if (document.querySelector('.settings-overlay, .shortcuts-overlay')) return;
       if (isEditableKeyboardTarget(e.target)) return;
       // Stand down while the keybind recorder is capturing
@@ -1252,10 +1647,38 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
           }
           return;
         }
-        if (matchesKeybind(e, s.keyBookmark)) {
+        if (s.features.bookmarks && matchesKeybind(e, s.keyBookmark)) {
           e.preventDefault();
           addBookmarkNow();
           return;
+        }
+        if (!isPhoto && !e.metaKey && !e.ctrlKey && !e.altKey) {
+          const lower = e.key.toLowerCase();
+          if (!e.shiftKey && (e.key === ',' || e.key === '.')) {
+            const el = videoRef.current;
+            if (el) {
+              e.preventDefault();
+              e.stopPropagation();
+              el.pause();
+              const fps = video?.fps && video.fps > 0 ? video.fps : 30;
+              const step = 1 / fps;
+              const dur = Number.isFinite(el.duration) ? el.duration : (video?.durationSecs ?? el.currentTime + 1);
+              el.currentTime = Math.max(0, Math.min(dur, el.currentTime + (e.key === '.' ? step : -step)));
+            }
+            return;
+          }
+          if (lower === 'i') {
+            e.preventDefault();
+            e.stopPropagation();
+            handleSetClipIn();
+            return;
+          }
+          if (lower === 'o') {
+            e.preventDefault();
+            e.stopPropagation();
+            handleSetClipOut();
+            return;
+          }
         }
       } else {
         // Not-playing navigation
@@ -1264,6 +1687,11 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
       }
 
       // Context-independent shortcuts
+      if (e.key === 'F2' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && video && !video.offline) {
+        e.preventDefault();
+        startInlineRename();
+        return;
+      }
       if (matchesKeybind(e, s.keyExternalPlayer)) {
         e.preventDefault();
         if (window.electronAPI && video?.path) openVideoExternally(video.path);
@@ -1305,7 +1733,7 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
     // cannot be consumed by the player's own keyboard bindings first.
     window.addEventListener('keydown', handler, true);
     return () => window.removeEventListener('keydown', handler, true);
-  }, [markKeep, markDelete, skip, resetStatus, handleUndo, close, goBack, advance, handlePlay, isPlaying, isPhoto, isPhotoFullscreen, setPhotoFullscreen, photoZoom, resetPhotoZoom, video, addBookmarkNow, jumpToNextUndecided, shortcutsBlocked, toggleFavorite, setVideoRating, moveVideosToHotkeyFolder]);
+  }, [markKeep, markDelete, skip, resetStatus, handleUndo, close, goBack, advance, handlePlay, isPlaying, isPhoto, isPhotoFullscreen, setPhotoFullscreen, photoZoom, resetPhotoZoom, video, addBookmarkNow, handleSetClipIn, handleSetClipOut, startInlineRename, jumpToNextUndecided, shortcutsBlocked, sendClipsModalOpen, isRenamingFilename, toggleFavorite, setVideoRating, moveVideosToHotkeyFolder]);
 
   const handleReviewDragStart = useCallback((e: React.DragEvent<HTMLDivElement>) => {
     if (!video || video.offline) return;
@@ -1370,6 +1798,7 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
     onReveal: () => {
       revealInExplorer(video.path);
     },
+    onRename: !video.offline ? startInlineRename : undefined,
     onCopyPath: () => {
       void handleCopyPath();
     },
@@ -1499,12 +1928,13 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
               </>
             ) : isPlaying ? (
               <>
-                <ReviewShortcutsBlocked.Provider value={shortcutsBlocked}>
+                <ReviewShortcutsBlocked.Provider value={shortcutsBlocked || sendClipsModalOpen || isRenamingFilename}>
                   <VideoPlayer
                     videoUrl={videoUrl}
                     videoRef={videoRef}
                     muted={effectiveGlobalMute}
                     loop={isLooping}
+                    autoPlay={!(pendingRenameResumeRef.current?.wasPaused && pendingRenameResumeRef.current.oldVideoId !== video.id)}
                   />
                 </ReviewShortcutsBlocked.Provider>
                 {loopSlot && createPortal(
@@ -1564,7 +1994,7 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
                   onFrameClick={handleFrameClick}
                   frameTitle={getThumbTitle}
                 />
-                {bookmarks.length > 0 && (
+                {features.bookmarks && bookmarks.length > 0 && (
                   <div className="review-bookmark-count">
                     <Bookmark size={11} />
                     {bookmarks.length}
@@ -1574,16 +2004,27 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
             )}
           </div>
 
-          {/* Bookmark controls — only shown while playing */}
+          {/* Playback utility controls — only shown while playing */}
           {isPlaying && (
             <div className="review-bookmark-bar">
+              {features.bookmarks && (
+                <button
+                  className="review-bookmark-btn"
+                  onClick={addBookmarkNow}
+                  title="Bookmark current position (B)"
+                >
+                  <Bookmark size={13} />
+                  <span>{formatDuration(currentTime)}</span>
+                </button>
+              )}
+
               <button
                 className="review-bookmark-btn"
-                onClick={addBookmarkNow}
-                title="Bookmark current position (B)"
+                onClick={() => setClipBarOpen((open) => !open)}
+                title="Open Multi-Clip Editor (or press I / O while playing)"
               >
-                <Bookmark size={13} />
-                <span>{formatDuration(currentTime)}</span>
+                <Scissors size={13} />
+                <span>{clips.length > 0 ? `Clips (${clips.length})` : 'Clips'}</span>
               </button>
 
               <button
@@ -1595,7 +2036,7 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
                 <span>Thumbnails</span>
               </button>
 
-              {bookmarks.length > 0 && (
+              {features.bookmarks && bookmarks.length > 0 && (
                 <div className="review-bookmark-chips">
                   {bookmarks.map((t) => (
                     <span key={t} className="review-bookmark-chip">
@@ -1616,8 +2057,92 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
             </div>
           )}
 
+          {isPlaying && !isPhoto && clipBarOpen && (
+            <ReviewClipBar
+              clips={clips}
+              pendingInSecs={pendingInSecs}
+              currentTime={currentTime}
+              durationSecs={effectiveDurationSecs}
+              bookmarks={features.bookmarks ? bookmarks : []}
+              previewMode={clipPreviewMode}
+              selectedClipId={selectedClipId}
+              onSetIn={handleSetClipIn}
+              onSetOut={handleSetClipOut}
+              onClearPendingIn={() => setPendingInSecs(null)}
+              onSelectClip={setSelectedClipId}
+              onSeekTo={seekTo}
+              onUpdateClip={handleUpdateClip}
+              onRemoveClip={handleRemoveClip}
+              onMoveClip={handleMoveClip}
+              onInvertRanges={handleInvertClipRanges}
+              onImportBookmarks={handleImportBookmarksAsClips}
+              onClearAll={() => {
+                setClipPreviewMode(null);
+                setPendingInSecs(null);
+                setSelectedClipId(null);
+                updateClipsForCurrent(() => []);
+              }}
+              onPlayClip={handlePlaySingleClip}
+              onTogglePreviewCombined={handleTogglePreviewCombined}
+              onSendToQueue={() => {
+                videoRef.current?.pause();
+                setClipPreviewMode(null);
+                setSendClipsModalOpen(true);
+              }}
+              onClose={() => {
+                setClipPreviewMode(null);
+                setClipBarOpen(false);
+              }}
+            />
+          )}
+
+          <SendClipsToQueueModal
+            open={sendClipsModalOpen}
+            video={video}
+            clips={clips}
+            onClose={() => setSendClipsModalOpen(false)}
+          />
+
           <div className="review-title-row">
-            <div className="review-filename">{video.filename}</div>
+            {isRenamingFilename ? (
+              <div className="review-filename-edit" onClick={(e) => e.stopPropagation()}>
+                <input
+                  ref={renameInputRef}
+                  type="text"
+                  className="review-filename-input"
+                  value={renameDraft}
+                  disabled={renamingBusy}
+                  onChange={(e) => setRenameDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      void commitInlineRename();
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      cancelInlineRename();
+                    }
+                  }}
+                  onBlur={() => void commitInlineRename()}
+                  aria-label="Rename file"
+                />
+                {splitFilename(video.filename).ext && (
+                  <span className="review-filename-ext">{splitFilename(video.filename).ext}</span>
+                )}
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="review-filename review-filename-editable"
+                onClick={startInlineRename}
+                disabled={Boolean(video.offline)}
+                title={video.offline ? video.filename : 'Click to rename file (F2)'}
+              >
+                <span>{video.filename}</span>
+                {!video.offline && <Pencil size={12} className="review-filename-pencil" aria-hidden="true" />}
+              </button>
+            )}
             {features.favorites && (
               <button
                 className={`review-favorite-btn ${video.favorite ? 'active' : ''}`}

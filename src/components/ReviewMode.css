@@ -1111,6 +1111,61 @@
   background: #000;
 }
 
+.review-filename-editable {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  padding: 2px 6px;
+  cursor: text;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.review-filename-editable:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: var(--border);
+}
+
+.review-filename-pencil {
+  opacity: 0;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+  transition: opacity 0.12s ease;
+}
+
+.review-filename-editable:hover:not(:disabled) .review-filename-pencil {
+  opacity: 0.85;
+}
+
+.review-filename-edit {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: min(820px, 85vw);
+}
+
+.review-filename-input {
+  min-width: 320px;
+  width: clamp(380px, 48vw, 760px);
+  max-width: 80vw;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--accent);
+  background: var(--bg-input, rgba(0, 0, 0, 0.35));
+  color: var(--text-primary);
+  font-size: 14px;
+  font-weight: 600;
+  outline: none;
+}
+
+.review-filename-ext {
+  font-size: 13px;
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
 /* The player's own hover popup would show a second, empty time label beside the footage preview. */
 .review-video-skin .media-time-slider .media-slider-preview {
   display: none;

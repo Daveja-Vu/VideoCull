@@ -2396,6 +2396,111 @@ const useStore = create<VideoStore>((set, get) => ({
     }
     return merged;
   },
+  addKeptEncodedToLibrary: (encodedVideo: Video, options?: { skipThumbnailGen?: boolean }) => {
+    const stateBefore = get();
+    const rootDir = findRootForVideo(encodedVideo, stateBefore.directories, stateBefore.directory);
+    // Only add to the in-memory Library if the file lives inside one of the currently loaded folders
+    const inLoadedDir = stateBefore.directories.some((dir) => isFolderInside(encodedVideo.path, dir));
+    if (!rootDir || !inLoadedDir) return null;
+
+    const existingIdx = stateBefore.videos.findIndex((v) => v.path === encodedVideo.path);
+    const fresh: Video = {
+      ...encodedVideo,
+      status: 'pending',
+      thumbnails: [],
+      thumbSeekSecs: undefined,
+      thumbGeneration: undefined,
+    };
+    const nextVideos = stateBefore.videos.slice();
+    if (existingIdx >= 0) nextVideos[existingIdx] = fresh;
+    else nextVideos.push(fresh);
+
+    const nextStateForFilter = { ...stateBefore, videos: nextVideos };
+    set({
+      videos: nextVideos,
+      videosById: indexVideosById(nextVideos),
+      filteredVideos: computeFiltered(nextStateForFilter),
+      stats: computeStats(nextVideos),
+      sidebarAggregates: computeSidebarAggregates(nextVideos),
+    });
+
+    const triggerThumbs = () => {
+      if (!options?.skipThumbnailGen) {
+        void window.electronAPI?.generateThumbnails?.([fresh], rootDir, { force: true }).catch(() => {});
+      }
+    };
+    if (window.electronAPI?.saveCache) {
+      const rootVideos = nextVideos.filter((v) => findRootForVideo(v, stateBefore.directories, stateBefore.directory) === rootDir);
+      void window.electronAPI.saveCache(rootDir, rootVideos)
+        .then(triggerThumbs)
+        .catch(() => {});
+    } else {
+      triggerThumbs();
+    }
+    return fresh;
+  },
+  renameVideoFile: async (videoId: string, newName: string) => {
+    const stateBefore = get();
+    const matchIndex = stateBefore.videos.findIndex((v) => v.id === videoId);
+    if (matchIndex < 0) return { ok: false, error: 'Item not found.' };
+    const original = stateBefore.videos[matchIndex]!;
+    if (!window.electronAPI?.renameVideoFile) {
+      return { ok: false, error: 'Rename is unavailable in this environment.' };
+    }
+    const res = await window.electronAPI.renameVideoFile(original.path, newName);
+    if (!res.ok || !res.newPath || !res.newFilename) {
+      return { ok: false, error: res.error || 'Could not rename file.' };
+    }
+    if (res.newPath === original.path) {
+      return { ok: true, newFilename: original.filename };
+    }
+
+    const updated: Video = {
+      ...original,
+      id: res.newId || original.id,
+      path: res.newPath,
+      filename: res.newFilename,
+      // Clear thumbnails tied to the old file ID so saveCache doesn't store pruned paths; regenerate under the new ID below.
+      thumbnails: [],
+      thumbSeekSecs: undefined,
+      thumbGeneration: undefined,
+    };
+    const nextVideos = stateBefore.videos.slice();
+    nextVideos[matchIndex] = updated;
+    const nextStateForFilter = { ...stateBefore, videos: nextVideos };
+    const nextReviewScopeIds = stateBefore.reviewScopeIds
+      ? stateBefore.reviewScopeIds.map((id) => (id === original.id ? updated.id : id))
+      : null;
+    const nextGridSelection = new Set(stateBefore.gridSelectionIds);
+    if (nextGridSelection.has(original.id)) {
+      nextGridSelection.delete(original.id);
+      nextGridSelection.add(updated.id);
+    }
+
+    set({
+      videos: nextVideos,
+      videosById: indexVideosById(nextVideos),
+      filteredVideos: computeFiltered(nextStateForFilter),
+      stats: computeStats(nextVideos),
+      sidebarAggregates: computeSidebarAggregates(nextVideos),
+      reviewScopeIds: nextReviewScopeIds,
+      gridSelectionIds: nextGridSelection,
+      activeReviewVideoPath: stateBefore.activeReviewVideoPath === original.path ? updated.path : stateBefore.activeReviewVideoPath,
+    });
+
+    const rootDir = findRootForVideo(updated, stateBefore.directories, stateBefore.directory);
+    if (rootDir) {
+      if (window.electronAPI?.saveCache) {
+        const rootVideos = nextVideos.filter((v) => findRootForVideo(v, stateBefore.directories, stateBefore.directory) === rootDir);
+        void window.electronAPI.saveCache(rootDir, rootVideos)
+          .then(() => window.electronAPI?.generateThumbnails?.([updated], rootDir, { force: true }))
+          .catch(() => {});
+      } else {
+        void window.electronAPI?.generateThumbnails?.([updated], rootDir, { force: true }).catch(() => {});
+      }
+    }
+    return { ok: true, newFilename: updated.filename };
+  },
   setIsGroupingShoots: (isGroupingShoots: boolean) => set({ isGroupingShoots }),
   setShootGroupingProgress: (shootGroupingProgress: ShootGroupingProgress | null) => set({ shootGroupingProgress }),
   setShootModelAvailable: (shootModelAvailable: boolean) => set({ shootModelAvailable }),

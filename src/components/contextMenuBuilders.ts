@@ -15,6 +15,7 @@ export function buildLibraryGridVideoMenu(actions: {
   onPlay: Action;
   onOpenExternal: Action;
   onReveal: Action;
+  onRename?: Action;
   onSendToQueue?: Action;
   onResetPending: Action;
   onResetEverything: Action;
@@ -26,6 +27,9 @@ export function buildLibraryGridVideoMenu(actions: {
     { key: 'external', label: 'Open in external player', onSelect: actions.onOpenExternal },
     { key: 'reveal', label: `Reveal in ${fileManagerName()}`, onSelect: actions.onReveal },
   ];
+  if (actions.onRename) {
+    items.push({ key: 'rename', label: 'Rename…', onSelect: actions.onRename });
+  }
   if (actions.onSendToQueue) {
     items.push({ key: 'send-to-queue', label: 'Send to Processing Queue…', onSelect: actions.onSendToQueue });
   }
@@ -100,16 +104,23 @@ export function buildDuplicateGroupHeaderMenu(args: {
 export function buildReviewVideoMenu(actions: {
   onOpenExternal: Action;
   onReveal: Action;
+  onRename?: Action;
   onCopyPath: Action;
   onResetEverything: Action;
 }): ContextMenuItem[] {
-  return [
+  const items: ContextMenuItem[] = [
     { key: 'external', label: 'Open in external player', onSelect: actions.onOpenExternal },
     { key: 'reveal', label: `Reveal in ${fileManagerName()}`, onSelect: actions.onReveal },
+  ];
+  if (actions.onRename) {
+    items.push({ key: 'rename', label: 'Rename…', onSelect: actions.onRename });
+  }
+  items.push(
     separator('sep-main'),
     { key: 'reset-everything', label: 'Reset everything', title: RESET_EVERYTHING_HINT, onSelect: actions.onResetEverything, tone: 'danger' },
     { key: 'copy', label: 'Copy full path', onSelect: actions.onCopyPath, tone: 'secondary' },
-  ];
+  );
+  return items;
 }
 
 export function buildFolderHeaderMenu(actions: {

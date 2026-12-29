@@ -33,6 +33,13 @@ const { createProfileStore, BUILT_IN_PROFILES } = require('../../electron/proces
 const { createProcessingQueueManager } = require('../../electron/processing/queue-manager');
 const { parseFrameRate, applyProcessingDecision } = require('../../electron/processing/post-encode');
 const { chooseSampleWindow } = require('../../electron/processing/sample-runner');
+const {
+  normalizeClipRanges,
+  totalClipsDuration,
+  buildConcatListFile,
+  buildFfmetadataChapters,
+  buildConcatCommandArgs,
+} = require('../../electron/processing/clip-concat');
 
 describe('processing/binary-locator', () => {
   it('prefers override -> homebrew -> PATH -> bundled fallback', async () => {
@@ -528,5 +535,143 @@ describe('processing/profiles & queue-manager', () => {
     expect(chooseSampleWindow(16)).toEqual({ sampleStartSec: 3, sampleDurationSec: 10 });
     expect(chooseSampleWindow(7)).toEqual({ sampleStartSec: 0, sampleDurationSec: 7 });
     expect(chooseSampleWindow(null)).toEqual({ sampleStartSec: 0, sampleDurationSec: 10 });
+  });
+
+  it('supports single-clip trim commands, {clip} naming, and combined multi-clip HandBrake + FFmpeg concat with chapters', async () => {
+    // clip-concat helpers
+    const normalized = normalizeClipRanges([
+      { startSecs: 5, endSecs: 15.5, label: 'Intro' },
+      { startSecs: 10, endSecs: 10, label: 'Invalid zero-length' },
+      { startSecs: 30, endSecs: 45, label: 'Highlight' },
+    ]);
+    expect(normalized).toHaveLength(2);
+    expect(totalClipsDuration(normalized)).toBeCloseTo(25.5, 2);
+
+    const concatTxt = buildConcatListFile(["/tmp/a'b.mkv", '/tmp/c.mkv']);
+    expect(concatTxt).toContain("file '/tmp/a'\\''b.mkv'");
+    expect(concatTxt).toContain("file '/tmp/c.mkv'");
+
+    const chaptersMeta = buildFfmetadataChapters(normalized);
+    expect(chaptersMeta).toContain(';FFMETADATA1');
+    expect(chaptersMeta).toContain('START=0\nEND=10500\ntitle=Intro');
+    expect(chaptersMeta).toContain('START=10500\nEND=25500\ntitle=Highlight');
+
+    const concatArgs = buildConcatCommandArgs({
+      concatListPath: '/tmp/concat.txt',
+      outputPath: '/tmp/out.mp4',
+      container: 'mp4',
+      chaptersMetadataPath: '/tmp/chapters.ffmeta',
+    });
+    expect(concatArgs).toContain('-f');
+    expect(concatArgs).toContain('concat');
+    expect(concatArgs).toContain('-map_chapters');
+    expect(concatArgs).toContain('+faststart');
+
+    // Single-clip commands
+    const hbClip = handbrakeCliTool.buildCommand(
+      { sourcePath: '/in/movie.mov', clipStartSecs: 12.5, clipEndSecs: 27.5 },
+      { handbrakeMode: 'structured', videoCodec: 'hevc', container: 'mkv' },
+      '/out/tmp.mkv'
+    );
+    expect(hbClip.args).toContain('--start-at');
+    expect(hbClip.args).toContain('seconds:12.5');
+    expect(hbClip.args).toContain('--stop-at');
+    expect(hbClip.args).toContain('seconds:15');
+
+    const ffClip = ffmpegVideoTool.buildCommand(
+      { sourcePath: '/in/movie.mov', clipStartSecs: 12.5, clipEndSecs: 27.5 },
+      { processingMode: 'remux', container: 'mkv' },
+      '/out/tmp.mkv'
+    );
+    expect(ffClip.args).toContain('-ss');
+    expect(ffClip.args).toContain('12.5');
+    expect(ffClip.args).toContain('-t');
+    expect(ffClip.args).toContain('15');
+    expect(ffClip.args).toContain('copy');
+
+    // {clip} naming token auto-appends when clipLabel is provided; custom clip label can be used directly as filename
+    expect(expandFilenamePattern('{name}_{codec}.{ext}', {
+      name: 'vacation',
+      codec: 'hevc',
+      clip: 'Clip 1',
+      ext: 'mkv',
+    })).toBe('vacation_Clip 1_hevc.mkv');
+
+    expect(resolveOutputPath({
+      sourcePath: '/videos/BigMovie.mov',
+      destinationMode: 'side_by_side',
+      filenamePattern: '{name}_{codec}.{ext}',
+      codecLabel: 'remux',
+      clipLabel: 'My Video - Scene 1',
+      useClipLabelAsFilename: true,
+      extension: 'mkv',
+      pathExists: () => false,
+    }).outputPath).toBe(path.join('/videos', 'My Video - Scene 1.mkv'));
+
+    // End-to-end combined multi-clip queue execution (2 HandBrake segments -> 1 FFmpeg concat with chapters)
+    const store = createProfileStore(path.join(tmpDir, 'profiles-clips.json'));
+    store.updateSettings({ autoStartQueue: false, preserveOriginalTimestamp: false });
+
+    const src = path.join(tmpDir, 'longvideo.mov');
+    fs.writeFileSync(src, Buffer.alloc(2000, 1));
+
+    const invocations = [];
+    const spawnProcess = (bin, args) => {
+      invocations.push({ bin, args });
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.pid = 88888;
+      child.kill = () => setImmediate(() => child.emit('close', 1));
+      const outIdx = args.indexOf('-o');
+      const targetOut = outIdx >= 0 ? args[outIdx + 1] : args[args.length - 1];
+      setImmediate(() => {
+        if (bin.includes('HandBrakeCLI')) {
+          child.stdout.emit('data', Buffer.from('Encoding: task 1 of 1, 100.00 % (100.00 fps, avg 100.00 fps, ETA 00h00m00s)\n'));
+        }
+        fs.writeFileSync(targetOut, Buffer.alloc(400, 7));
+        child.emit('close', 0);
+      });
+      return child;
+    };
+
+    const qm = createProcessingQueueManager({
+      queueFilePath: path.join(tmpDir, 'queue-clips.json'),
+      profileStore: store,
+      spawnProcess,
+      locateBinaryFn: async (tool) => ({
+        tool,
+        found: true,
+        path: tool === 'handbrake-cli' ? '/mock/HandBrakeCLI' : '/mock/ffmpeg',
+        source: 'homebrew',
+        version: 'mock',
+      }),
+      probeCapabilitiesFn: async () => ({ toolId: 'handbrake-cli', encoders: ['vt_h265_10bit'], presets: [] }),
+    });
+
+    const created = qm.enqueueJobs([{
+      id: 'v-clip',
+      path: src,
+      filename: 'longvideo.mov',
+      sizeBytes: 2000,
+      durationSecs: 120,
+      combinedClips: normalized,
+      addClipChapters: true,
+    }]);
+    expect(created).toHaveLength(1);
+    expect(created[0].combinedClips).toHaveLength(2);
+
+    const done = new Promise((resolve) => qm.events.once('queue-completed', resolve));
+    qm.startQueue();
+    const snap = await done;
+
+    expect(snap.summary.completedCount).toBe(1);
+    expect(invocations).toHaveLength(3); // 2 HandBrakeCLI segments + 1 FFmpeg concat
+    expect(invocations[0].bin).toBe('/mock/HandBrakeCLI');
+    expect(invocations[1].bin).toBe('/mock/HandBrakeCLI');
+    expect(invocations[2].bin).toBe('/mock/ffmpeg');
+    expect(invocations[2].args).toContain('concat');
+    expect(invocations[2].args).toContain('-map_chapters');
+    expect(fs.existsSync(snap.jobs[0].outputPath)).toBe(true);
   });
 });

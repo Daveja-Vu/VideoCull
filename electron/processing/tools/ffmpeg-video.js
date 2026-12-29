@@ -112,7 +112,7 @@ function resolveFfmpegVideoEncoder(profile, availableEncoders = [], platform = p
  * Parses a line from FFmpeg `-progress pipe:1` output.
  * Accumulates fields on a per-job state object and emits an update on `progress=continue|end`.
  * @param {string} line
- * @param {{ durationSecs?: number | null, _ffmpegProgress?: Record<string, string> }} job
+ * @param {{ durationSecs?: number | null, clipStartSecs?: number | null, clipEndSecs?: number | null, _ffmpegProgress?: Record<string, string> }} job
  * @returns {{ progress?: number, fps?: number, speed?: number, etaSeconds?: number, statusDetail?: string } | null}
  */
 function parseFfmpegProgressLine(line, job) {
@@ -128,7 +128,10 @@ function parseFfmpegProgressLine(line, job) {
   if (key !== 'progress') return null;
 
   const state = job._ffmpegProgress;
-  const durationSecs = Number(job.durationSecs) || 0;
+  const hasClip = Number.isFinite(Number(job.clipEndSecs)) && Number(job.clipEndSecs) > (Number(job.clipStartSecs) || 0);
+  const durationSecs = hasClip
+    ? Math.max(0.1, Number(job.clipEndSecs) - (Number(job.clipStartSecs) || 0))
+    : (Number(job.durationSecs) || 0);
   const outTimeUs = Number(state.out_time_us ?? state.out_time_ms);
   const outTimeSec = Number.isFinite(outTimeUs) && outTimeUs >= 0 ? outTimeUs / 1_000_000 : 0;
 
@@ -189,7 +192,13 @@ const ffmpegVideoTool = {
 
   /**
    * Builds the FFmpeg CLI arguments for a job + profile.
-   * @param {{ sourcePath: string, sampleStartSec?: number | null, sampleDurationSec?: number | null }} job
+   * @param {{
+   *   sourcePath: string,
+   *   clipStartSecs?: number | null,
+   *   clipEndSecs?: number | null,
+   *   sampleStartSec?: number | null,
+   *   sampleDurationSec?: number | null,
+   * }} job
    * @param {any} profile
    * @param {string} tempOutputPath
    * @param {{ encoders?: string[], platform?: string }} [capabilities]
@@ -202,15 +211,29 @@ const ffmpegVideoTool = {
     /** @type {string[]} */
     const args = ['-hide_banner', '-y', '-loglevel', 'warning', '-progress', 'pipe:1', '-nostats'];
 
-    // Fast input seek for 10-second sample preview
-    if (Number.isFinite(Number(job.sampleDurationSec)) && Number(job.sampleDurationSec) > 0) {
+    const hasClipRange = Number.isFinite(Number(job.clipEndSecs))
+      && Number(job.clipEndSecs) > (Number(job.clipStartSecs) || 0);
+    const hasSampleRange = !hasClipRange
+      && Number.isFinite(Number(job.sampleDurationSec))
+      && Number(job.sampleDurationSec) > 0;
+    const fmtSec = (/** @type {number} */ v) => String(Math.round(v * 1000) / 1000);
+
+    // Fast input seek for clip trim or 10-second sample preview
+    if (hasClipRange) {
+      const startSec = Math.max(0, Number(job.clipStartSecs) || 0);
+      if (startSec > 0) args.push('-ss', fmtSec(startSec));
+    } else if (hasSampleRange) {
       const startSec = Math.max(0, Math.floor(Number(job.sampleStartSec) || 0));
       args.push('-ss', String(startSec));
     }
 
     args.push('-i', job.sourcePath);
 
-    if (Number.isFinite(Number(job.sampleDurationSec)) && Number(job.sampleDurationSec) > 0) {
+    if (hasClipRange) {
+      const startSec = Math.max(0, Number(job.clipStartSecs) || 0);
+      const durSec = Math.max(0.1, Number(job.clipEndSecs) - startSec);
+      args.push('-t', fmtSec(durSec));
+    } else if (hasSampleRange) {
       const durSec = Math.max(1, Math.floor(Number(job.sampleDurationSec)));
       args.push('-t', String(durSec));
     }

@@ -333,6 +333,10 @@ export interface CompareSession {
   processingJobId?: string;
   /** When true, CompareView is previewing a temporary 10-second sample encode. */
   isSampleCompare?: boolean;
+  /** When true, CompareView is comparing a single clip from a multi-clip split (never trashes original). */
+  isSeparateClipCompare?: boolean;
+  /** When true, CompareView scopes playback/scrubbing to Pane B's clip window starting at initialTimeSecs. */
+  isClipWindowCompare?: boolean;
   paneLabels?: { a: string; b: string };
 }
 export type DuplicateSortField = 'similarity' | 'groupSize' | 'totalSize';
@@ -345,6 +349,7 @@ export type DuplicateSamplingWindow = 'even' | '25-75' | '20-80' | '15-85' | 'cu
 export interface FeatureSettings {
   ratings: boolean;
   favorites: boolean;
+  bookmarks: boolean;
   codecBadges: boolean;
   compatibilityCheck: boolean;
   globalMute: boolean;
@@ -963,6 +968,8 @@ export interface VideoStore {
   closeSendToQueueModal: () => void;
   refreshProcessingState: () => Promise<void>;
   replaceVideoWithEncoded: (originalPath: string, encodedVideo: Video, options?: { skipThumbnailGen?: boolean }) => Video | null;
+  addKeptEncodedToLibrary: (encodedVideo: Video, options?: { skipThumbnailGen?: boolean }) => Video | null;
+  renameVideoFile: (videoId: string, newName: string) => Promise<{ ok: boolean; error?: string; newFilename?: string }>;
   setIsGroupingShoots: (val: boolean) => void;
   setShootGroupingProgress: (progress: ShootGroupingProgress | null) => void;
   setShootModelAvailable: (available: boolean) => void;
@@ -1332,6 +1339,14 @@ export interface ProcessingSizeDelta {
   isBelowThreshold: boolean;
   flagged: boolean;
   flagReason: 'larger_than_original' | 'below_savings_threshold' | null;
+  /** True when inputBytes was pro-rated to the clip slice duration rather than the full source file. */
+  isProRatedSlice?: boolean;
+}
+
+export interface ProcessingClipRange {
+  startSecs: number;
+  endSecs: number;
+  label?: string;
 }
 
 export interface ProcessingJob {
@@ -1341,6 +1356,7 @@ export interface ProcessingJob {
   sourceFilename: string;
   sourceVideoCodec: string | null;
   durationSecs: number | null;
+  sourceDurationSecs?: number | null;
   inputBytes: number;
   outputBytes: number | null;
   outputPath: string;
@@ -1350,6 +1366,12 @@ export interface ProcessingJob {
   profileName: string;
   profileSnapshot: ProcessingProfile;
   toolId: ProcessingToolId;
+  clipStartSecs?: number | null;
+  clipEndSecs?: number | null;
+  clipLabel?: string | null;
+  isSeparateClip?: boolean;
+  combinedClips?: ProcessingClipRange[] | null;
+  addClipChapters?: boolean;
   sampleStartSec: number | null;
   sampleDurationSec: number | null;
   status: ProcessingJobStatus;
@@ -1395,8 +1417,15 @@ export interface ProcessingEnqueueItem {
   filename?: string;
   sizeBytes?: number;
   durationSecs?: number | null;
+  sourceDurationSecs?: number | null;
   videoCodec?: string | null;
   sourceRootDir?: string | null;
+  clipStartSecs?: number | null;
+  clipEndSecs?: number | null;
+  clipLabel?: string | null;
+  isSeparateClip?: boolean;
+  combinedClips?: ProcessingClipRange[] | null;
+  addClipChapters?: boolean;
 }
 
 export interface ProcessingEnqueueOptions {
@@ -1476,6 +1505,14 @@ export interface ElectronAPI {
   moveVideosToFolder: (filePaths: string[], targetFolder: string) => Promise<MoveVideoResult[]>;
   copyVideosToFolder: (filePaths: string[], targetFolder: string) => Promise<CopyVideoResult[]>;
   restoreMovedVideos: (moves: Array<{ fromPath: string; toPath: string }>) => Promise<RestoreMovedVideoResult[]>;
+  renameVideoFile: (filePath: string, newName: string) => Promise<{
+    ok: boolean;
+    oldPath?: string;
+    newPath?: string;
+    newFilename?: string;
+    newId?: string;
+    error?: string;
+  }>;
   exportReport: (videos: Video[], dirPaths: string[]) => Promise<'saved' | 'cancelled' | 'error'>;
   chooseReportScope: () => Promise<'all' | 'filtered' | null>;
   setMenuState: (state: AppMenuState) => void;

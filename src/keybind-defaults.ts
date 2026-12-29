@@ -8,13 +8,14 @@ import { parseRecentSessions, parseSavedSession } from './sessions';
 export const DEFAULT_FEATURES: FeatureSettings = {
   ratings: true,
   favorites: true,
+  bookmarks: true,
   codecBadges: true,
   compatibilityCheck: true,
   globalMute: true,
   nextUndecided: true,
 };
 
-export const OPTIONAL_FEATURE_KEYS = ['ratings', 'favorites'] as const;
+export const OPTIONAL_FEATURE_KEYS = ['ratings', 'favorites', 'bookmarks'] as const;
 
 export const SEEK_STEP_PRESETS = [2, 5, 10, 15, 30] as const;
 
@@ -30,6 +31,7 @@ export function normalizeFeatureSettings(raw: unknown): FeatureSettings {
   return {
     ratings: typeof rawFeatures.ratings === 'boolean' ? rawFeatures.ratings : DEFAULT_FEATURES.ratings,
     favorites: typeof rawFeatures.favorites === 'boolean' ? rawFeatures.favorites : DEFAULT_FEATURES.favorites,
+    bookmarks: typeof rawFeatures.bookmarks === 'boolean' ? rawFeatures.bookmarks : DEFAULT_FEATURES.bookmarks,
     codecBadges: DEFAULT_FEATURES.codecBadges,
     compatibilityCheck: DEFAULT_FEATURES.compatibilityCheck,
     globalMute: DEFAULT_FEATURES.globalMute,
