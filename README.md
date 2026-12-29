@@ -2,7 +2,7 @@
 
 <h1 align="center"><sub><img src="src/assets/videocull-icon.png" alt="" width="36" height="36" /></sub> VideoCull — Photo Support Fork</h1>
 
-<p align="center">A proof-of-concept fork of <a href="https://github.com/StippieDot/VideoCull">VideoCull</a> exploring photo culling, offline AI photo shoot grouping, and keyboard-first media organization.</p>
+<p align="center">A proof-of-concept fork of <a href="https://github.com/StippieDot/VideoCull">VideoCull</a> exploring photo culling, offline AI photo shoot grouping, external video encoding &amp; comparison queues, and keyboard-first media organization.</p>
 
 <p align="center">
   <a href="#about-this-fork">About This Fork</a> ·
@@ -59,6 +59,13 @@ In addition to everything in upstream VideoCull v2.8.1, this fork adds and chang
 - **Optional GPU acceleration (WebGPU + FP16):** Cross-platform GPU toggle (Metal / DirectX 12 / Vulkan) with automatic CPU INT8 fallback.
 - **Persistent embedding cache:** Per-model SQLite cache with automatic pruning on move/delete/Clear Cache and a 50,000-row LRU cap.
 - **Shoot management UI:** Dedicated **Settings → Photo Shoot Grouping** tab, live tightness re-clustering slider, uncropped shoot thumbnails, shoot renaming, per-shoot **Review**, **Mark Delete** for an entire shoot, and **Move to Subfolder** with full Undo support.
+
+### Processing & Encoding Queue (HandBrakeCLI & FFmpeg)
+- **Decoupled external tools:** Auto-detects Homebrew and system installations of `HandBrakeCLI`, `ffmpeg`, and `ffprobe` (with custom binary path overrides and optional bundled FFmpeg fallback) under **Settings → Processing → External Encoding Tools**, behind a pluggable `ProcessingTool` adapter interface.
+- **Encoding profiles & HandBrake preset import:** Ships with built-in starter profiles (HEVC 10-bit HW, AV1 10-bit, H.264 MP4 HW, HEVC + Original Audio, Lossless Remux), a custom profile editor, direct import of exported HandBrake `.json` preset files, and portable JSON profile import/export across machines (macOS VideoToolbox ↔ Windows NVENC).
+- **Queue workspace (`Queue` tab):** Send videos from the Sidebar **Keep** card (**Encode** button) or Library right-click menu (**Send to Processing Queue…**) with pre-flight *"Skip already-HEVC/AV1"* filtering. Supports Auto-Start, Start/Pause/Resume/Cancel, drag-and-drop and Up/Down/Top reordering, batch progress, live FPS/speed/ETA telemetry, per-job encoder logs, macOS Dock badge, and desktop notifications.
+- **Flexible output, NAS staging & size flagging:** Side-by-side or fixed output folders (+ subfolder preservation), configurable `{name}/{codec}/{profile}/{ext}` naming, conflict/overwrite policy, atomic temp writes, optional **local temp staging** for fast and reliable SMB/NAS encoding, and configurable `%` size-savings flagging to catch oversized or low-savings encodes.
+- **Side-by-side Compare, 10s sample preview & bulk replacement:** Preview any profile with a **Test 10s Sample** or **Compare** completed encodes (Original vs. Encoded) directly inside `CompareView`, then apply **Keep Encoded · Trash Original** individually or via **Bulk Keep Encoded** (with size-criteria filtering, optional rename to original stem, rating/favorite handoff, `Keep` → `Pending` reset, and automatic thumbnail regeneration).
 
 ### File Organization & Desktop Workflow
 - **Folder hotkeys (`1`–`9`, `0`):** Map number keys to destination folders with optional tag labels under **Settings → Keyboard shortcuts → Folder Hotkeys**. Press a key (or click its pill) in Review mode to move the current file across volumes and advance, or in Grid mode to batch-move selected items—with full Undo (`Z` / `Ctrl+Z`).
