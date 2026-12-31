@@ -1355,6 +1355,7 @@ export default function App() {
                 onReviewFolder={handleReviewFolder}
                 onRegenerateThumbnails={controller.regenerateThumbnails}
                 onCompareVideos={(pair) => openCompare(pair[0], pair[1])}
+                onRescan={() => directories.length > 0 && void controller.scanDirectories(directories)}
               />
             </div>
           )}

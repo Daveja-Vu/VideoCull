@@ -17,6 +17,7 @@ import { FOLDER_HOTKEY_SLOTS, type FolderHotkeySlot, type FolderSortField, type 
 import useStore, { hasActiveFilters, hasNonSearchFilters, runWithUndoAction } from '../store';
 import useActiveValue from '../hooks/useActiveValue';
 import ModalDialog from './ModalDialog';
+import BatchRenameModal from './BatchRenameModal';
 import {
   LIST_COLUMNS,
   LIST_SCROLLBAR_GUTTER,
@@ -52,6 +53,7 @@ import {
   Grid3X3,
   List as ListIcon,
   Maximize2,
+  Pencil,
   Play,
   RefreshCw,
   RotateCcw,
@@ -104,6 +106,7 @@ interface GridModeProps {
   onReviewFolder: (folderPath: string) => void;
   onRegenerateThumbnails: (videos: Video[]) => Promise<void>;
   onCompareVideos?: (videoIds: [string, string]) => void;
+  onRescan?: () => void;
 }
 
 interface GridRowData {
@@ -512,7 +515,7 @@ function Row({ index, style, ariaAttributes }: RowComponentProps<GridRowRenderSi
   );
 }
 
-export default function GridMode({ onReviewFolder, onRegenerateThumbnails, onCompareVideos }: GridModeProps) {
+export default function GridMode({ onReviewFolder, onRegenerateThumbnails, onCompareVideos, onRescan }: GridModeProps) {
   const filteredVideos = useStore((s) => s.filteredVideos);
   const videos = useStore((s) => s.videos);
   const searchQuery = useStore((s) => s.searchQuery);
@@ -1214,6 +1217,25 @@ export default function GridMode({ onReviewFolder, onRegenerateThumbnails, onCom
         return;
       }
 
+      if (event.key === 'F2' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+        const targetVideos = selectedIds.size > 0
+          ? activeFilteredVideos.filter((v) => selectedIds.has(v.id) && !v.offline)
+          : (focusedVideoId ? [videosById.get(focusedVideoId)].filter((v): v is Video => Boolean(v && !v.offline)) : []);
+        if (targetVideos.length === 1) {
+          event.preventDefault();
+          const target = targetVideos[0]!;
+          const dot = target.filename.lastIndexOf('.');
+          setRenameDraft(dot > 0 ? target.filename.slice(0, dot) : target.filename);
+          setRenameTarget(target);
+          return;
+        }
+        if (targetVideos.length > 1) {
+          event.preventDefault();
+          setBatchRenameTargets(targetVideos);
+          return;
+        }
+      }
+
       if (settings.features.ratings) {
         const isDigitRating = !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && /^[1-5]$/.test(event.key);
         const ratingStep = matchesKeybind(event, settings.keyRatingUp) ? 1 : matchesKeybind(event, settings.keyRatingDown) ? -1 : 0;
@@ -1689,6 +1711,7 @@ export default function GridMode({ onReviewFolder, onRegenerateThumbnails, onCom
   const [renameTarget, setRenameTarget] = useState<Video | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [renamingBusy, setRenamingBusy] = useState(false);
+  const [batchRenameTargets, setBatchRenameTargets] = useState<Video[] | null>(null);
 
   const openGridRename = useCallback((target: Video) => {
     const dot = target.filename.lastIndexOf('.');
@@ -1718,8 +1741,9 @@ export default function GridMode({ onReviewFolder, onRegenerateThumbnails, onCom
     if (!contextMenuVideo) return [];
     const selectedIds = useStore.getState().gridSelectionIds;
     const targetVideos = selectedIds.has(contextMenuVideo.id) && selectedIds.size > 1
-      ? Array.from(selectedIds).map((id) => videosById.get(id)).filter((v): v is Video => Boolean(v))
+      ? activeFilteredVideos.filter((v) => selectedIds.has(v.id))
       : [contextMenuVideo];
+    const onlineTargets = targetVideos.filter((v) => !v.offline);
     const hasVideoTarget = targetVideos.some((v) => !isPhotoPath(v.path));
     return buildLibraryGridVideoMenu({
       onPlay: () => {
@@ -1733,6 +1757,8 @@ export default function GridMode({ onReviewFolder, onRegenerateThumbnails, onCom
         revealInExplorer(contextMenuVideo.path);
       },
       onRename: !contextMenuVideo.offline ? () => openGridRename(contextMenuVideo) : undefined,
+      onBatchRename: onlineTargets.length > 1 ? () => setBatchRenameTargets(onlineTargets) : undefined,
+      batchRenameCount: onlineTargets.length,
       onSendToQueue: hasVideoTarget ? () => {
         useStore.getState().openSendToQueueModal(targetVideos);
       } : undefined,
@@ -1906,6 +1932,18 @@ export default function GridMode({ onReviewFolder, onRegenerateThumbnails, onCom
             >
               <SlidersHorizontal size={14} />
               <span>Columns</span>
+            </button>
+          )}
+          {onRescan && (
+            <button
+              type="button"
+              className={`grid-rescan-btn${isScanning ? ' is-scanning' : ''}`}
+              onClick={onRescan}
+              disabled={isScanning}
+              aria-label="Rescan folder"
+              title={isScanning ? 'Scanning…' : 'Rescan folder (F5)'}
+            >
+              <RefreshCw size={14} />
             </button>
           )}
           <div role="group" className="grid-view-toggle" aria-label="View mode">
@@ -2086,6 +2124,22 @@ export default function GridMode({ onReviewFolder, onRegenerateThumbnails, onCom
               <RefreshCw size={14} />
               Thumbs
             </button>
+            <button
+              type="button"
+              className="btn btn-ghost grid-batch-btn"
+              onClick={() => {
+                const online = activeFilteredVideos.filter((v) => selectedIds.has(v.id) && !v.offline);
+                if (online.length === 1) {
+                  openGridRename(online[0]!);
+                } else if (online.length > 1) {
+                  setBatchRenameTargets(online);
+                }
+              }}
+              title="Rename selected files (F2)"
+            >
+              <Pencil size={14} />
+              Rename
+            </button>
             <button className="btn btn-ghost grid-batch-btn grid-batch-clear" onClick={handleClearSelection}>
               <X size={14} />
               Clear
@@ -2202,6 +2256,12 @@ export default function GridMode({ onReviewFolder, onRegenerateThumbnails, onCom
           </div>
         </div>
       </ModalDialog>
+      {batchRenameTargets && batchRenameTargets.length > 0 && (
+        <BatchRenameModal
+          videos={batchRenameTargets}
+          onClose={() => setBatchRenameTargets(null)}
+        />
+      )}
     </div>
   );
 }

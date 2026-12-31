@@ -23,7 +23,7 @@ import { matchesKeybind, formatKeybind } from '../keybinds';
 import { beginDevInteraction, completeDevInteractionOnNextPaint, recordDevCounter } from '../perf-dev';
 import ContextMenu, { copyTextToClipboard } from './ContextMenu';
 import { buildCopyPathSuccessDetail, buildReviewVideoMenu } from './contextMenuBuilders';
-import ReviewClipBar, { type ClipPreviewMode, type ReviewClipItem } from './ReviewClipBar';
+import ReviewClipBar, { clipColorForItem, type ClipPreviewMode, type ReviewClipItem, type SceneDetectOptions } from './ReviewClipBar';
 import SendClipsToQueueModal from './SendClipsToQueueModal';
 import './ReviewMode.css';
 import { openVideoExternally, revealInExplorer } from '../appCommands';
@@ -387,6 +387,7 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
   const suppressPhotoClickRef = useRef(false);
   const [loopCurrentVideoId, setLoopCurrentVideoId] = useState<string | null>(null);
   const [loopSlot, setLoopSlot] = useState<HTMLSpanElement | null>(null);
+  const [sliderClipsSlot, setSliderClipsSlot] = useState<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
 
   const loopMode: LoopMode = loopPlayback
@@ -919,9 +920,25 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
     if (playButton) playButton.after(slot);
     else controlsStart.prepend(slot);
     setLoopSlot(slot);
+
+    const timeSlider = skin?.querySelector<HTMLElement>('.media-time-slider');
+    let clipsOverlay: HTMLDivElement | null = null;
+    if (timeSlider) {
+      clipsOverlay = document.createElement('div');
+      clipsOverlay.className = 'review-slider-clips-slot';
+      const thumb = timeSlider.querySelector('.media-time-slider-thumb');
+      if (thumb) timeSlider.insertBefore(clipsOverlay, thumb);
+      else timeSlider.append(clipsOverlay);
+      setSliderClipsSlot(clipsOverlay);
+    } else {
+      setSliderClipsSlot(null);
+    }
+
     return () => {
       slot.remove();
       setLoopSlot(null);
+      clipsOverlay?.remove();
+      setSliderClipsSlot(null);
     };
   }, [isPlaying, videoUrl]);
 
@@ -1367,6 +1384,127 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
     });
   }, [activeVideoId]);
 
+  const clipColorCounterRef = useRef<number>(0);
+  const nextClipColorIndex = useCallback(() => {
+    const idx = clipColorCounterRef.current;
+    clipColorCounterRef.current += 1;
+    return idx;
+  }, []);
+
+  const [sceneDetectRunning, setSceneDetectRunning] = useState(false);
+  const [sceneDetectPercent, setSceneDetectPercent] = useState(0);
+  const sceneDetectJobIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const unsub = window.electronAPI?.onSceneDetectProgress?.((progress) => {
+      if (sceneDetectJobIdRef.current && progress.jobId === sceneDetectJobIdRef.current) {
+        setSceneDetectPercent(progress.percent);
+      }
+    });
+    return () => {
+      unsub?.();
+      if (sceneDetectJobIdRef.current) {
+        void window.electronAPI?.cancelVideoSceneDetect?.(sceneDetectJobIdRef.current);
+        sceneDetectJobIdRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    // Cancel any in-flight scene detection if the user navigates to a different video
+    if (sceneDetectJobIdRef.current) {
+      void window.electronAPI?.cancelVideoSceneDetect?.(sceneDetectJobIdRef.current);
+      sceneDetectJobIdRef.current = null;
+      setSceneDetectRunning(false);
+      setSceneDetectPercent(0);
+    }
+  }, [activeVideoId]);
+
+  const handleCancelSceneDetect = useCallback(() => {
+    if (sceneDetectJobIdRef.current) {
+      void window.electronAPI?.cancelVideoSceneDetect?.(sceneDetectJobIdRef.current);
+      sceneDetectJobIdRef.current = null;
+    }
+    setSceneDetectRunning(false);
+    setSceneDetectPercent(0);
+  }, []);
+
+  const handleRunSceneDetect = useCallback(async (opts: SceneDetectOptions) => {
+    if (!video || isPhoto || sceneDetectRunning || !window.electronAPI?.detectVideoScenes) return;
+    const jobId = `sd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    sceneDetectJobIdRef.current = jobId;
+    setSceneDetectRunning(true);
+    setSceneDetectPercent(0);
+    try {
+      const res = await window.electronAPI.detectVideoScenes({
+        jobId,
+        sourcePath: video.path,
+        durationSecs: effectiveDurationSecs,
+        detectionMode: opts.detectionMode,
+        minBlackDurationSecs: opts.minBlackDurationSecs,
+        cutThreshold: opts.cutThreshold,
+        highConfidenceSilence: opts.highConfidenceSilence,
+        minClipLengthSecs: opts.minClipLengthSecs,
+      });
+      if (sceneDetectJobIdRef.current !== jobId) return;
+      sceneDetectJobIdRef.current = null;
+      setSceneDetectRunning(false);
+      setSceneDetectPercent(0);
+
+      if (res.cancelled) return;
+      if (!res.ok) {
+        pushToast({
+          title: 'Scene detection failed',
+          detail: res.error || 'FFmpeg could not scan this video.',
+          kind: 'error',
+        });
+        return;
+      }
+      const isCuts = opts.detectionMode === 'cuts';
+      if (!res.clips.length) {
+        pushToast({
+          title: 'No clips detected',
+          detail: res.blackGapsCount === 0
+            ? (isCuts ? 'No hard cuts matched your sensitivity threshold.' : 'No black-frame breaks matched your threshold.')
+            : `Found ${res.blackGapsCount} ${isCuts ? 'cut(s)' : 'black gap(s)'}, but none spaced at least ${opts.minClipLengthSecs}s apart.`,
+          kind: 'info',
+        });
+        return;
+      }
+
+      const detected: ReviewClipItem[] = res.clips.map((c, idx) => ({
+        id: `clip-sd-${Date.now()}-${idx}`,
+        startSecs: c.startSecs,
+        endSecs: c.endSecs,
+        label: c.label,
+        colorIndex: nextClipColorIndex(),
+      }));
+      updateClipsForCurrent(() => detected);
+      setSelectedClipId(detected[0]?.id ?? null);
+      setPendingInSecs(null);
+      setClipPreviewMode(null);
+      const breakNoun = isCuts ? 'hard cut' : 'black-frame break';
+      pushToast({
+        title: `Detected ${detected.length} ${detected.length === 1 ? 'clip' : 'clips'}`,
+        detail: opts.highConfidenceSilence
+          ? `${res.filteredGapsCount} ${breakNoun}+silence match(es)`
+          : `${res.blackGapsCount} ${breakNoun}(s) matched`,
+        kind: 'success',
+      });
+    } catch (err) {
+      if (sceneDetectJobIdRef.current === jobId) {
+        sceneDetectJobIdRef.current = null;
+        setSceneDetectRunning(false);
+        setSceneDetectPercent(0);
+      }
+      pushToast({
+        title: 'Scene detection failed',
+        detail: err instanceof Error ? err.message : String(err),
+        kind: 'error',
+      });
+    }
+  }, [effectiveDurationSecs, isPhoto, nextClipColorIndex, pushToast, sceneDetectRunning, updateClipsForCurrent, video]);
+
   const handleSetClipIn = useCallback(() => {
     if (!video || isPhoto || !videoRef.current) return;
     const t = Math.round(videoRef.current.currentTime * 100) / 100;
@@ -1389,6 +1527,7 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
         return;
       }
       const newId = `clip-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const colorIndex = nextClipColorIndex();
       updateClipsForCurrent((prev) => [
         ...prev,
         {
@@ -1396,6 +1535,7 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
           startSecs: pendingInSecs,
           endSecs: t,
           label: `Clip ${prev.length + 1}`,
+          colorIndex,
         },
       ]);
       setSelectedClipId(newId);
@@ -1416,7 +1556,7 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
       detail: 'Press I at the clip start, scrub forward, then press O to finish the clip.',
       kind: 'info',
     });
-  }, [clips, isPhoto, pendingInSecs, pushToast, selectedClipId, updateClipsForCurrent, video]);
+  }, [clips, isPhoto, nextClipColorIndex, pendingInSecs, pushToast, selectedClipId, updateClipsForCurrent, video]);
 
   const handleUpdateClip = useCallback((clipId: string, patch: Partial<Pick<ReviewClipItem, 'startSecs' | 'endSecs' | 'label'>>) => {
     updateClipsForCurrent((prev) => prev.map((c) => (c.id === clipId ? { ...c, ...patch } : c)));
@@ -1437,6 +1577,22 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
       const copy = prev.slice();
       [copy[idx], copy[swapIdx]] = [copy[swapIdx]!, copy[idx]!];
       return copy;
+    });
+  }, [updateClipsForCurrent]);
+
+  const handleMergeClipWithNext = useCallback((clipId: string) => {
+    setClipPreviewMode(null);
+    updateClipsForCurrent((prev) => {
+      const idx = prev.findIndex((c) => c.id === clipId);
+      if (idx < 0 || idx >= prev.length - 1) return prev;
+      const cur = prev[idx]!;
+      const next = prev[idx + 1]!;
+      const merged: ReviewClipItem = {
+        ...cur,
+        startSecs: Math.min(cur.startSecs, next.startSecs),
+        endSecs: Math.max(cur.endSecs, next.endSecs),
+      };
+      return [...prev.slice(0, idx), merged, ...prev.slice(idx + 2)];
     });
   }, [updateClipsForCurrent]);
 
@@ -1462,6 +1618,7 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
           startSecs: Math.round(cursor * 100) / 100,
           endSecs: Math.round(m.start * 100) / 100,
           label: `Clip ${inverted.length + 1}`,
+          colorIndex: nextClipColorIndex(),
         });
       }
       cursor = Math.max(cursor, m.end);
@@ -1472,12 +1629,13 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
         startSecs: Math.round(cursor * 100) / 100,
         endSecs: Math.round(effectiveDurationSecs * 100) / 100,
         label: `Clip ${inverted.length + 1}`,
+        colorIndex: nextClipColorIndex(),
       });
     }
     updateClipsForCurrent(() => inverted);
     setSelectedClipId(inverted[0]?.id ?? null);
     setClipPreviewMode(null);
-  }, [clips, effectiveDurationSecs, updateClipsForCurrent]);
+  }, [clips, effectiveDurationSecs, nextClipColorIndex, updateClipsForCurrent]);
 
   const handleImportBookmarksAsClips = useCallback(() => {
     if (bookmarks.length < 2) return;
@@ -1492,6 +1650,7 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
           startSecs: Math.round(start * 100) / 100,
           endSecs: Math.round(end * 100) / 100,
           label: `Clip ${created.length + 1}`,
+          colorIndex: nextClipColorIndex(),
         });
       }
     }
@@ -1501,6 +1660,7 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
         startSecs: Math.round(sorted[sorted.length - 1]! * 100) / 100,
         endSecs: Math.round(effectiveDurationSecs * 100) / 100,
         label: `Clip ${created.length + 1}`,
+        colorIndex: nextClipColorIndex(),
       });
     }
     if (created.length > 0) {
@@ -1937,6 +2097,43 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
                     autoPlay={!(pendingRenameResumeRef.current?.wasPaused && pendingRenameResumeRef.current.oldVideoId !== video.id)}
                   />
                 </ReviewShortcutsBlocked.Provider>
+                {sliderClipsSlot && effectiveDurationSecs > 0 && (clips.length > 0 || pendingInSecs !== null) && createPortal(
+                  <>
+                    {clips.map((clip, index) => {
+                      const leftPct = Math.max(0, Math.min(100, (clip.startSecs / effectiveDurationSecs) * 100));
+                      const widthPct = Math.max(0.4, Math.min(100 - leftPct, ((clip.endSecs - clip.startSecs) / effectiveDurationSecs) * 100));
+                      const isActive = currentTime >= clip.startSecs && currentTime <= clip.endSecs;
+                      const color = clipColorForItem(clip, index);
+                      return (
+                        <span
+                          key={clip.id}
+                          className={`review-slider-clip-seg${isActive ? ' is-active' : ''}`}
+                          style={{
+                            left: `${leftPct}%`,
+                            width: `${widthPct}%`,
+                            '--clip-color': color,
+                          } as CSSProperties}
+                        />
+                      );
+                    })}
+                    {pendingInSecs !== null && currentTime > pendingInSecs && (
+                      <span
+                        className="review-slider-clip-draft"
+                        style={{
+                          left: `${Math.min(100, (pendingInSecs / effectiveDurationSecs) * 100)}%`,
+                          width: `${Math.max(0.4, Math.min(100, ((currentTime - pendingInSecs) / effectiveDurationSecs) * 100))}%`,
+                        }}
+                      />
+                    )}
+                    {pendingInSecs !== null && (
+                      <span
+                        className="review-slider-clip-in"
+                        style={{ left: `${Math.min(100, (pendingInSecs / effectiveDurationSecs) * 100)}%` }}
+                      />
+                    )}
+                  </>,
+                  sliderClipsSlot,
+                )}
                 {loopSlot && createPortal(
                   <button
                     type="button"
@@ -2066,6 +2263,7 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
               bookmarks={features.bookmarks ? bookmarks : []}
               previewMode={clipPreviewMode}
               selectedClipId={selectedClipId}
+              sceneDetect={{ running: sceneDetectRunning, percent: sceneDetectPercent }}
               onSetIn={handleSetClipIn}
               onSetOut={handleSetClipOut}
               onClearPendingIn={() => setPendingInSecs(null)}
@@ -2074,8 +2272,11 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
               onUpdateClip={handleUpdateClip}
               onRemoveClip={handleRemoveClip}
               onMoveClip={handleMoveClip}
+              onMergeWithNext={handleMergeClipWithNext}
               onInvertRanges={handleInvertClipRanges}
               onImportBookmarks={handleImportBookmarksAsClips}
+              onRunSceneDetect={handleRunSceneDetect}
+              onCancelSceneDetect={handleCancelSceneDetect}
               onClearAll={() => {
                 setClipPreviewMode(null);
                 setPendingInSecs(null);

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Play,
   Pause,
@@ -68,6 +68,23 @@ export default function ProcessingQueueView({ onOpenProcessingSettings }: Proces
   // Explicit "Trash Original Movie" confirmation for separate-clip splits
   const [trashOriginalTarget, setTrashOriginalTarget] = useState<{ sourcePath: string; sourceFilename: string; keptClipCount: number } | null>(null);
   const [trashingOriginal, setTrashingOriginal] = useState(false);
+  const [permDeletePrompt, setPermDeletePrompt] = useState<{
+    title: string;
+    detail: string;
+    resolve: (confirmed: boolean) => void;
+  } | null>(null);
+
+  const confirmPermanentDelete = (title: string, detail: string): Promise<boolean> => (
+    new Promise((resolve) => {
+      setPermDeletePrompt({ title, detail, resolve });
+    })
+  );
+
+  const answerPermanentDelete = (confirmed: boolean) => {
+    const current = permDeletePrompt;
+    setPermDeletePrompt(null);
+    current?.resolve(confirmed);
+  };
 
   useEffect(() => {
     void refreshProcessingState();
@@ -217,9 +234,24 @@ export default function ProcessingQueueView({ onOpenProcessingSettings }: Proces
     if (!window.electronAPI?.processingApplyDecision || busyJobId) return;
     setBusyJobId(job.id);
     try {
-      const res = await window.electronAPI.processingApplyDecision(job.id, decision, {
-        renameToOriginalStem: decision === 'keep_encoded' && !job.isSeparateClip,
+      const renameOpt = decision === 'keep_encoded' && !job.isSeparateClip;
+      let res = await window.electronAPI.processingApplyDecision(job.id, decision, {
+        renameToOriginalStem: renameOpt,
       });
+      if (!res.ok && res.trashUnavailable) {
+        const targetLabel = decision === 'keep_original'
+          ? (job.outputPath?.split(/[/\\]/).pop() || job.sourceFilename)
+          : job.sourceFilename;
+        const confirmed = await confirmPermanentDelete(
+          'Permanently delete file?',
+          `"${targetLabel}" is on a volume without Trash (such as an SMB/NAS share). Permanently delete it instead? This cannot be undone.`,
+        );
+        if (!confirmed) return;
+        res = await window.electronAPI.processingApplyDecision(job.id, decision, {
+          renameToOriginalStem: renameOpt,
+          permanentDeleteIfNoTrash: true,
+        });
+      }
       if (res.queue) setProcessingQueue(res.queue);
       if (!res.ok) {
         pushToast({ title: 'Action failed', detail: res.error, kind: 'error' });
@@ -228,7 +260,7 @@ export default function ProcessingQueueView({ onOpenProcessingSettings }: Proces
       if (decision === 'keep_encoded') {
         if (res.encodedVideo) replaceVideoWithEncoded(job.sourcePath, res.encodedVideo);
         pushToast({
-          title: 'Kept encoded · Trashed original',
+          title: res.permanentlyDeleted ? 'Kept encoded · Deleted original' : 'Kept encoded · Trashed original',
           detail: res.renamed ? `Renamed to ${res.encodedVideo?.filename || job.sourceFilename}` : job.sourceFilename,
           kind: 'success',
         });
@@ -242,7 +274,7 @@ export default function ProcessingQueueView({ onOpenProcessingSettings }: Proces
       } else {
         pushToast({
           title: job.isSeparateClip ? 'Discarded clip' : 'Discarded encoded output',
-          detail: 'Moved encoded file to Trash.',
+          detail: res.permanentlyDeleted ? 'Permanently deleted encoded file.' : 'Moved encoded file to Trash.',
           kind: 'info',
         });
       }
@@ -255,8 +287,22 @@ export default function ProcessingQueueView({ onOpenProcessingSettings }: Proces
     if (!trashOriginalTarget || trashingOriginal || !window.electronAPI?.batchDelete) return;
     setTrashingOriginal(true);
     try {
-      const res = await window.electronAPI.batchDelete([trashOriginalTarget.sourcePath]);
-      const first = res?.[0];
+      let res = await window.electronAPI.batchDelete([trashOriginalTarget.sourcePath]);
+      let first = res?.[0];
+      let permanentlyDeleted = false;
+      if (!first?.success && first?.reason === 'trash-unavailable' && window.electronAPI?.permanentlyDelete) {
+        const confirmed = await confirmPermanentDelete(
+          'Permanently delete original?',
+          `"${trashOriginalTarget.sourceFilename}" is on a volume without Trash (such as an SMB/NAS share). Permanently delete it instead? This cannot be undone.`,
+        );
+        if (!confirmed) {
+          setTrashOriginalTarget(null);
+          return;
+        }
+        res = await window.electronAPI.permanentlyDelete([trashOriginalTarget.sourcePath]);
+        first = res?.[0];
+        permanentlyDeleted = true;
+      }
       if (first?.success) {
         // Remove the trashed original from the loaded Library if present
         const state = useStore.getState();
@@ -265,14 +311,14 @@ export default function ProcessingQueueView({ onOpenProcessingSettings }: Proces
           state.removeDeletedVideos([origVideo.id]);
         }
         pushToast({
-          title: 'Original moved to Trash',
-          detail: `${trashOriginalTarget.sourceFilename} trashed; your ${trashOriginalTarget.keptClipCount} clips remain untouched.`,
+          title: permanentlyDeleted ? 'Original permanently deleted' : 'Original moved to Trash',
+          detail: `${trashOriginalTarget.sourceFilename} ${permanentlyDeleted ? 'deleted' : 'trashed'}; your ${trashOriginalTarget.keptClipCount} clips remain untouched.`,
           kind: 'success',
         });
         setTrashOriginalTarget(null);
       } else {
         pushToast({
-          title: 'Could not trash original',
+          title: 'Could not delete original',
           detail: first?.error || 'File may already have been moved or deleted.',
           kind: 'warning',
         });
@@ -324,12 +370,36 @@ export default function ProcessingQueueView({ onOpenProcessingSettings }: Proces
     let keptCount = 0;
     let discardedCount = 0;
     let failedCount = 0;
+    let allowPermanentDelete: boolean | null = null;
     const replacedVideos: Video[] = [];
+
+    const runWithTrashPrompt = async (
+      jobId: string,
+      decision: 'keep_encoded' | 'keep_original',
+      renameToOriginalStem: boolean,
+    ) => {
+      let res = await window.electronAPI!.processingApplyDecision(jobId, decision, {
+        renameToOriginalStem,
+        permanentDeleteIfNoTrash: allowPermanentDelete === true,
+      });
+      if (!res.ok && res.trashUnavailable && allowPermanentDelete === null) {
+        allowPermanentDelete = await confirmPermanentDelete(
+          'Volume has no Trash',
+          'This volume has no Trash (such as an SMB/NAS share). Permanently delete the replaced/discarded files in this batch instead? This cannot be undone.',
+        );
+        if (allowPermanentDelete) {
+          res = await window.electronAPI!.processingApplyDecision(jobId, decision, {
+            renameToOriginalStem,
+            permanentDeleteIfNoTrash: true,
+          });
+        }
+      }
+      return res;
+    };
+
     try {
       for (const job of bulkMatchedJobs) {
-        const res = await window.electronAPI.processingApplyDecision(job.id, 'keep_encoded', {
-          renameToOriginalStem: bulkRename,
-        });
+        const res = await runWithTrashPrompt(job.id, 'keep_encoded', bulkRename);
         if (res.queue) setProcessingQueue(res.queue);
         if (res.ok) {
           keptCount += 1;
@@ -350,7 +420,7 @@ export default function ProcessingQueueView({ onOpenProcessingSettings }: Proces
       }
       if (bulkDiscardSkipped) {
         for (const job of bulkSkippedJobs) {
-          const res = await window.electronAPI.processingApplyDecision(job.id, 'keep_original');
+          const res = await runWithTrashPrompt(job.id, 'keep_original', false);
           if (res.queue) setProcessingQueue(res.queue);
           if (res.ok) discardedCount += 1;
           else failedCount += 1;
@@ -406,6 +476,47 @@ export default function ProcessingQueueView({ onOpenProcessingSettings }: Proces
     }
   };
 
+  const savingsBreakdown = useMemo(() => {
+    let smallerCount = 0;
+    let smallerInputBytes = 0;
+    let smallerSavedBytes = 0;
+    let largerCount = 0;
+    let largerInputBytes = 0;
+    let largerGainedBytes = 0;
+
+    for (const j of jobs) {
+      if (j.status !== 'completed' || j.resolution === 'discarded_encoded' || !j.sizeDelta) continue;
+      const inBytes = j.sizeDelta.inputBytes || j.inputBytes || 0;
+      const outBytes = j.sizeDelta.outputBytes || j.outputBytes || 0;
+      if (inBytes <= 0) continue;
+      const diff = inBytes - outBytes;
+      if (diff >= 0) {
+        smallerCount += 1;
+        smallerInputBytes += inBytes;
+        smallerSavedBytes += diff;
+      } else {
+        largerCount += 1;
+        largerInputBytes += inBytes;
+        largerGainedBytes += Math.abs(diff);
+      }
+    }
+
+    const totalInputBytes = smallerInputBytes + largerInputBytes;
+    const totalOutputBytes = totalInputBytes - smallerSavedBytes + largerGainedBytes;
+    const netSavedBytes = smallerSavedBytes - largerGainedBytes;
+    return {
+      smallerCount,
+      smallerInputBytes,
+      smallerSavedBytes,
+      largerCount,
+      largerInputBytes,
+      largerGainedBytes,
+      totalInputBytes,
+      totalOutputBytes,
+      netSavedBytes,
+    };
+  }, [jobs]);
+
   return (
     <div className="proc-queue-view">
       {/* Header & Toolbar */}
@@ -419,16 +530,36 @@ export default function ProcessingQueueView({ onOpenProcessingSettings }: Proces
               {summary.flaggedCount > 0 ? ` · ${summary.flaggedCount} flagged` : ''}
             </span>
           </div>
-          {summary.completedCount > 0 && summary.totalInputBytes > 0 && (
+          {savingsBreakdown.totalInputBytes > 0 && (
             <div className="proc-queue-savings-line">
-              <span>
-                {formatSize(summary.totalInputBytes)} → {formatSize(summary.totalOutputBytes)}
-              </span>
-              <span className={summary.netSavedBytes >= 0 ? 'proc-delta-good' : 'proc-delta-bad'}>
-                {summary.netSavedBytes >= 0
-                  ? `−${formatSize(summary.netSavedBytes)} saved (${Math.round((summary.netSavedBytes / summary.totalInputBytes) * 100)}%)`
-                  : `+${formatSize(Math.abs(summary.netSavedBytes))} larger`}
-              </span>
+              {savingsBreakdown.smallerCount > 0 && savingsBreakdown.largerCount > 0 ? (
+                <>
+                  <span className="proc-delta-good">
+                    {savingsBreakdown.smallerCount} smaller: −{formatSize(savingsBreakdown.smallerSavedBytes)} saved ({Math.round((savingsBreakdown.smallerSavedBytes / savingsBreakdown.smallerInputBytes) * 100)}%)
+                  </span>
+                  <span>·</span>
+                  <span className="proc-delta-bad">
+                    {savingsBreakdown.largerCount} larger: +{formatSize(savingsBreakdown.largerGainedBytes)}
+                  </span>
+                  <span>·</span>
+                  <span>
+                    Net {savingsBreakdown.netSavedBytes >= 0
+                      ? `−${formatSize(savingsBreakdown.netSavedBytes)}`
+                      : `+${formatSize(Math.abs(savingsBreakdown.netSavedBytes))}`}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span>
+                    {formatSize(savingsBreakdown.totalInputBytes)} → {formatSize(savingsBreakdown.totalOutputBytes)}
+                  </span>
+                  <span className={savingsBreakdown.netSavedBytes >= 0 ? 'proc-delta-good' : 'proc-delta-bad'}>
+                    {savingsBreakdown.netSavedBytes >= 0
+                      ? `−${formatSize(savingsBreakdown.netSavedBytes)} saved (${Math.round((savingsBreakdown.netSavedBytes / savingsBreakdown.totalInputBytes) * 100)}%)`
+                      : `+${formatSize(Math.abs(savingsBreakdown.netSavedBytes))} larger`}
+                  </span>
+                </>
+              )}
             </div>
           )}
         </div>
@@ -926,7 +1057,7 @@ export default function ProcessingQueueView({ onOpenProcessingSettings }: Proces
                   onChange={(e) => setBulkDiscardSkipped(e.target.checked)}
                 />
                 <span>
-                  Also move {bulkSkippedJobs.length} skipped/flagged encoded {bulkSkippedJobs.length === 1 ? 'output' : 'outputs'} to Trash
+                  Also discard {bulkSkippedJobs.length} {bulkCriteria === 'smaller' ? 'larger' : 'flagged'} encoded {bulkSkippedJobs.length === 1 ? 'output' : 'outputs'} (keep originals)
                 </span>
               </label>
             )}
@@ -934,7 +1065,7 @@ export default function ProcessingQueueView({ onOpenProcessingSettings }: Proces
 
           <div className="proc-bulk-summary">
             <div>
-              <strong>{bulkMatchedJobs.length}</strong> {bulkMatchedJobs.length === 1 ? 'original' : 'originals'} will be moved to Trash and replaced by the encoded file
+              <strong>{bulkMatchedJobs.length}</strong> {bulkMatchedJobs.length === 1 ? 'original' : 'originals'} will be replaced by the encoded file
               {bulkMatchedJobs.length > 0 && bulkFreedBytes !== 0 ? (
                 <span className={bulkFreedBytes >= 0 ? 'proc-delta-good' : 'proc-delta-bad'}>
                   {' '}({bulkFreedBytes >= 0 ? `frees ${formatSize(bulkFreedBytes)}` : `+${formatSize(Math.abs(bulkFreedBytes))} larger`})
@@ -944,8 +1075,8 @@ export default function ProcessingQueueView({ onOpenProcessingSettings }: Proces
             {bulkSkippedJobs.length > 0 && (
               <div className="proc-bulk-muted">
                 {bulkDiscardSkipped
-                  ? `${bulkSkippedJobs.length} skipped encoded ${bulkSkippedJobs.length === 1 ? 'file' : 'files'} will be trashed (originals kept).`
-                  : `${bulkSkippedJobs.length} ${bulkSkippedJobs.length === 1 ? 'item' : 'items'} will be left untouched for manual review.`}
+                  ? `${bulkSkippedJobs.length} ${bulkCriteria === 'smaller' ? 'larger' : 'flagged'} encoded ${bulkSkippedJobs.length === 1 ? 'file' : 'files'} will be discarded (originals kept).`
+                  : `${bulkSkippedJobs.length} ${bulkCriteria === 'smaller' ? 'larger' : 'flagged'} ${bulkSkippedJobs.length === 1 ? 'encode' : 'encodes'} will be left untouched for manual review.`}
               </div>
             )}
           </div>
@@ -1037,6 +1168,49 @@ export default function ProcessingQueueView({ onOpenProcessingSettings }: Proces
             >
               <Trash2 size={14} />
               {trashingOriginal ? 'Moving to Trash…' : 'Move Original to Trash'}
+            </button>
+          </div>
+        </div>
+      </ModalDialog>
+
+      {/* Permanent Delete Fallback Modal (SMB/NAS volumes without Trash) */}
+      <ModalDialog
+        open={Boolean(permDeletePrompt)}
+        onClose={() => answerPermanentDelete(false)}
+        role="alertdialog"
+        ariaLabelledBy="proc-perm-delete-title"
+        className="dialog-window proc-bulk-modal"
+      >
+        <div className="dialog-header">
+          <h2 id="proc-perm-delete-title">{permDeletePrompt?.title || 'Permanently delete?'}</h2>
+          <button
+            type="button"
+            className="dialog-close-btn"
+            onClick={() => answerPermanentDelete(false)}
+            aria-label="Close"
+          >
+            <X size={16} />
+          </button>
+        </div>
+        <div className="proc-bulk-body">
+          <div className="proc-bulk-summary">
+            <div>{permDeletePrompt?.detail}</div>
+          </div>
+          <div className="proc-bulk-footer">
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => answerPermanentDelete(false)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger"
+              onClick={() => answerPermanentDelete(true)}
+            >
+              <Trash2 size={14} />
+              Permanently Delete
             </button>
           </div>
         </div>

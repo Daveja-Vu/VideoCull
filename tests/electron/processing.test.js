@@ -675,3 +675,106 @@ describe('processing/profiles & queue-manager', () => {
     expect(fs.existsSync(snap.jobs[0].outputPath)).toBe(true);
   });
 });
+
+describe('processing/scene-detect', () => {
+  const {
+    buildSceneDetectArgs,
+    parseBlackDetectOutput,
+    parseScdetOutput,
+    parseSilenceDetectOutput,
+    parseFfmpegStderrTime,
+    filterBlackGapsBySilence,
+    filterCutPointsBySilence,
+    mergeAdjacentGaps,
+    gapsToClips,
+    cutPointsToClips,
+  } = require('../../electron/processing/scene-detect');
+
+  it('builds blackdetect args with unified CPU -skip_frame noref, adaptive fps, and optional silencedetect', () => {
+    const fastDip = buildSceneDetectArgs('/v/movie.mkv', { minBlackDurationSecs: 0.25, highConfidenceSilence: false });
+    expect(fastDip).toContain('-sn');
+    expect(fastDip).toContain('-dn');
+    expect(fastDip).toContain('-an');
+    expect(fastDip).not.toContain('-hwaccel');
+    expect(fastDip[fastDip.indexOf('-skip_frame') + 1]).toBe('noref');
+    expect(fastDip[fastDip.indexOf('-vf') + 1]).toBe('setpts=PTS-STARTPTS,fps=8,scale=160:-2:flags=fast_bilinear,blackdetect=d=0.25:pic_th=0.95:pix_th=0.1');
+
+    const standard = buildSceneDetectArgs('/v/movie.mkv', { minBlackDurationSecs: 0.5 });
+    expect(standard[standard.indexOf('-vf') + 1]).toBe('setpts=PTS-STARTPTS,fps=5,scale=160:-2:flags=fast_bilinear,blackdetect=d=0.5:pic_th=0.95:pix_th=0.1');
+
+    const withSilence = buildSceneDetectArgs('/v/movie.mkv', { minBlackDurationSecs: 1.0, highConfidenceSilence: true });
+    expect(withSilence).not.toContain('-an');
+    expect(withSilence[withSilence.indexOf('-vf') + 1]).toBe('setpts=PTS-STARTPTS,fps=4,scale=160:-2:flags=fast_bilinear,blackdetect=d=1:pic_th=0.95:pix_th=0.1');
+    expect(withSilence[withSilence.indexOf('-af') + 1]).toBe('asetpts=PTS-STARTPTS,silencedetect=noise=-35dB:d=0.4');
+  });
+
+  it('parses blackdetect, silencedetect, and ffmpeg time progress accurately', () => {
+    const stderr = [
+      '[blackdetect @ 0x1] black_start:0 black_end:1.5 black_duration:1.5',
+      '[silencedetect @ 0x2] silence_start: 0.1',
+      '[silencedetect @ 0x2] silence_end: 1.8 | silence_duration: 1.7',
+      '[blackdetect @ 0x1] black_start:45.2 black_end:46.1 black_duration:0.9',
+      '[blackdetect @ 0x1] black_start:95.0 black_end:96.5 black_duration:1.5',
+      '[silencedetect @ 0x2] silence_start: 94.8',
+      '[silencedetect @ 0x2] silence_end: 96.9 | silence_duration: 2.1',
+      'frame= 3000 fps=400 q=-0.0 size=N/A time=00:01:40.25 bitrate=N/A speed=16.0x',
+    ].join('\n');
+
+    const blacks = parseBlackDetectOutput(stderr);
+    const silences = parseSilenceDetectOutput(stderr, 150);
+    expect(blacks).toHaveLength(3);
+    expect(silences).toHaveLength(2);
+    expect(parseFfmpegStderrTime(stderr)).toBeCloseTo(100.25, 2);
+
+    const highConf = filterBlackGapsBySilence(blacks, silences, 0.5);
+    expect(highConf).toHaveLength(2);
+    expect(highConf.map((g) => g.start)).toEqual([0, 95]);
+  });
+
+  it('merges adjacent black gaps, strips leading/trailing black, and filters short slivers', () => {
+    const gaps = [
+      { start: 0, end: 2.0 },        // leading black
+      { start: 40.0, end: 41.0 },
+      { start: 41.3, end: 42.5 },    // within 0.5s of previous -> merges to 40.0..42.5
+      { start: 50.0, end: 51.0 },    // leaves a 7.5s sliver (42.5..50.0) -> filtered out at min 30s
+      { start: 118.0, end: 120.0 },  // trailing black
+    ];
+
+    const merged = mergeAdjacentGaps(gaps, 0.5);
+    expect(merged).toHaveLength(4);
+    expect(merged[1]).toEqual({ start: 40, end: 42.5 });
+
+    const clips = gapsToClips(gaps, 120, 30);
+    expect(clips).toEqual([
+      { startSecs: 2, endSecs: 40, label: 'Clip 01' },
+      { startSecs: 51, endSecs: 118, label: 'Clip 02' },
+    ]);
+  });
+
+  it('supports hard-cut scdet args, parsing, silence filtering, and contiguous min-spaced clips', () => {
+    const args = buildSceneDetectArgs('/v/comp.mp4', { detectionMode: 'cuts', cutThreshold: 14 });
+    expect(args).not.toContain('-hwaccel');
+    expect(args[args.indexOf('-skip_frame') + 1]).toBe('noref');
+    expect(args[args.indexOf('-vf') + 1]).toBe('setpts=PTS-STARTPTS,fps=4,scale=160:-2:flags=fast_bilinear,scdet=t=14');
+
+    const stderr = [
+      '[scdet @ 0x1] lavfi.scd.mafd: 16.1, lavfi.scd.score: 22.5, lavfi.scd.time: 35.0',
+      '[scdet @ 0x1] lavfi.scd.mafd: 15.0, lavfi.scd.score: 18.0, lavfi.scd.time: 40.0', // too close to 35.0 at min 30s
+      '[scdet @ 0x1] lavfi.scd.mafd: 19.2, lavfi.scd.score: 25.4, lavfi.scd.time: 80.5',
+      '[scdet @ 0x1] lavfi.scd.mafd: 14.8, lavfi.scd.score: 19.0, lavfi.scd.time: 115.0', // too close to end (120)
+    ].join('\n');
+
+    const cuts = parseScdetOutput(stderr);
+    expect(cuts).toEqual([35, 40, 80.5, 115]);
+
+    const silenceFiltered = filterCutPointsBySilence(cuts, [{ start: 34.7, end: 35.4 }, { start: 80.2, end: 81.0 }], 0.5);
+    expect(silenceFiltered).toEqual([35, 80.5]);
+
+    const clips = cutPointsToClips(cuts, 120, 30);
+    expect(clips).toEqual([
+      { startSecs: 0, endSecs: 35, label: 'Clip 01' },
+      { startSecs: 35, endSecs: 80.5, label: 'Clip 02' },
+      { startSecs: 80.5, endSecs: 120, label: 'Clip 03' },
+    ]);
+  });
+});

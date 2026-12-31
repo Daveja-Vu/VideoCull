@@ -4,8 +4,9 @@ import { formatDate, isWebRenderablePhoto } from '../utils';
 import { matchesKeybind } from '../keybinds';
 import type { ShootGroup, Video } from '../types';
 import {
-  ArrowLeft, Check, CheckSquare, Download, FolderInput, Layers, Merge, Play, Plus, RefreshCw, Scissors, Sparkles, Square, Trash2, X,
+  ArrowLeft, Check, CheckSquare, Download, FolderInput, Layers, Merge, Pencil, Play, Plus, RefreshCw, Scissors, Sparkles, Square, Trash2, X,
 } from 'lucide-react';
+import BatchRenameModal from './BatchRenameModal';
 import './ShootGroupsView.css';
 
 interface ShootGroupsViewProps {
@@ -71,6 +72,7 @@ export default function ShootGroupsView({
   const undo = useStore((s) => s.undo);
 
   const [movingGroupId, setMovingGroupId] = useState<string | null>(null);
+  const [batchRenameShoot, setBatchRenameShoot] = useState<{ videos: Video[]; shootName: string } | null>(null);
   const [subfolderDraft, setSubfolderDraft] = useState('');
   const [busyMoveGroupId, setBusyMoveGroupId] = useState<string | null>(null);
   const [showUngrouped, setShowUngrouped] = useState(true);
@@ -603,6 +605,23 @@ export default function ShootGroupsView({
                   </button>
                   <button
                     type="button"
+                    className="btn btn-outline btn-sm"
+                    onClick={() => {
+                      const online = group.photos.filter((p) => !p.offline);
+                      if (online.length > 0) {
+                        setBatchRenameShoot({
+                          videos: online,
+                          shootName: group.name.trim() || `Shoot ${groupIndex + 1}`,
+                        });
+                      }
+                    }}
+                    title="Batch rename all photos in this shoot"
+                  >
+                    <Pencil size={13} />
+                    Rename Files…
+                  </button>
+                  <button
+                    type="button"
                     className={`btn btn-sm ${allMarkedDelete ? 'btn-outline btn-toggle-active' : 'btn-danger-outline btn-outline'}`}
                     onClick={() => {
                       const ids = group.photos.map((p) => p.id);
@@ -953,6 +972,13 @@ export default function ShootGroupsView({
             </button>
           </div>
         </div>
+      )}
+      {batchRenameShoot && (
+        <BatchRenameModal
+          videos={batchRenameShoot.videos}
+          shootName={batchRenameShoot.shootName}
+          onClose={() => setBatchRenameShoot(null)}
+        />
       )}
     </div>
   );

@@ -117,6 +117,7 @@ const electronAPI = {
   copyVideosToFolder: (filePaths, targetFolder) => ipcRenderer.invoke('copy-videos-to-folder', filePaths, targetFolder),
   restoreMovedVideos: (moves) => ipcRenderer.invoke('restore-moved-videos', moves),
   renameVideoFile: (filePath, newName) => ipcRenderer.invoke('rename-video-file', filePath, newName),
+  batchRenameFiles: (items) => ipcRenderer.invoke('batch-rename-files', items),
   exportReport: (videos, dirPaths) => ipcRenderer.invoke('export-report', videos, dirPaths),
   chooseReportScope: () => ipcRenderer.invoke('choose-report-scope'),
   setMenuState: (state) => ipcRenderer.send('set-menu-state', state),
@@ -171,6 +172,9 @@ const electronAPI = {
   processingApplyDecision: (jobId, decision, options) => ipcRenderer.invoke('processing-apply-decision', jobId, decision, options),
   processingRunSample: (payload) => ipcRenderer.invoke('processing-run-sample', payload),
   onProcessingQueueUpdate: (callback) => subscribe('processing-queue-update', callback),
+  detectVideoScenes: (payload) => ipcRenderer.invoke('detect-video-scenes', payload),
+  cancelVideoSceneDetect: (jobId) => ipcRenderer.invoke('cancel-video-scene-detect', jobId),
+  onSceneDetectProgress: (callback) => subscribe('scene-detect-progress', callback),
 
   // Quit: main waits for the answer before it closes the cache.
   onFlushPendingSaves: (callback) => subscribe('flush-pending-saves', async () => {
