@@ -23,6 +23,7 @@ import { formatKeybind, matchesKeybind } from '../keybinds';
 import { DEFAULT_KEYBINDS } from '../keybind-defaults';
 import { openVideoExternally } from '../appCommands';
 import AppMenu, { type AppMenuItem } from './AppMenu';
+import ModalDialog from './ModalDialog';
 import ThumbnailStrip from './ThumbnailStrip';
 import {
   formatBitrate,
@@ -229,6 +230,24 @@ export default function CompareView() {
   const isClipWindowCompare = Boolean(compareSession?.isClipWindowCompare || compareSession?.isSampleCompare);
   const [renameToOriginalStem, setRenameToOriginalStem] = useState(true);
   const [applyingProcessingDecision, setApplyingProcessingDecision] = useState(false);
+  const [permDeletePrompt, setPermDeletePrompt] = useState<{
+    title: string;
+    detail: string;
+    resolve: (confirmed: boolean) => void;
+  } | null>(null);
+
+  const confirmPermanentDelete = useCallback((title: string, detail: string): Promise<boolean> => (
+    new Promise((resolve) => {
+      setPermDeletePrompt({ title, detail, resolve });
+    })
+  ), []);
+
+  const answerPermanentDelete = useCallback((confirmed: boolean) => {
+    setPermDeletePrompt((current) => {
+      current?.resolve(confirmed);
+      return null;
+    });
+  }, []);
 
   const videoA = lookupVideo(paneAId);
   const videoB = lookupVideo(paneBId);
@@ -657,9 +676,22 @@ export default function CompareView() {
     if (!jobId || !videoA || !videoB || !window.electronAPI?.processingApplyDecision || applyingProcessingDecision) return;
     setApplyingProcessingDecision(true);
     try {
-      const res = await window.electronAPI.processingApplyDecision(jobId, decision, {
-        renameToOriginalStem: decision === 'keep_encoded' ? renameToOriginalStem : false,
+      const renameOpt = decision === 'keep_encoded' ? renameToOriginalStem : false;
+      let res = await window.electronAPI.processingApplyDecision(jobId, decision, {
+        renameToOriginalStem: renameOpt,
       });
+      if (!res.ok && res.trashUnavailable) {
+        const targetLabel = decision === 'keep_original' ? videoB.filename : videoA.filename;
+        const confirmed = await confirmPermanentDelete(
+          'Permanently delete file?',
+          `"${targetLabel}" is on a volume without Trash (such as an SMB/NAS share). Permanently delete it instead? This cannot be undone.`,
+        );
+        if (!confirmed) return;
+        res = await window.electronAPI.processingApplyDecision(jobId, decision, {
+          renameToOriginalStem: renameOpt,
+          permanentDeleteIfNoTrash: true,
+        });
+      }
       if (res.queue) setProcessingQueue(res.queue);
       if (!res.ok) {
         pushToast({
@@ -674,15 +706,17 @@ export default function CompareView() {
           replaceVideoWithEncoded(videoA.path, res.encodedVideo);
         }
         pushToast({
-          title: 'Kept encoded video · Trashed original',
+          title: res.permanentlyDeleted ? 'Kept encoded video · Deleted original' : 'Kept encoded video · Trashed original',
           detail: res.renamed
             ? `Renamed to ${res.encodedVideo?.filename || videoA.filename}; rating & favorites preserved (Keep cleared).`
-            : 'Original moved to Trash; rating & favorites preserved (Keep cleared).',
+            : (res.permanentlyDeleted
+              ? 'Original permanently deleted; rating & favorites preserved (Keep cleared).'
+              : 'Original moved to Trash; rating & favorites preserved (Keep cleared).'),
           kind: 'success',
         });
       } else if (decision === 'keep_original') {
         pushToast({
-          title: 'Kept original · Trashed encoded output',
+          title: res.permanentlyDeleted ? 'Kept original · Deleted encoded output' : 'Kept original · Trashed encoded output',
           detail: videoB.filename,
           kind: 'info',
         });
@@ -1483,6 +1517,47 @@ export default function CompareView() {
           }}
         />
       )}
+      <ModalDialog
+        open={Boolean(permDeletePrompt)}
+        onClose={() => answerPermanentDelete(false)}
+        role="alertdialog"
+        ariaLabelledBy="compare-perm-delete-title"
+        className="dialog-window proc-bulk-modal"
+      >
+        <div className="dialog-header">
+          <h2 id="compare-perm-delete-title">{permDeletePrompt?.title || 'Permanently delete?'}</h2>
+          <button
+            type="button"
+            className="dialog-close-btn"
+            onClick={() => answerPermanentDelete(false)}
+            aria-label="Close"
+          >
+            <X size={16} />
+          </button>
+        </div>
+        <div className="proc-bulk-body">
+          <div className="proc-bulk-summary">
+            <div>{permDeletePrompt?.detail}</div>
+          </div>
+          <div className="proc-bulk-footer">
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => answerPermanentDelete(false)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger"
+              onClick={() => answerPermanentDelete(true)}
+            >
+              <Trash2 size={14} />
+              Permanently Delete
+            </button>
+          </div>
+        </div>
+      </ModalDialog>
     </div>
   );
 }

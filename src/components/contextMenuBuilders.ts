@@ -16,6 +16,8 @@ export function buildLibraryGridVideoMenu(actions: {
   onOpenExternal: Action;
   onReveal: Action;
   onRename?: Action;
+  onBatchRename?: Action;
+  batchRenameCount?: number;
   onSendToQueue?: Action;
   onResetPending: Action;
   onResetEverything: Action;
@@ -27,7 +29,9 @@ export function buildLibraryGridVideoMenu(actions: {
     { key: 'external', label: 'Open in external player', onSelect: actions.onOpenExternal },
     { key: 'reveal', label: `Reveal in ${fileManagerName()}`, onSelect: actions.onReveal },
   ];
-  if (actions.onRename) {
+  if (actions.onBatchRename && (actions.batchRenameCount ?? 0) > 1) {
+    items.push({ key: 'batch-rename', label: `Batch Rename (${actions.batchRenameCount} items)…`, onSelect: actions.onBatchRename });
+  } else if (actions.onRename) {
     items.push({ key: 'rename', label: 'Rename…', onSelect: actions.onRename });
   }
   if (actions.onSendToQueue) {

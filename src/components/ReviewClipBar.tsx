@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import {
   Scissors,
   Play,
@@ -8,6 +9,8 @@ import {
   Bookmark,
   FlipHorizontal2,
   ListVideo,
+  Link2,
+  Wand2,
   X,
 } from 'lucide-react';
 import './ReviewClipBar.css';
@@ -17,12 +20,26 @@ export interface ReviewClipItem {
   startSecs: number;
   endSecs: number;
   label: string;
+  colorIndex?: number;
 }
 
 export type ClipPreviewMode =
   | null
   | { type: 'single'; clipId: string }
   | { type: 'combined'; clipIndex: number };
+
+export interface SceneDetectOptions {
+  detectionMode: 'black' | 'cuts';
+  minBlackDurationSecs: number;
+  cutThreshold: number;
+  highConfidenceSilence: boolean;
+  minClipLengthSecs: number;
+}
+
+export interface SceneDetectState {
+  running: boolean;
+  percent: number;
+}
 
 interface ReviewClipBarProps {
   clips: ReviewClipItem[];
@@ -32,6 +49,7 @@ interface ReviewClipBarProps {
   bookmarks: number[];
   previewMode: ClipPreviewMode;
   selectedClipId: string | null;
+  sceneDetect: SceneDetectState;
   onSetIn: () => void;
   onSetOut: () => void;
   onClearPendingIn: () => void;
@@ -40,12 +58,15 @@ interface ReviewClipBarProps {
   onUpdateClip: (clipId: string, patch: Partial<Pick<ReviewClipItem, 'startSecs' | 'endSecs' | 'label'>>) => void;
   onRemoveClip: (clipId: string) => void;
   onMoveClip: (clipId: string, dir: 'up' | 'down') => void;
+  onMergeWithNext: (clipId: string) => void;
   onInvertRanges: () => void;
   onImportBookmarks: () => void;
   onClearAll: () => void;
   onPlayClip: (clip: ReviewClipItem) => void;
   onTogglePreviewCombined: () => void;
   onSendToQueue: () => void;
+  onRunSceneDetect: (options: SceneDetectOptions) => void;
+  onCancelSceneDetect: () => void;
   onClose: () => void;
 }
 
@@ -59,19 +80,133 @@ export function formatClipTime(secs: number): string {
   return `${m}:${sStr}`;
 }
 
+// Orange (#f97316) is reserved exclusively for the active pending In/Out draft.
 const CLIP_PALETTE = [
   '#2dd4bf', // teal
-  '#fbbf24', // amber
-  '#f472b6', // pink
   '#38bdf8', // sky
-  '#fb923c', // orange
+  '#f472b6', // pink
   '#34d399', // emerald
-  '#f87171', // coral
   '#a78bfa', // violet
+  '#fbbf24', // yellow
+  '#60a5fa', // blue
+  '#f87171', // coral
 ] as const;
 
-function clipColorForIndex(index: number): string {
-  return CLIP_PALETTE[index % CLIP_PALETTE.length]!;
+const BLACK_DURATION_PRESETS = [0.25, 0.5, 1.0, 2.0] as const;
+
+const CUT_SENSITIVITY_PRESETS = [
+  { label: 'Low', threshold: 20, title: 'Major scene changes only (fewest false positives)' },
+  { label: 'Medium', threshold: 14, title: 'Balanced sensitivity for hard-cut compilations' },
+  { label: 'High', threshold: 10, title: 'Catches subtler visual cuts (may over-split)' },
+] as const;
+
+const SCENE_DETECT_PREFS_KEY = 'videocull.sceneDetectPrefs.v1';
+
+interface SavedSceneDetectPrefs {
+  detectionMode: 'black' | 'cuts';
+  minBlackDurationSecs: number;
+  cutThreshold: number;
+  highConfidenceSilence: boolean;
+  minClipLengthSecs: number;
+}
+
+function loadSceneDetectPrefs(): SavedSceneDetectPrefs {
+  const defaults: SavedSceneDetectPrefs = {
+    detectionMode: 'black',
+    minBlackDurationSecs: 0.5,
+    cutThreshold: 14,
+    highConfidenceSilence: false,
+    minClipLengthSecs: 30,
+  };
+  try {
+    const raw = window.localStorage.getItem(SCENE_DETECT_PREFS_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Partial<SavedSceneDetectPrefs>;
+    return {
+      detectionMode: parsed.detectionMode === 'cuts' ? 'cuts' : 'black',
+      minBlackDurationSecs: BLACK_DURATION_PRESETS.includes(parsed.minBlackDurationSecs as typeof BLACK_DURATION_PRESETS[number])
+        ? parsed.minBlackDurationSecs!
+        : defaults.minBlackDurationSecs,
+      cutThreshold: CUT_SENSITIVITY_PRESETS.some((p) => p.threshold === parsed.cutThreshold)
+        ? parsed.cutThreshold!
+        : defaults.cutThreshold,
+      highConfidenceSilence: typeof parsed.highConfidenceSilence === 'boolean'
+        ? parsed.highConfidenceSilence
+        : defaults.highConfidenceSilence,
+      minClipLengthSecs: typeof parsed.minClipLengthSecs === 'number' && parsed.minClipLengthSecs >= 5 && parsed.minClipLengthSecs <= 300
+        ? Math.round(parsed.minClipLengthSecs / 5) * 5
+        : defaults.minClipLengthSecs,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+export function clipColorForItem(clip: ReviewClipItem, fallbackIndex: number): string {
+  const idx = typeof clip.colorIndex === 'number' && clip.colorIndex >= 0 ? clip.colorIndex : fallbackIndex;
+  return CLIP_PALETTE[idx % CLIP_PALETTE.length]!;
+}
+
+/**
+ * Debounced clip label input so typing while the video plays never causes parent re-render stutter.
+ */
+function ClipLabelInput({
+  value,
+  ariaLabel,
+  onCommit,
+}: {
+  value: string;
+  ariaLabel: string;
+  onCommit: (next: string) => void;
+}) {
+  const [draft, setDraft] = useState(value);
+  const timerRef = useRef<number | null>(null);
+  const lastCommittedRef = useRef(value);
+
+  useEffect(() => {
+    if (value !== lastCommittedRef.current) {
+      lastCommittedRef.current = value;
+      setDraft(value);
+    }
+  }, [value]);
+
+  useEffect(() => () => {
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+  }, []);
+
+  const flush = (next: string) => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    if (next !== lastCommittedRef.current) {
+      lastCommittedRef.current = next;
+      onCommit(next);
+    }
+  };
+
+  return (
+    <input
+      type="text"
+      className="review-clip-label-input"
+      value={draft}
+      onChange={(e) => {
+        const next = e.target.value;
+        setDraft(next);
+        if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+        timerRef.current = window.setTimeout(() => flush(next), 350);
+      }}
+      onBlur={() => flush(draft)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          flush(draft);
+          (e.target as HTMLInputElement).blur();
+        }
+      }}
+      onClick={(e) => e.stopPropagation()}
+      aria-label={ariaLabel}
+    />
+  );
 }
 
 export default function ReviewClipBar({
@@ -82,6 +217,7 @@ export default function ReviewClipBar({
   bookmarks,
   previewMode,
   selectedClipId,
+  sceneDetect,
   onSetIn,
   onSetOut,
   onClearPendingIn,
@@ -90,17 +226,65 @@ export default function ReviewClipBar({
   onUpdateClip,
   onRemoveClip,
   onMoveClip,
+  onMergeWithNext,
   onInvertRanges,
   onImportBookmarks,
   onClearAll,
   onPlayClip,
   onTogglePreviewCombined,
   onSendToQueue,
+  onRunSceneDetect,
+  onCancelSceneDetect,
   onClose,
 }: ReviewClipBarProps) {
   const safeDur = durationSecs > 0 ? durationSecs : 1;
   const totalClipSecs = clips.reduce((acc, c) => acc + Math.max(0, c.endSecs - c.startSecs), 0);
   const isCombinedPreview = previewMode?.type === 'combined';
+
+  const [detectMenuOpen, setDetectMenuOpen] = useState(false);
+  const [initialPrefs] = useState<SavedSceneDetectPrefs>(() => loadSceneDetectPrefs());
+  const [detectionMode, setDetectionMode] = useState<'black' | 'cuts'>(initialPrefs.detectionMode);
+  const [minBlackDurationSecs, setMinBlackDurationSecs] = useState<number>(initialPrefs.minBlackDurationSecs);
+  const [cutThreshold, setCutThreshold] = useState<number>(initialPrefs.cutThreshold);
+  const [highConfidenceSilence, setHighConfidenceSilence] = useState<boolean>(initialPrefs.highConfidenceSilence);
+  const [minClipLengthSecs, setMinClipLengthSecs] = useState<number>(initialPrefs.minClipLengthSecs);
+  const detectWrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    try {
+      const prefs: SavedSceneDetectPrefs = {
+        detectionMode,
+        minBlackDurationSecs,
+        cutThreshold,
+        highConfidenceSilence,
+        minClipLengthSecs,
+      };
+      window.localStorage.setItem(SCENE_DETECT_PREFS_KEY, JSON.stringify(prefs));
+    } catch {
+      // Ignore storage quota / privacy mode errors
+    }
+  }, [cutThreshold, detectionMode, highConfidenceSilence, minBlackDurationSecs, minClipLengthSecs]);
+
+  useEffect(() => {
+    if (!detectMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (detectWrapRef.current && !detectWrapRef.current.contains(e.target as Node)) {
+        setDetectMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setDetectMenuOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [detectMenuOpen]);
 
   const nudge = (clip: ReviewClipItem, edge: 'startSecs' | 'endSecs', delta: number) => {
     if (edge === 'startSecs') {
@@ -114,6 +298,11 @@ export default function ReviewClipBar({
     }
   };
 
+  const pendingDraftLeftPct = pendingInSecs !== null ? Math.min(100, (pendingInSecs / safeDur) * 100) : 0;
+  const pendingDraftWidthPct = pendingInSecs !== null && currentTime > pendingInSecs
+    ? Math.max(0.4, Math.min(100 - pendingDraftLeftPct, ((currentTime - pendingInSecs) / safeDur) * 100))
+    : 0;
+
   return (
     <div className="review-clip-bar" onClick={(e) => e.stopPropagation()}>
       {/* Toolbar */}
@@ -126,7 +315,7 @@ export default function ReviewClipBar({
 
           <button
             type="button"
-            className={`review-clip-btn ${pendingInSecs !== null ? 'is-active' : ''}`}
+            className={`review-clip-btn ${pendingInSecs !== null ? 'is-draft' : ''}`}
             onClick={onSetIn}
             title="Set In point at current playhead (I)"
           >
@@ -153,6 +342,162 @@ export default function ReviewClipBar({
         </div>
 
         <div className="review-clip-toolbar-right">
+          {/* Auto-Detect scenes */}
+          <div className="review-clip-detect-wrap" ref={detectWrapRef}>
+            {sceneDetect.running ? (
+              <div className="review-clip-detect-progress" title="Scanning for black frames…">
+                <div className="review-clip-detect-progress-bar">
+                  <div
+                    className="review-clip-detect-progress-fill"
+                    style={{ width: `${Math.max(4, sceneDetect.percent)}%` }}
+                  />
+                </div>
+                <span className="review-clip-detect-progress-label">
+                  Detecting… {sceneDetect.percent}%
+                </span>
+                <button
+                  type="button"
+                  className="review-clip-btn"
+                  onClick={onCancelSceneDetect}
+                  title="Cancel scene detection"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className={`review-clip-btn ${detectMenuOpen ? 'is-active' : ''}`}
+                  onClick={() => setDetectMenuOpen((open) => !open)}
+                  title="Automatically split clips at black frames (+ optional audio silence)"
+                >
+                  <Wand2 size={12} />
+                  Auto-Detect
+                </button>
+
+                {detectMenuOpen && (
+                  <div className="review-clip-detect-popover" onClick={(e) => e.stopPropagation()}>
+                    <div className="review-clip-detect-heading">Auto-Detect Scene Breaks</div>
+
+                    <div className="review-clip-detect-field">
+                      <span className="review-clip-detect-label">Detection method</span>
+                      <div className="review-clip-detect-pills review-clip-detect-pills-2">
+                        <button
+                          type="button"
+                          className={`review-clip-detect-pill${detectionMode === 'black' ? ' is-selected' : ''}`}
+                          onClick={() => setDetectionMode('black')}
+                          title="Split on black frames / fades to black and strip black padding"
+                        >
+                          Black Frames
+                        </button>
+                        <button
+                          type="button"
+                          className={`review-clip-detect-pill${detectionMode === 'cuts' ? ' is-selected' : ''}`}
+                          onClick={() => setDetectionMode('cuts')}
+                          title="Split on visual hard cuts (scdet) — best for compilations without black fades"
+                        >
+                          Hard Cuts
+                        </button>
+                      </div>
+                    </div>
+
+                    {detectionMode === 'black' ? (
+                      <div className="review-clip-detect-field">
+                        <span className="review-clip-detect-label">Minimum black duration</span>
+                        <div className="review-clip-detect-pills">
+                          {BLACK_DURATION_PRESETS.map((dur) => (
+                            <button
+                              key={dur}
+                              type="button"
+                              className={`review-clip-detect-pill${minBlackDurationSecs === dur ? ' is-selected' : ''}`}
+                              onClick={() => setMinBlackDurationSecs(dur)}
+                            >
+                              ≥ {dur}s
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="review-clip-detect-field">
+                        <span className="review-clip-detect-label">Cut sensitivity</span>
+                        <div className="review-clip-detect-pills review-clip-detect-pills-3">
+                          {CUT_SENSITIVITY_PRESETS.map((preset) => (
+                            <button
+                              key={preset.label}
+                              type="button"
+                              className={`review-clip-detect-pill${cutThreshold === preset.threshold ? ' is-selected' : ''}`}
+                              onClick={() => setCutThreshold(preset.threshold)}
+                              title={preset.title}
+                            >
+                              {preset.label}
+                            </button>
+                          ))}
+                        </div>
+                        <span className="review-clip-detect-hint">
+                          Best for hard-cut compilations without black fades.
+                        </span>
+                      </div>
+                    )}
+
+                    <label className="review-clip-detect-check">
+                      <input
+                        type="checkbox"
+                        checked={highConfidenceSilence}
+                        onChange={(e) => setHighConfidenceSilence(e.target.checked)}
+                      />
+                      <span>
+                        High-confidence mode (require audio silence ±0.5s)
+                      </span>
+                    </label>
+
+                    <div className="review-clip-detect-field">
+                      <div className="review-clip-detect-label-row">
+                        <span className="review-clip-detect-label">Min clip length</span>
+                        <span className="review-clip-detect-value">{minClipLengthSecs}s</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={5}
+                        max={300}
+                        step={5}
+                        value={minClipLengthSecs}
+                        onChange={(e) => setMinClipLengthSecs(Number(e.target.value))}
+                      />
+                    </div>
+
+                    <div className="review-clip-detect-actions">
+                      <button
+                        type="button"
+                        className="review-clip-btn"
+                        onClick={() => setDetectMenuOpen(false)}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        className="review-clip-btn is-primary"
+                        onClick={() => {
+                          setDetectMenuOpen(false);
+                          onRunSceneDetect({
+                            detectionMode,
+                            minBlackDurationSecs,
+                            cutThreshold,
+                            highConfidenceSilence,
+                            minClipLengthSecs,
+                          });
+                        }}
+                      >
+                        <Wand2 size={12} />
+                        Detect Clips
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+
           {clips.length > 0 && (
             <>
               <button
@@ -234,11 +579,12 @@ export default function ReviewClipBar({
           const isSelected = clip.id === selectedClipId;
           const isPlayingThis = (previewMode?.type === 'single' && previewMode.clipId === clip.id)
             || (previewMode?.type === 'combined' && previewMode.clipIndex === index);
-          const color = clipColorForIndex(index);
+          const isPlayheadInside = currentTime >= clip.startSecs && currentTime <= clip.endSecs;
+          const color = clipColorForItem(clip, index);
           return (
             <div
               key={clip.id}
-              className={`review-clip-segment${isSelected ? ' is-selected' : ''}${isPlayingThis ? ' is-playing' : ''}`}
+              className={`review-clip-segment${isSelected ? ' is-selected' : ''}${isPlayheadInside ? ' is-playhead-inside' : ''}${isPlayingThis ? ' is-playing' : ''}`}
               style={{
                 left: `${leftPct}%`,
                 width: `${widthPct}%`,
@@ -256,10 +602,18 @@ export default function ReviewClipBar({
           );
         })}
 
+        {/* Orange active draft range (reserved exclusively for pending In/Out) */}
+        {pendingInSecs !== null && pendingDraftWidthPct > 0 && (
+          <div
+            className="review-clip-draft-range"
+            style={{ left: `${pendingDraftLeftPct}%`, width: `${pendingDraftWidthPct}%` }}
+          />
+        )}
+
         {pendingInSecs !== null && (
           <div
             className="review-clip-in-marker"
-            style={{ left: `${Math.min(100, (pendingInSecs / safeDur) * 100)}%` }}
+            style={{ left: `${pendingDraftLeftPct}%` }}
             title={`Pending In: ${formatClipTime(pendingInSecs)}`}
           />
         )}
@@ -273,7 +627,7 @@ export default function ReviewClipBar({
       {/* Clip List */}
       {clips.length === 0 ? (
         <div className="review-clip-empty">
-          Press <kbd>I</kbd> to set an In point, scrub forward, and press <kbd>O</kbd> to add a clip range.
+          Press <kbd>I</kbd> to set In and <kbd>O</kbd> to set Out, or click <strong>Auto-Detect</strong> to split on black frames.
         </div>
       ) : (
         <div className="review-clip-list">
@@ -281,26 +635,28 @@ export default function ReviewClipBar({
             const isSelected = clip.id === selectedClipId;
             const isPlayingThis = (previewMode?.type === 'single' && previewMode.clipId === clip.id)
               || (previewMode?.type === 'combined' && previewMode.clipIndex === idx);
+            const isPlayheadInside = currentTime >= clip.startSecs && currentTime <= clip.endSecs;
+            const color = clipColorForItem(clip, idx);
             return (
               <div
                 key={clip.id}
-                className={`review-clip-row${isSelected ? ' is-selected' : ''}${isPlayingThis ? ' is-playing' : ''}`}
+                className={`review-clip-row${isSelected ? ' is-selected' : ''}${isPlayheadInside ? ' is-playhead-inside' : ''}${isPlayingThis ? ' is-playing' : ''}`}
+                style={{ '--clip-color': color } as React.CSSProperties}
                 onClick={() => onSelectClip(clip.id)}
               >
-                <span
-                  className="review-clip-index"
-                  style={{ '--clip-color': clipColorForIndex(idx) } as React.CSSProperties}
-                >
-                  <span className="review-clip-color-dot" />
+                <span className="review-clip-index">
+                  {isPlayheadInside ? (
+                    <Play size={9} fill="currentColor" className="review-clip-live-icon" />
+                  ) : (
+                    <span className="review-clip-color-dot" />
+                  )}
                   {idx + 1}
                 </span>
-                <input
-                  type="text"
-                  className="review-clip-label-input"
+
+                <ClipLabelInput
                   value={clip.label}
-                  onChange={(e) => onUpdateClip(clip.id, { label: e.target.value })}
-                  onClick={(e) => e.stopPropagation()}
-                  aria-label={`Clip ${idx + 1} label`}
+                  ariaLabel={`Clip ${idx + 1} label`}
+                  onCommit={(label) => onUpdateClip(clip.id, { label })}
                 />
 
                 <div className="review-clip-time-group">
@@ -331,6 +687,15 @@ export default function ReviewClipBar({
                     onClick={(e) => { e.stopPropagation(); onPlayClip(clip); }}
                   >
                     <Play size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    className="review-clip-icon-btn"
+                    disabled={idx === clips.length - 1}
+                    title="Merge with next clip"
+                    onClick={(e) => { e.stopPropagation(); onMergeWithNext(clip.id); }}
+                  >
+                    <Link2 size={12} />
                   </button>
                   <button
                     type="button"

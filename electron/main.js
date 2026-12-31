@@ -3742,6 +3742,69 @@ ipcMain.handle('rename-video-file', async (_event, filePath, newNameInput) => {
   }
 });
 
+const { planBatchRename, executeBatchRename } = require('./batch-rename');
+
+ipcMain.handle('batch-rename-files', async (_event, items) => {
+  if (!Array.isArray(items) || items.length === 0) {
+    return { ok: true, renamed: [], conflicts: [] };
+  }
+  for (const item of items) {
+    if (!item?.oldPath || typeof item.oldPath !== 'string' || !await isValidLoadedPath(item.oldPath)) {
+      return {
+        ok: false,
+        renamed: [],
+        conflicts: [],
+        error: 'One or more files are outside the loaded directory scope.',
+      };
+    }
+  }
+
+  const planResult = planBatchRename(items);
+  if (!planResult.ok) {
+    return {
+      ok: false,
+      renamed: [],
+      conflicts: planResult.conflicts,
+      error: planResult.conflicts[0]?.reason || 'One or more filenames have conflicts.',
+    };
+  }
+
+  const execResult = await executeBatchRename(planResult.plans, {
+    makeIdFn: makeVideoId,
+  });
+  if (!execResult.ok) {
+    log.error('[batch-rename-files] Failed:', execResult.error);
+    return {
+      ok: false,
+      renamed: [],
+      conflicts: [],
+      error: execResult.error || 'Batch rename failed.',
+      rolledBack: execResult.rolledBack,
+    };
+  }
+
+  for (const item of execResult.renamed) {
+    libraryRegistry.forget(item.oldPath);
+    libraryRegistry.forget(item.newPath);
+    libraryRegistry.recordScanned([{
+      id: item.newId,
+      path: item.newPath,
+      fileIdentity: item.fileIdentity,
+    }], new Map());
+  }
+
+  return {
+    ok: true,
+    renamed: execResult.renamed.map(({ oldPath, newPath, newFilename, newId }) => ({
+      oldPath,
+      newPath,
+      newFilename,
+      newId,
+    })),
+    conflicts: [],
+  };
+});
+
 ipcMain.handle('get-auto-concurrency', async (_event, settingsOverride) => {
   const config = settingsOverride && typeof settingsOverride === 'object'
     ? settingsOverride
@@ -4513,6 +4576,7 @@ ipcMain.handle('processing-apply-decision', async (_event, jobId, decision, opti
       job,
       decision,
       renameToOriginalStem: Boolean(options?.renameToOriginalStem),
+      permanentDeleteIfNoTrash: Boolean(options?.permanentDeleteIfNoTrash),
       trashItemFn: (filePath) => shell.trashItem(filePath),
     });
     if (!result.ok) {
@@ -4593,4 +4657,46 @@ ipcMain.handle('processing-run-sample', async (_event, payload) => {
     sampleOutputPaths.add(path.resolve(result.samplePath));
   }
   return result;
+});
+
+const { runSceneDetection, cancelSceneDetection } = require('./processing/scene-detect');
+
+ipcMain.handle('detect-video-scenes', async (event, payload) => {
+  const { profileStore } = getProcessingServices();
+  const settings = profileStore.getSettings();
+  const sourcePath = payload?.sourcePath;
+  if (!sourcePath || typeof sourcePath !== 'string' || !require('fs').existsSync(sourcePath)) {
+    return { ok: false, error: 'Source video file not found.', clips: [], blackGapsCount: 0, filteredGapsCount: 0, silenceIntervalsCount: 0 };
+  }
+  const ffmpegInfo = await locateBinary('ffmpeg', {
+    overridePath: settings.ffmpegPath || null,
+    allowBundledFallback: true,
+    probeVersion: false,
+  });
+  if (!ffmpegInfo.found || !ffmpegInfo.path) {
+    return { ok: false, error: 'FFmpeg binary not found.', clips: [], blackGapsCount: 0, filteredGapsCount: 0, silenceIntervalsCount: 0 };
+  }
+  const jobId = typeof payload?.jobId === 'string' && payload.jobId ? payload.jobId : `sd-${Date.now()}`;
+  const durationSecs = Number(payload?.durationSecs) || 0;
+  return powerManager.trackWork(() => runSceneDetection({
+    jobId,
+    ffmpegPath: ffmpegInfo.path,
+    inputPath: sourcePath,
+    durationSecs,
+    detectionMode: payload?.detectionMode === 'cuts' ? 'cuts' : 'black',
+    minBlackDurationSecs: payload?.minBlackDurationSecs ?? 0.5,
+    cutThreshold: payload?.cutThreshold ?? 14,
+    highConfidenceSilence: Boolean(payload?.highConfidenceSilence),
+    minClipLengthSecs: payload?.minClipLengthSecs ?? 30,
+    onProgress: (progress) => {
+      if (!event.sender.isDestroyed()) {
+        event.sender.send('scene-detect-progress', progress);
+      }
+    },
+  }));
+});
+
+ipcMain.handle('cancel-video-scene-detect', (_event, jobId) => {
+  if (typeof jobId !== 'string' || !jobId) return false;
+  return cancelSceneDetection(jobId);
 });

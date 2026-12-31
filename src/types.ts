@@ -970,6 +970,14 @@ export interface VideoStore {
   replaceVideoWithEncoded: (originalPath: string, encodedVideo: Video, options?: { skipThumbnailGen?: boolean }) => Video | null;
   addKeptEncodedToLibrary: (encodedVideo: Video, options?: { skipThumbnailGen?: boolean }) => Video | null;
   renameVideoFile: (videoId: string, newName: string) => Promise<{ ok: boolean; error?: string; newFilename?: string }>;
+  batchRenameFiles: (
+    items: Array<{ videoId: string; newName: string }>,
+  ) => Promise<{
+    ok: boolean;
+    renamedCount: number;
+    renamed: Array<{ oldId: string; newId: string; oldFilename: string; newFilename: string }>;
+    error?: string;
+  }>;
   setIsGroupingShoots: (val: boolean) => void;
   setShootGroupingProgress: (progress: ShootGroupingProgress | null) => void;
   setShootModelAvailable: (available: boolean) => void;
@@ -1513,6 +1521,15 @@ export interface ElectronAPI {
     newId?: string;
     error?: string;
   }>;
+  batchRenameFiles: (
+    items: Array<{ oldPath: string; newName: string }>,
+  ) => Promise<{
+    ok: boolean;
+    renamed: Array<{ oldPath: string; newPath: string; newFilename: string; newId: string }>;
+    conflicts: Array<{ oldPath: string; newFilename: string; reason: string }>;
+    error?: string;
+    rolledBack?: boolean;
+  }>;
   exportReport: (videos: Video[], dirPaths: string[]) => Promise<'saved' | 'cancelled' | 'error'>;
   chooseReportScope: () => Promise<'all' | 'filtered' | null>;
   setMenuState: (state: AppMenuState) => void;
@@ -1589,13 +1606,15 @@ export interface ElectronAPI {
   processingApplyDecision: (
     jobId: string,
     decision: 'keep_encoded' | 'keep_original' | 'keep_both',
-    options?: { renameToOriginalStem?: boolean },
+    options?: { renameToOriginalStem?: boolean; permanentDeleteIfNoTrash?: boolean },
   ) => Promise<{
     ok: boolean;
     decision?: 'keep_encoded' | 'keep_original' | 'keep_both';
     finalEncodedPath?: string;
     trashedPath?: string | null;
     renamed?: boolean;
+    permanentlyDeleted?: boolean;
+    trashUnavailable?: boolean;
     encodedVideo?: Video | null;
     error?: string;
     queue: ProcessingQueueSnapshot;
@@ -1614,6 +1633,31 @@ export interface ElectronAPI {
     error?: string;
   }>;
   onProcessingQueueUpdate: (callback: (snapshot: ProcessingQueueSnapshot) => void) => () => void;
+  detectVideoScenes: (payload: {
+    jobId: string;
+    sourcePath: string;
+    durationSecs: number;
+    detectionMode?: 'black' | 'cuts';
+    minBlackDurationSecs?: number;
+    cutThreshold?: number;
+    highConfidenceSilence?: boolean;
+    minClipLengthSecs?: number;
+  }) => Promise<{
+    ok: boolean;
+    cancelled?: boolean;
+    error?: string;
+    clips: Array<{ startSecs: number; endSecs: number; label: string }>;
+    blackGapsCount: number;
+    filteredGapsCount: number;
+    silenceIntervalsCount: number;
+  }>;
+  cancelVideoSceneDetect: (jobId: string) => Promise<boolean>;
+  onSceneDetectProgress: (callback: (progress: {
+    jobId: string;
+    percent: number;
+    currentTimeSecs: number;
+    durationSecs: number;
+  }) => void) => () => void;
   /** Called when the app is quitting; resolves with the number of review changes still unsaved. */
   onFlushPendingSaves: (callback: () => Promise<number>) => () => void;
 }

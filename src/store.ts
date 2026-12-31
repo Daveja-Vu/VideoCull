@@ -2501,6 +2501,120 @@ const useStore = create<VideoStore>((set, get) => ({
     }
     return { ok: true, newFilename: updated.filename };
   },
+  batchRenameFiles: async (items: Array<{ videoId: string; newName: string }>) => {
+    if (!window.electronAPI?.batchRenameFiles) {
+      return { ok: false, renamedCount: 0, renamed: [], error: 'Batch rename is unavailable in this environment.' };
+    }
+    const stateBefore = get();
+    const payload: Array<{ oldPath: string; newName: string }> = [];
+    const byOldPath = new Map<string, Video>();
+    for (const item of items) {
+      const v = stateBefore.videosById[item.videoId];
+      if (!v) continue;
+      payload.push({ oldPath: v.path, newName: item.newName });
+      byOldPath.set(v.path, v);
+    }
+    if (payload.length === 0) {
+      return { ok: true, renamedCount: 0, renamed: [] };
+    }
+
+    const res = await window.electronAPI.batchRenameFiles(payload);
+    if (!res.ok) {
+      return {
+        ok: false,
+        renamedCount: 0,
+        renamed: [],
+        error: res.error || 'Batch rename failed.',
+      };
+    }
+    if (!res.renamed.length) {
+      return { ok: true, renamedCount: 0, renamed: [] };
+    }
+
+    const stateNow = get();
+    const idMap = new Map<string, string>();
+    const pathMap = new Map<string, string>();
+    const updatedByOldId = new Map<string, Video>();
+    const summaryList: Array<{ oldId: string; newId: string; oldFilename: string; newFilename: string }> = [];
+
+    for (const r of res.renamed) {
+      const orig = byOldPath.get(r.oldPath);
+      if (!orig) continue;
+      const newId = r.newId || orig.id;
+      const updated: Video = {
+        ...orig,
+        id: newId,
+        path: r.newPath,
+        filename: r.newFilename,
+        thumbnails: [],
+        thumbSeekSecs: undefined,
+        thumbGeneration: undefined,
+      };
+      idMap.set(orig.id, newId);
+      pathMap.set(orig.path, r.newPath);
+      updatedByOldId.set(orig.id, updated);
+      summaryList.push({
+        oldId: orig.id,
+        newId,
+        oldFilename: orig.filename,
+        newFilename: r.newFilename,
+      });
+    }
+
+    const remapId = (id: string) => idMap.get(id) ?? id;
+    const nextVideos = stateNow.videos.map((v) => updatedByOldId.get(v.id) ?? v);
+    const nextStateForFilter = { ...stateNow, videos: nextVideos };
+    const nextReviewScopeIds = stateNow.reviewScopeIds
+      ? stateNow.reviewScopeIds.map(remapId)
+      : null;
+    const nextGridSelection = new Set<string>();
+    for (const id of stateNow.gridSelectionIds) {
+      nextGridSelection.add(remapId(id));
+    }
+    const nextShootGroups = stateNow.shootGroups.map((group) => ({
+      ...group,
+      photoIds: group.photoIds.map(remapId),
+    }));
+    const nextShootUngroupedIds = stateNow.shootUngroupedIds.map(remapId);
+    const nextActiveReviewPath = stateNow.activeReviewVideoPath
+      ? (pathMap.get(stateNow.activeReviewVideoPath) ?? stateNow.activeReviewVideoPath)
+      : null;
+
+    set({
+      videos: nextVideos,
+      videosById: indexVideosById(nextVideos),
+      filteredVideos: computeFiltered(nextStateForFilter),
+      stats: computeStats(nextVideos),
+      sidebarAggregates: computeSidebarAggregates(nextVideos),
+      reviewScopeIds: nextReviewScopeIds,
+      gridSelectionIds: nextGridSelection,
+      shootGroups: nextShootGroups,
+      shootUngroupedIds: nextShootUngroupedIds,
+      activeReviewVideoPath: nextActiveReviewPath,
+    });
+
+    // Group renamed videos by root directory so we save cache & kick off thumbnail generation once per root
+    const byRoot = new Map<string, Video[]>();
+    for (const updated of updatedByOldId.values()) {
+      const rootDir = findRootForVideo(updated, stateNow.directories, stateNow.directory);
+      if (!rootDir) continue;
+      const list = byRoot.get(rootDir) ?? [];
+      list.push(updated);
+      byRoot.set(rootDir, list);
+    }
+    for (const [rootDir, renamedInRoot] of byRoot) {
+      if (window.electronAPI?.saveCache) {
+        const rootVideos = nextVideos.filter((v) => findRootForVideo(v, stateNow.directories, stateNow.directory) === rootDir);
+        void window.electronAPI.saveCache(rootDir, rootVideos)
+          .then(() => window.electronAPI?.generateThumbnails?.(renamedInRoot, rootDir, { force: true }))
+          .catch(() => {});
+      } else {
+        void window.electronAPI?.generateThumbnails?.(renamedInRoot, rootDir, { force: true }).catch(() => {});
+      }
+    }
+
+    return { ok: true, renamedCount: summaryList.length, renamed: summaryList };
+  },
   setIsGroupingShoots: (isGroupingShoots: boolean) => set({ isGroupingShoots }),
   setShootGroupingProgress: (shootGroupingProgress: ShootGroupingProgress | null) => set({ shootGroupingProgress }),
   setShootModelAvailable: (shootModelAvailable: boolean) => set({ shootModelAvailable }),

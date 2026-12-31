@@ -110,6 +110,17 @@ async function probeOutputVideoMetadata(filePath, ffprobePath, syntheticId) {
 }
 
 /**
+ * Detects whether a `shell.trashItem` error means the target volume (e.g. an SMB/NAS mount)
+ * has no Trash / Recycle Bin.
+ * @param {unknown} err
+ * @returns {boolean}
+ */
+function isTrashUnavailableError(err) {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return /failed to perform delete operation|trash|recycle bin|doesn't have one|not supported/i.test(msg);
+}
+
+/**
  * Applies a post-encode decision to a completed job:
  * - 'keep_encoded': Trashes original file, optionally renames encoded file to original stem
  *   (keeping the encoded container extension).
@@ -120,7 +131,9 @@ async function probeOutputVideoMetadata(filePath, ffprobePath, syntheticId) {
  *   job: { id: string, sourcePath: string, outputPath: string },
  *   decision: 'keep_encoded' | 'keep_original' | 'keep_both',
  *   renameToOriginalStem?: boolean,
+ *   permanentDeleteIfNoTrash?: boolean,
  *   trashItemFn: (filePath: string) => Promise<void>,
+ *   unlinkFn?: (filePath: string) => Promise<void>,
  * }} params
  * @returns {Promise<{
  *   ok: boolean,
@@ -128,10 +141,19 @@ async function probeOutputVideoMetadata(filePath, ffprobePath, syntheticId) {
  *   finalEncodedPath: string,
  *   trashedPath: string | null,
  *   renamed: boolean,
+ *   permanentlyDeleted?: boolean,
+ *   trashUnavailable?: boolean,
  *   error?: string,
  * }>}
  */
-async function applyProcessingDecision({ job, decision, renameToOriginalStem = false, trashItemFn }) {
+async function applyProcessingDecision({
+  job,
+  decision,
+  renameToOriginalStem = false,
+  permanentDeleteIfNoTrash = false,
+  trashItemFn,
+  unlinkFn = (p) => fs.promises.unlink(p),
+}) {
   if (decision === 'keep_both') {
     return {
       ok: true,
@@ -142,9 +164,44 @@ async function applyProcessingDecision({ job, decision, renameToOriginalStem = f
     };
   }
 
+  /** @param {string} targetPath */
+  const removeFile = async (targetPath) => {
+    try {
+      await trashItemFn(targetPath);
+      return { ok: true, permanentlyDeleted: false, trashUnavailable: false };
+    } catch (err) {
+      if (isTrashUnavailableError(err)) {
+        if (permanentDeleteIfNoTrash) {
+          await unlinkFn(targetPath);
+          return { ok: true, permanentlyDeleted: true, trashUnavailable: false };
+        }
+        return {
+          ok: false,
+          permanentlyDeleted: false,
+          trashUnavailable: true,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+      throw err;
+    }
+  };
+
   if (decision === 'keep_original') {
+    let permanentlyDeleted = false;
     if (fs.existsSync(job.outputPath)) {
-      await trashItemFn(job.outputPath);
+      const rm = await removeFile(job.outputPath);
+      if (!rm.ok) {
+        return {
+          ok: false,
+          decision,
+          finalEncodedPath: job.outputPath,
+          trashedPath: null,
+          renamed: false,
+          trashUnavailable: rm.trashUnavailable,
+          error: rm.error,
+        };
+      }
+      permanentlyDeleted = rm.permanentlyDeleted;
     }
     return {
       ok: true,
@@ -152,6 +209,7 @@ async function applyProcessingDecision({ job, decision, renameToOriginalStem = f
       finalEncodedPath: job.outputPath,
       trashedPath: job.outputPath,
       renamed: false,
+      permanentlyDeleted,
     };
   }
 
@@ -167,8 +225,21 @@ async function applyProcessingDecision({ job, decision, renameToOriginalStem = f
     };
   }
 
+  let permanentlyDeleted = false;
   if (fs.existsSync(job.sourcePath)) {
-    await trashItemFn(job.sourcePath);
+    const rm = await removeFile(job.sourcePath);
+    if (!rm.ok) {
+      return {
+        ok: false,
+        decision,
+        finalEncodedPath: job.outputPath,
+        trashedPath: null,
+        renamed: false,
+        trashUnavailable: rm.trashUnavailable,
+        error: rm.error,
+      };
+    }
+    permanentlyDeleted = rm.permanentlyDeleted;
   }
 
   let finalEncodedPath = job.outputPath;
@@ -192,6 +263,7 @@ async function applyProcessingDecision({ job, decision, renameToOriginalStem = f
     finalEncodedPath,
     trashedPath: job.sourcePath,
     renamed,
+    permanentlyDeleted,
   };
 }
 

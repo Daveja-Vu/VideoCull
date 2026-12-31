@@ -4,6 +4,25 @@ All notable changes to VideoCull will be documented here.
 
 ## [Unreleased]
 
+## [2.8.1-photo.5] - 2026-12-31
+
+### Added — Scene Detection, Batch Rename & Workflow Polish
+- **Auto-Detect Scene Breaks in Multi-Clip Editor:**
+  - Added an **Auto-Detect** popover inside the Review Mode Clips bar supporting **Black Frames** (`blackdetect` presets `≥ 0.25s / 0.5s / 1.0s / 2.0s` that cleanly strip leading, trailing, and inter-scene black padding) and **Hard Cuts** (`scdet` with `Low / Medium / High` sensitivity for compilations without black fades).
+  - Optional **High-Confidence Mode** combining visual breaks with single-pass audio `silencedetect` (`±0.5s` overlap), configurable **Min clip length** (`5s–300s`), unified cross-platform fast CPU pipeline (`-threads 0 -skip_frame noref` + adaptive `fps` + `scale=160:-2:flags=fast_bilinear`), live progress bar with **Cancel**, and persisted last-used detection preferences.
+- **Timeline & Clip Cleanup UX:**
+  - Added a colored clip overlay directly inside the video player's seek bar (`.media-time-slider`) matching each clip's color, with live playhead highlight and orange pending In/Out draft range.
+  - Added one-click **Merge with Next** (`Link2`) to fix false-positive splits, permanent per-clip `colorIndex` (so deleting/merging never shifts remaining clip colors), live playhead row highlight, and debounced clip naming.
+- **Batch Rename (Grid, List & Photo Shoots):**
+  - Added a **Batch Rename** modal accessible from the bottom selection bar (**Rename**), right-click menu (**Batch Rename (N items)…**), `F2`, and Photo Shoots (**Rename Files…**, pre-filled with `<ShootName>_{001}`).
+  - Supports **Pattern / Template** (`{name}`, `{001}`, `{n}`, `{date}`, `{datetime}`, `{folder}`, `{res}`, `{shoot}` + Start, Step, Zero-pad, Numbering order), **Find & Replace** (case-sensitive + regex), and **Prefix / Suffix / Case** (plus space sanitization).
+  - Includes a live Before → After preview table, optional auto-deduplication (`_2`, `_3`), two-phase cycle-safe filesystem execution (handles shifts like `01→02, 02→03`, swaps, and case-only renames with automatic rollback on error), batched cache/thumbnail migration, Photo Shoot ID remapping, and one-click **Undo**.
+
+### Improved
+- **SMB / NAS Permanent-Delete Fallback in Processing Queue & Compare:** When discarding outputs or replacing originals on network shares without a Trash / Recycle Bin, VideoCull now displays a styled in-app confirmation modal to permanently delete the file instead (prompting once per bulk run).
+- **Processing Queue Summary & Wording:** Split the top savings readout when a batch has both smaller and larger encodes (`N smaller: −X saved · M larger: +Y · Net …`), excluded already-discarded jobs from live totals, and clarified Bulk Keep Encoded wording (*flagged* / *larger* instead of *skipped*).
+- **Library Toolbar & Sidebar:** Added a subtle **Rescan folder (`F5`)** button to the top of the Library toolbar next to the Grid/List toggle, and switched the Sidebar workspace switcher to a wrapping horizontal pill layout so all five tabs (`Library`, `Duplicates`, `Clips`, `Shoots`, `Queue`) display without truncation.
+
 ## [2.8.1-photo.4] - 2026-12-29
 
 ### Added — Multi-Clip Editor, Combine & In-App File Rename

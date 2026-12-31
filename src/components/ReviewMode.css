@@ -1175,6 +1175,57 @@
   display: contents;
 }
 
+.review-slider-clips-slot {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 10px;
+  transform: translateY(-50%);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.review-slider-clip-seg {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--clip-color, var(--accent)) 72%, transparent);
+  border: 1px solid var(--clip-color, var(--accent));
+  pointer-events: none;
+  transition: top 0.1s ease, bottom 0.1s ease, background 0.1s ease;
+}
+
+.review-slider-clip-seg.is-active {
+  top: 0;
+  bottom: 0;
+  background: var(--clip-color, var(--accent));
+  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.9);
+  z-index: 2;
+}
+
+.review-slider-clip-draft {
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+  border-radius: 3px;
+  background: rgba(249, 115, 22, 0.55);
+  border: 1px dashed #f97316;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.review-slider-clip-in {
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  width: 2px;
+  background: #f97316;
+  pointer-events: none;
+  z-index: 4;
+}
+
 .review-video-skin .review-loop-button {
   position: relative;
 }

@@ -59,6 +59,152 @@
   background: color-mix(in srgb, var(--accent) 20%, transparent);
 }
 
+.review-clip-btn.is-draft {
+  border-color: #f97316;
+  background: rgba(249, 115, 22, 0.18);
+  color: #fb923c;
+}
+
+.review-clip-detect-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.review-clip-detect-progress {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 2px 4px 2px 8px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.review-clip-detect-progress-bar {
+  width: 64px;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+
+.review-clip-detect-progress-fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.15s linear;
+}
+
+.review-clip-detect-progress-label {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.review-clip-detect-popover {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  right: 0;
+  z-index: 40;
+  width: 280px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--bg-elevated, var(--bg-surface));
+  border: 1px solid var(--border);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+.review-clip-detect-heading {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.review-clip-detect-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.review-clip-detect-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.review-clip-detect-label {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.review-clip-detect-value {
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.review-clip-detect-pills {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+}
+
+.review-clip-detect-pills-2 {
+  grid-template-columns: repeat(2, 1fr);
+}
+
+.review-clip-detect-pills-3 {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.review-clip-detect-hint {
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  line-height: 1.3;
+}
+
+.review-clip-detect-pill {
+  padding: 4px 0;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-primary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.review-clip-detect-pill:hover {
+  border-color: var(--border-hover, rgba(255, 255, 255, 0.25));
+}
+
+.review-clip-detect-pill.is-selected {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+  font-weight: 600;
+}
+
+.review-clip-detect-check {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.review-clip-detect-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  padding-top: 2px;
+}
+
 .review-clip-btn.is-primary {
   border-color: var(--accent);
   background: var(--accent);
@@ -82,9 +228,9 @@
   border-radius: 999px;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
-  background: rgba(245, 158, 11, 0.18);
-  color: #fbbf24;
-  border: 1px solid rgba(245, 158, 11, 0.35);
+  background: rgba(249, 115, 22, 0.18);
+  color: #fb923c;
+  border: 1px solid rgba(249, 115, 22, 0.45);
 }
 
 .review-clip-pending-pill button {
@@ -128,6 +274,14 @@
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.35);
 }
 
+.review-clip-segment.is-playhead-inside {
+  top: 0;
+  bottom: 0;
+  background: color-mix(in srgb, var(--clip-color, var(--accent)) 92%, transparent);
+  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.85);
+  z-index: 2;
+}
+
 .review-clip-segment.is-playing {
   background: #22c55e;
   border-color: #4ade80;
@@ -142,13 +296,25 @@
   line-height: 1;
 }
 
+.review-clip-draft-range {
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+  border-radius: 3px;
+  background: rgba(249, 115, 22, 0.42);
+  border: 1px dashed #f97316;
+  pointer-events: none;
+  z-index: 3;
+}
+
 .review-clip-in-marker {
   position: absolute;
   top: 0;
   bottom: 0;
   width: 2px;
-  background: #fbbf24;
+  background: #f97316;
   pointer-events: none;
+  z-index: 4;
 }
 
 .review-clip-playhead {
@@ -204,8 +370,22 @@
   background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 
+.review-clip-row.is-playhead-inside {
+  background: color-mix(in srgb, var(--clip-color, var(--accent)) 14%, transparent);
+  border-color: color-mix(in srgb, var(--clip-color, var(--accent)) 45%, transparent);
+}
+
+.review-clip-row.is-playhead-inside .review-clip-time {
+  font-weight: 700;
+}
+
 .review-clip-row.is-playing {
   border-color: rgba(34, 197, 94, 0.6);
+}
+
+.review-clip-live-icon {
+  color: var(--clip-color, var(--accent));
+  flex-shrink: 0;
 }
 
 .review-clip-index {
