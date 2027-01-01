@@ -47,6 +47,9 @@ import {
   ArrowUpDown,
   Check,
   ChevronDown,
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Columns2,
   Eraser,
   FolderOpen,
@@ -131,6 +134,10 @@ interface GridRowData {
   handleCardContextMenu: (video: Video, event: ReactMouseEvent) => void;
   handleCardDragStart: (video: Video, event: React.DragEvent<HTMLDivElement>) => void;
   onReviewFolder: (folderPath: string) => void;
+  onRenameFolder: (folderPath: string) => void;
+  collapsedFolders: Set<string>;
+  onToggleFolderCollapsed: (folderPath: string) => void;
+  isSubfolderPath: (folderPath: string) => boolean;
   onHeaderContextMenu: (item: HeaderRow, event: ReactMouseEvent) => void;
   persistCurrentScroll: () => void;
   toggleSelection: (video: Video, event: ReactMouseEvent) => void;
@@ -152,6 +159,7 @@ interface GridRowsResult {
   rows: RowItem[];
   headerIndexes: number[];
   filteredVideoIds: string[];
+  groupFolderPaths: string[];
 }
 
 interface CachedGridRows extends GridRowsResult {
@@ -159,6 +167,7 @@ interface CachedGridRows extends GridRowsResult {
   columnCount: number;
   directoriesKey: string;
   groupByFolder: boolean;
+  collapsedFolders: Set<string>;
 }
 
 interface GridScrollAnchor {
@@ -185,7 +194,8 @@ function buildGridRows(
   filteredVideos: Video[],
   columnCount: number,
   groupByFolder: boolean,
-  directories: string[]
+  directories: string[],
+  collapsedFolders?: Set<string>,
 ): GridRowsResult {
   const filteredVideoIds = filteredVideos.map((video) => video.id);
 
@@ -194,7 +204,7 @@ function buildGridRows(
     for (let i = 0; i < filteredVideoIds.length; i += columnCount) {
       rows.push({ type: 'cards', videoIds: filteredVideoIds.slice(i, i + columnCount) });
     }
-    return { rows, headerIndexes: [], filteredVideoIds };
+    return { rows, headerIndexes: [], filteredVideoIds, groupFolderPaths: [] };
   }
 
   const groups: Array<{ label: string; folderPath: string; videoIds: string[] }> = [];
@@ -222,9 +232,12 @@ function buildGridRows(
 
   const rows: RowItem[] = [];
   const headerIndexes: number[] = [];
+  const groupFolderPaths: string[] = [];
+  const showHeaders = groups.length > 1;
   for (const group of groups) {
-    if (groups.length > 1) {
+    if (showHeaders) {
       headerIndexes.push(rows.length);
+      groupFolderPaths.push(group.folderPath);
       rows.push({
         type: 'header',
         label: group.label,
@@ -233,12 +246,15 @@ function buildGridRows(
         videoIds: group.videoIds,
       });
     }
-    for (let i = 0; i < group.videoIds.length; i += columnCount) {
-      rows.push({ type: 'cards', videoIds: group.videoIds.slice(i, i + columnCount) });
+    const isCollapsed = showHeaders && Boolean(collapsedFolders?.has(group.folderPath));
+    if (!isCollapsed) {
+      for (let i = 0; i < group.videoIds.length; i += columnCount) {
+        rows.push({ type: 'cards', videoIds: group.videoIds.slice(i, i + columnCount) });
+      }
     }
   }
 
-  return { rows, headerIndexes, filteredVideoIds };
+  return { rows, headerIndexes, filteredVideoIds, groupFolderPaths };
 }
 
 function getLastSelectedIdInOrder(ids: Set<string>, indexById: Map<string, number>): string | null {
@@ -399,6 +415,10 @@ function Row({ index, style, ariaAttributes }: RowComponentProps<GridRowRenderSi
     handleCardContextMenu,
     handleCardDragStart,
     onReviewFolder,
+    onRenameFolder,
+    collapsedFolders,
+    onToggleFolderCollapsed,
+    isSubfolderPath,
     onHeaderContextMenu,
     persistCurrentScroll,
     toggleSelection,
@@ -411,10 +431,24 @@ function Row({ index, style, ariaAttributes }: RowComponentProps<GridRowRenderSi
     const filteredSize = filteredFolderSizeByPath.get(item.folderPath) ?? 0;
     const totalSize = folderSizeByPath.get(item.folderPath) ?? filteredSize;
     const isList = viewMode === 'list';
+    const isCollapsed = collapsedFolders.has(item.folderPath);
+    const canRename = isSubfolderPath(item.folderPath);
+    let keepCount = 0;
+    let deleteCount = 0;
+    let pendingCount = 0;
+    for (const id of item.videoIds) {
+      const v = videosById.get(id);
+      if (!v) continue;
+      if (v.status === 'keep') keepCount += 1;
+      else if (v.status === 'delete') deleteCount += 1;
+      else if (v.status === 'pending') pendingCount += 1;
+    }
+    const allReviewed = item.videoIds.length > 0 && pendingCount === 0;
+    const allMarkedDelete = item.videoIds.length > 0 && deleteCount === item.videoIds.length;
     return (
       <div
         style={isList ? { ...style, minWidth: Math.max(listTableWidth, viewportWidth - 8) } : style}
-        className={`grid-group-header${isList ? ' grid-group-header-list' : ''}`}
+        className={`grid-group-header${isList ? ' grid-group-header-list' : ''}${isCollapsed ? ' is-collapsed' : ''}${allReviewed ? ' is-all-reviewed' : ''}${allMarkedDelete ? ' is-all-delete' : ''}`}
         onContextMenu={(event) => onHeaderContextMenu(item, event)}
         {...ariaAttributes}
       >
@@ -422,8 +456,34 @@ function Row({ index, style, ariaAttributes }: RowComponentProps<GridRowRenderSi
           className="grid-group-header-inner"
           style={isList ? { maxWidth: Math.max(240, viewportWidth - 16) } : undefined}
         >
-          <span className="grid-group-label">{item.label}</span>
+          <button
+            type="button"
+            className="grid-group-toggle"
+            onClick={() => onToggleFolderCollapsed(item.folderPath)}
+            aria-expanded={!isCollapsed}
+            title={isCollapsed ? `Expand ${item.label}` : `Collapse ${item.label}`}
+          >
+            {isCollapsed ? <ChevronRight size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}
+            <span className="grid-group-label">{item.label}</span>
+          </button>
           <span className="grid-group-meta">
+            {keepCount > 0 && (
+              <span className="grid-group-status-pill is-keep" title={`${keepCount} marked Keep`}>
+                <Check size={10} strokeWidth={2.5} aria-hidden="true" />
+                {keepCount}
+              </span>
+            )}
+            {deleteCount > 0 && (
+              <span className="grid-group-status-pill is-delete" title={`${deleteCount} marked Delete`}>
+                <Trash2 size={10} aria-hidden="true" />
+                {deleteCount}
+              </span>
+            )}
+            {allReviewed && (
+              <span className="grid-group-status-pill is-done" title="All items in this folder reviewed">
+                Done
+              </span>
+            )}
             <span className="grid-group-count">{item.count}</span>
             <span
               className="grid-group-size"
@@ -435,6 +495,17 @@ function Row({ index, style, ariaAttributes }: RowComponentProps<GridRowRenderSi
                 ? `${formatFolderSize(filteredSize)}/${formatFolderSize(totalSize)}`
                 : formatFolderSize(totalSize)}
             </span>
+            {canRename && (
+              <button
+                type="button"
+                className="grid-group-rename-btn"
+                onClick={() => onRenameFolder(item.folderPath)}
+                title={`Rename folder ${item.label}`}
+                aria-label={`Rename folder ${item.label}`}
+              >
+                <Pencil size={11} />
+              </button>
+            )}
             <button
               className="grid-group-review-btn"
               onClick={() => {
@@ -664,7 +735,45 @@ export default function GridMode({ onReviewFolder, onRegenerateThumbnails, onCom
     return map;
   }, [activeFilteredVideos]);
 
-  const { rows, headerIndexes, filteredVideoIds } = useMemo(() => {
+  const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(() => new Set());
+  const [renameFolderTarget, setRenameFolderTarget] = useState<string | null>(null);
+  const [renameFolderDraft, setRenameFolderDraft] = useState('');
+  const [renamingFolderBusy, setRenamingFolderBusy] = useState(false);
+
+  useEffect(() => {
+    setCollapsedFolders(new Set());
+  }, [directory]);
+
+  const toggleFolderCollapsed = useCallback((folderPath: string) => {
+    setCollapsedFolders((prev) => {
+      const next = new Set(prev);
+      if (next.has(folderPath)) next.delete(folderPath);
+      else next.add(folderPath);
+      return next;
+    });
+  }, []);
+
+  const openFolderRename = useCallback((folderPath: string) => {
+    const parts = folderPath.split(/[/\\]/).filter(Boolean);
+    setRenameFolderDraft(parts[parts.length - 1] ?? '');
+    setRenameFolderTarget(folderPath);
+  }, []);
+
+  const loadedRootKeys = useMemo(() => {
+    const set = new Set<string>();
+    for (const root of directories) {
+      set.add(root.replace(/[\\/]+$/, '').toLowerCase());
+    }
+    if (directory) set.add(directory.replace(/[\\/]+$/, '').toLowerCase());
+    return set;
+  }, [directories, directory]);
+
+  const isSubfolderPath = useCallback((folderPath: string) => {
+    const norm = folderPath.replace(/[\\/]+$/, '').toLowerCase();
+    return Boolean(norm) && !loadedRootKeys.has(norm);
+  }, [loadedRootKeys]);
+
+  const { rows, headerIndexes, filteredVideoIds, groupFolderPaths } = useMemo(() => {
     const cached = rowStructureCacheRef.current;
     if (
       cached &&
@@ -672,22 +781,33 @@ export default function GridMode({ onReviewFolder, onRegenerateThumbnails, onCom
       cached.columnCount === effectiveColumnCount &&
       cached.groupByFolder === groupByFolder &&
       cached.directoriesKey === directoriesKey &&
+      cached.collapsedFolders === collapsedFolders &&
       sameVideoIdOrder(activeFilteredVideos, cached.filteredVideoIds)
     ) {
       return cached;
     }
 
-    const nextRows = buildGridRows(activeFilteredVideos, effectiveColumnCount, groupByFolder, directories);
+    const nextRows = buildGridRows(activeFilteredVideos, effectiveColumnCount, groupByFolder, directories, collapsedFolders);
     const nextCache: CachedGridRows = {
       ...nextRows,
       viewMode: gridViewMode,
       columnCount: effectiveColumnCount,
       directoriesKey,
       groupByFolder,
+      collapsedFolders,
     };
     rowStructureCacheRef.current = nextCache;
     return nextCache;
-  }, [activeFilteredVideos, directories, directoriesKey, effectiveColumnCount, gridViewMode, groupByFolder]);
+  }, [activeFilteredVideos, collapsedFolders, directories, directoriesKey, effectiveColumnCount, gridViewMode, groupByFolder]);
+
+  const allFoldersCollapsed = groupFolderPaths.length > 1 && groupFolderPaths.every((fp) => collapsedFolders.has(fp));
+  const handleToggleAllFoldersCollapsed = useCallback(() => {
+    if (allFoldersCollapsed) {
+      setCollapsedFolders(new Set());
+    } else {
+      setCollapsedFolders(new Set(groupFolderPaths));
+    }
+  }, [allFoldersCollapsed, groupFolderPaths]);
 
   const getPaintOrder = useCallback(() => filteredVideoIds, [filteredVideoIds]);
   useGridPaint(containerRef, getListScroller, getPaintOrder, gridViewMode === 'grid' && selectionGesture !== 'shift');
@@ -1112,7 +1232,7 @@ export default function GridMode({ onReviewFolder, onRegenerateThumbnails, onCom
         return;
       }
 
-      const hoveredId = containerRef.current?.querySelector<HTMLElement>('.video-card:hover')?.dataset.videoId
+      const hoveredId = containerRef.current?.querySelector<HTMLElement>('[data-video-id]:hover')?.dataset.videoId
         ?? hoveredVideoIdRef.current;
 
       if (
@@ -1183,7 +1303,7 @@ export default function GridMode({ onReviewFolder, onRegenerateThumbnails, onCom
           handleBatchStatus(triageStatus);
           return;
         }
-        const targetId = focusedVideoId ?? hoveredId;
+        const targetId = hoveredId ?? focusedVideoId;
         if (targetId) {
           const targetVideo = videosById.get(targetId);
           if (!targetVideo) return;
@@ -1521,15 +1641,72 @@ export default function GridMode({ onReviewFolder, onRegenerateThumbnails, onCom
     }
   }, [directory, gridViewMode]);
 
+  const prioritizeTimerRef = useRef<number | null>(null);
+  const lastPrioritizedKeyRef = useRef<string>('');
+
+  const dispatchViewportPriority = useCallback((visibleRows: { startIndex: number; stopIndex: number }) => {
+    if (!window.electronAPI?.prioritizeWork || rows.length === 0) return;
+    const start = Math.max(0, Math.min(rows.length - 1, visibleRows.startIndex));
+    const stop = Math.max(start, Math.min(rows.length - 1, visibleRows.stopIndex));
+    const span = Math.max(2, stop - start + 1);
+    const aheadStop = Math.min(rows.length - 1, stop + span * 2);
+    const behindStart = Math.max(0, start - span);
+
+    const ids: string[] = [];
+    const appendRange = (from: number, to: number) => {
+      for (let i = from; i <= to && ids.length < 200; i += 1) {
+        const row = rows[i];
+        if (!row || row.type === 'header') continue;
+        for (const id of row.videoIds) {
+          ids.push(id);
+          if (ids.length >= 200) break;
+        }
+      }
+    };
+    appendRange(start, stop);
+    if (aheadStop > stop) appendRange(stop + 1, aheadStop);
+    if (behindStart < start) appendRange(behindStart, start - 1);
+
+    if (ids.length === 0) return;
+    const key = `${ids[0]}:${ids[ids.length - 1]}:${ids.length}`;
+    if (key === lastPrioritizedKeyRef.current) return;
+    lastPrioritizedKeyRef.current = key;
+    window.electronAPI.prioritizeWork(ids);
+  }, [rows]);
+
+  const scheduleViewportPriority = useCallback((visibleRows: { startIndex: number; stopIndex: number }) => {
+    if (prioritizeTimerRef.current !== null) {
+      window.clearTimeout(prioritizeTimerRef.current);
+    }
+    prioritizeTimerRef.current = window.setTimeout(() => {
+      prioritizeTimerRef.current = null;
+      dispatchViewportPriority(visibleRows);
+    }, 100);
+  }, [dispatchViewportPriority]);
+
+  useEffect(() => () => {
+    if (prioritizeTimerRef.current !== null) {
+      window.clearTimeout(prioritizeTimerRef.current);
+      prioritizeTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!gridActive) return;
+    lastPrioritizedKeyRef.current = '';
+    scheduleViewportPriority(visibleRowsRef.current);
+  }, [gridActive, rows, scheduleViewportPriority]);
+
   const handleRowsRendered = useCallback((visibleRows: { startIndex: number; stopIndex: number }) => {
     visibleRowsRef.current = visibleRows;
+    scheduleViewportPriority(visibleRows);
     let topHeader: HeaderRow | null = null;
     for (const index of headerIndexes) {
       if (index > visibleRows.startIndex) break;
       topHeader = rows[index] as HeaderRow;
     }
     useStore.getState().setGridTopFolder(topHeader?.folderPath ?? null);
-  }, [headerIndexes, rows]);
+  }, [headerIndexes, rows, scheduleViewportPriority]);
 
   useEffect(() => {
     if (headerIndexes.length === 0) useStore.getState().setGridTopFolder(null);
@@ -1596,6 +1773,10 @@ export default function GridMode({ onReviewFolder, onRegenerateThumbnails, onCom
     handleCardContextMenu,
     handleCardDragStart,
     onReviewFolder,
+    onRenameFolder: openFolderRename,
+    collapsedFolders,
+    onToggleFolderCollapsed: toggleFolderCollapsed,
+    isSubfolderPath,
     onHeaderContextMenu: handleHeaderContextMenu,
     persistCurrentScroll,
     toggleSelection,
@@ -1621,6 +1802,10 @@ export default function GridMode({ onReviewFolder, onRegenerateThumbnails, onCom
     handleCardContextMenu,
     handleCardDragStart,
     onReviewFolder,
+    openFolderRename,
+    collapsedFolders,
+    toggleFolderCollapsed,
+    isSubfolderPath,
     handleHeaderContextMenu,
     persistCurrentScroll,
     toggleSelection,
@@ -1692,6 +1877,9 @@ export default function GridMode({ onReviewFolder, onRegenerateThumbnails, onCom
         onReviewFolder(contextMenuFolder.folderPath);
       },
       onFilterToFolder: () => setFolderFilter({ path: contextMenuFolder.folderPath, includeSubfolders: false }),
+      onRenameFolder: isSubfolderPath(contextMenuFolder.folderPath)
+        ? () => openFolderRename(contextMenuFolder.folderPath)
+        : undefined,
       onRevealFolder: () => {
         revealInExplorer(contextMenuFolder.folderPath);
       },
@@ -1712,6 +1900,72 @@ export default function GridMode({ onReviewFolder, onRegenerateThumbnails, onCom
   const [renameDraft, setRenameDraft] = useState('');
   const [renamingBusy, setRenamingBusy] = useState(false);
   const [batchRenameTargets, setBatchRenameTargets] = useState<Video[] | null>(null);
+
+  const handleFolderRenameSubmit = useCallback(async () => {
+    if (!renameFolderTarget || renamingFolderBusy) return;
+    const trimmed = renameFolderDraft.trim();
+    if (!trimmed) return;
+    const oldParts = renameFolderTarget.split(/[/\\]/).filter(Boolean);
+    const oldBaseName = oldParts[oldParts.length - 1] ?? '';
+    if (trimmed === oldBaseName) {
+      setRenameFolderTarget(null);
+      return;
+    }
+    setRenamingFolderBusy(true);
+    try {
+      const res = await useStore.getState().renameFolder(renameFolderTarget, trimmed);
+      if (res.ok && res.newFolderPath && res.newFolderName) {
+        const oldPath = renameFolderTarget;
+        const newPath = res.newFolderPath;
+        setCollapsedFolders((prev) => {
+          if (!prev.has(oldPath)) return prev;
+          const next = new Set(prev);
+          next.delete(oldPath);
+          next.add(newPath);
+          return next;
+        });
+        setRenameFolderTarget(null);
+        pushToast({
+          title: 'Renamed folder',
+          detail: `${oldBaseName} → ${res.newFolderName}`,
+          kind: 'success',
+          actionLabel: 'Undo',
+          action: () => {
+            void useStore.getState().renameFolder(newPath, oldBaseName).then((undoRes) => {
+              if (undoRes.ok) {
+                setCollapsedFolders((prev) => {
+                  if (!prev.has(newPath)) return prev;
+                  const next = new Set(prev);
+                  next.delete(newPath);
+                  next.add(oldPath);
+                  return next;
+                });
+                useStore.getState().pushToast({
+                  title: 'Restored folder name',
+                  detail: oldBaseName,
+                  kind: 'info',
+                });
+              } else {
+                useStore.getState().pushToast({
+                  title: 'Could not undo folder rename',
+                  detail: undoRes.error,
+                  kind: 'error',
+                });
+              }
+            });
+          },
+        });
+      } else {
+        pushToast({
+          title: 'Could not rename folder',
+          detail: res.error || 'Folder rename failed.',
+          kind: 'error',
+        });
+      }
+    } finally {
+      setRenamingFolderBusy(false);
+    }
+  }, [pushToast, renameFolderDraft, renameFolderTarget, renamingFolderBusy]);
 
   const openGridRename = useCallback((target: Video) => {
     const dot = target.filename.lastIndexOf('.');
@@ -1868,6 +2122,17 @@ export default function GridMode({ onReviewFolder, onRegenerateThumbnails, onCom
                 >
                   {folderSortOrder === 'asc' ? <ArrowUp size={13} aria-hidden="true" /> : <ArrowDown size={13} aria-hidden="true" />}
                 </button>
+                {groupFolderPaths.length > 1 && (
+                  <button
+                    type="button"
+                    className="grid-sort-dir-btn grid-folder-collapse-btn"
+                    onClick={handleToggleAllFoldersCollapsed}
+                    title={allFoldersCollapsed ? 'Expand all folders' : 'Collapse all folders'}
+                    aria-label={allFoldersCollapsed ? 'Expand all folders' : 'Collapse all folders'}
+                  >
+                    {allFoldersCollapsed ? <ChevronsUpDown size={13} aria-hidden="true" /> : <ChevronsDownUp size={13} aria-hidden="true" />}
+                  </button>
+                )}
               </>
             )}
           </div>
@@ -2262,6 +2527,56 @@ export default function GridMode({ onReviewFolder, onRegenerateThumbnails, onCom
           onClose={() => setBatchRenameTargets(null)}
         />
       )}
+      <ModalDialog
+        open={renameFolderTarget !== null}
+        onClose={() => { if (!renamingFolderBusy) setRenameFolderTarget(null); }}
+        ariaLabelledBy="grid-rename-folder-title"
+        className="dialog-window send-queue-modal"
+      >
+        <div className="dialog-header">
+          <h2 id="grid-rename-folder-title">Rename Folder</h2>
+          <button
+            type="button"
+            className="dialog-close-btn"
+            onClick={() => { if (!renamingFolderBusy) setRenameFolderTarget(null); }}
+            aria-label="Close"
+          >
+            <X size={16} />
+          </button>
+        </div>
+        <div className="send-queue-body">
+          <label className="send-queue-field">
+            <span>New folder name</span>
+            <input
+              type="text"
+              autoFocus
+              value={renameFolderDraft}
+              disabled={renamingFolderBusy}
+              onFocus={(e) => e.currentTarget.select()}
+              onChange={(e) => setRenameFolderDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void handleFolderRenameSubmit();
+                }
+              }}
+            />
+          </label>
+          <div className="send-queue-footer">
+            <button type="button" className="btn btn-ghost" disabled={renamingFolderBusy} onClick={() => setRenameFolderTarget(null)}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={renamingFolderBusy || !renameFolderDraft.trim()}
+              onClick={() => void handleFolderRenameSubmit()}
+            >
+              {renamingFolderBusy ? 'Renaming…' : 'Rename Folder'}
+            </button>
+          </div>
+        </div>
+      </ModalDialog>
     </div>
   );
 }

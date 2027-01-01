@@ -4,6 +4,27 @@ All notable changes to VideoCull will be documented here.
 
 ## [Unreleased]
 
+## [2.8.1-photo.6] - 2026-12-31
+
+### Added — Viewport-Prioritized Thumbnails, Collapsible Folders & Folder Rename
+- **Viewport-Prioritized Lazy Thumbnail & Metadata Loading:**
+  - Replaced the static FIFO worker queue in `electron/processor.js` with a live-reprioritizable priority queue (`prioritize-work` IPC) driven by `GridMode` (`onRowsRendered`, sort/filter changes) and `ReviewMode` (active item + 5 ahead).
+  - Unified metadata probing + thumbnail generation into a single pass per item (`probeMetadataIfMissing`) so large 10,000+ file SMB/NAS folders populate visible cards within seconds—and jumping anywhere in the list immediately redirects workers to visible rows with instant renderer flushing.
+  - Added single-read in-process photo probing + thumbnailing (`nativeImage.createFromBuffer`), cutting SMB opens per web-native photo from 3 down to 1.
+- **Collapsible Folder Headers & Status Badges:**
+  - Click the chevron (`▸`/`▾`) or folder name on any folder header in Grid or List view to collapse/expand it, or use the new **Collapse all / Expand all** button in the `Folders:` toolbar group.
+  - Added compact per-folder **Keep (`✓ N`)**, **Delete (`🗑 N`)**, and **Done** badges on folder headers, plus red folder-name highlighting when every item in a folder is marked for deletion.
+- **Rename Subfolder (with Instant Local Thumbnail Migration):**
+  - Click the pencil icon on any subfolder header (or right-click → **Rename folder…**) to rename it in place with one-click **Undo**, remapping child paths, IDs, selection, review scope, Photo Shoots, folder filters, and migrating local SSD thumbnail folders without re-reading from disk/SMB.
+- **Preserve Subfolder Structure on Move / Copy Kept Items:**
+  - When moving or copying kept items that live inside subfolders, VideoCull now prompts with a **Preserve subfolder structure** option (checked by default) to recreate matching subfolders inside the destination folder (with full Undo support).
+
+### Fixed & Improved
+- **Grid Hover Triage (`K` / `D` / `S` / `R`):** Hovering over any card in Grid or List view now takes priority over a previously focused card (still respecting explicit multi-selections).
+- **Review Mode Title Bar Breadcrumb:** Synced `activeReviewVideoPath` on active item changes so the top breadcrumb always displays the exact folder and filename of the current photo/video in Review Mode instead of falling back to the Library scroll position.
+- **Duplicates & Media-Neutral Wording:** Fixed `"Satching photo content"` → `"Matching photo content"`, updated Duplicates counts/tooltips to show `photos` / `videos` / `items` accurately, updated folder menu & metadata progress labels to be media-neutral (*items*, *Reading media info*), and clarified the Open-from-Cache delete guard message (*"still being checked by the folder scan"*).
+- **CI Workflow:** Removed the unused `build-mac` GitHub Actions job so tag pushes only build Windows & Linux and never overwrite locally uploaded Apple Silicon `.dmg` packages.
+
 ## [2.8.1-photo.5] - 2026-12-31
 
 ### Added — Scene Detection, Batch Rename & Workflow Polish

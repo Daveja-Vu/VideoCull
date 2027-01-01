@@ -20,7 +20,7 @@ export interface ProcessingInputs {
   scanProgress: ScanProgress;
 }
 
-const GENERATION_LABELS = { metadata: 'Reading video info', media: 'Media data', thumbnails: 'Thumbnails' } as const;
+const GENERATION_LABELS = { metadata: 'Reading media info', media: 'Media data', thumbnails: 'Thumbnails' } as const;
 
 // These stages count pairs of videos, which run into the millions: a percentage reads better.
 const PAIR_STAGES = new Set<DuplicateProgress['stage']>(['Comparing pHashes', 'Confirming visual matches']);

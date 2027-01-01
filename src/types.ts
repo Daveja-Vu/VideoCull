@@ -978,6 +978,17 @@ export interface VideoStore {
     renamed: Array<{ oldId: string; newId: string; oldFilename: string; newFilename: string }>;
     error?: string;
   }>;
+  renameFolder: (
+    folderPath: string,
+    newFolderName: string,
+  ) => Promise<{
+    ok: boolean;
+    oldFolderPath?: string;
+    newFolderPath?: string;
+    newFolderName?: string;
+    migratedCount: number;
+    error?: string;
+  }>;
   setIsGroupingShoots: (val: boolean) => void;
   setShootGroupingProgress: (progress: ShootGroupingProgress | null) => void;
   setShootModelAvailable: (available: boolean) => void;
@@ -995,8 +1006,8 @@ export interface VideoStore {
   addKeptPhotosToShoot: (target: { kind: 'existing'; groupId: string } | { kind: 'new'; name: string }) => { count: number; groupId: string; groupName: string } | null;
   reviewShootGroup: (groupId: string, startPhotoId?: string) => void;
   moveShootGroupToSubdirectory: (groupId: string, subfolderName: string) => Promise<boolean>;
-  moveKeptVideosToFolder: (targetFolder: string) => Promise<boolean>;
-  copyKeptVideosToFolder: (targetFolder: string) => Promise<boolean>;
+  moveKeptVideosToFolder: (targetFolder: string, options?: { preserveSubfolders?: boolean }) => Promise<boolean>;
+  copyKeptVideosToFolder: (targetFolder: string, options?: { preserveSubfolders?: boolean }) => Promise<boolean>;
   setGridSelectionIds: (ids: Set<string> | ((prev: Set<string>) => Set<string>)) => void;
   setGridSelectionAnchorId: (videoId: string | null) => void;
   clearGridSelection: () => void;
@@ -1474,7 +1485,8 @@ export interface ElectronAPI {
   processMetadata: (videos: MediaProbeVideoInput[], dirPath: string, options?: { force?: boolean }) => Promise<boolean>;
   onMetadataProgress: (callback: (data: ThumbProgress) => void) => () => void;
   onMetadataReadyBatch: (callback: (batch: ThumbReadyEvent[]) => void) => () => void;
-  generateThumbnails: (videos: Video[], dirPath: string, options?: { force?: boolean }) => Promise<boolean>;
+  generateThumbnails: (videos: Video[], dirPath: string, options?: { force?: boolean; probeMetadataIfMissing?: boolean }) => Promise<boolean>;
+  prioritizeWork: (videoIds: string[]) => void;
   cancelGeneration: () => Promise<boolean>;
   getProcessingPauseState: () => Promise<ProcessingPauseState>;
   setProcessingPaused: (paused: boolean) => Promise<ProcessingPauseState>;
@@ -1510,8 +1522,8 @@ export interface ElectronAPI {
   clearDuplicateResults: (session: DuplicateResultsSession) => Promise<boolean>;
   batchDelete: (filePaths: string[]) => Promise<DeleteResult[]>;
   permanentlyDelete: (filePaths: string[]) => Promise<DeleteResult[]>;
-  moveVideosToFolder: (filePaths: string[], targetFolder: string) => Promise<MoveVideoResult[]>;
-  copyVideosToFolder: (filePaths: string[], targetFolder: string) => Promise<CopyVideoResult[]>;
+  moveVideosToFolder: (filePaths: string[], targetFolder: string, options?: { preserveSubfolders?: boolean }) => Promise<MoveVideoResult[]>;
+  copyVideosToFolder: (filePaths: string[], targetFolder: string, options?: { preserveSubfolders?: boolean }) => Promise<CopyVideoResult[]>;
   restoreMovedVideos: (moves: Array<{ fromPath: string; toPath: string }>) => Promise<RestoreMovedVideoResult[]>;
   renameVideoFile: (filePath: string, newName: string) => Promise<{
     ok: boolean;
@@ -1529,6 +1541,18 @@ export interface ElectronAPI {
     conflicts: Array<{ oldPath: string; newFilename: string; reason: string }>;
     error?: string;
     rolledBack?: boolean;
+  }>;
+  renameFolder: (
+    folderPath: string,
+    newFolderName: string,
+    affectedItems: Array<{ id: string; path: string; sizeBytes: number; thumbnails?: string[] }>,
+  ) => Promise<{
+    ok: boolean;
+    oldFolderPath?: string;
+    newFolderPath?: string;
+    newFolderName?: string;
+    migratedItems?: Array<{ oldId: string; newId: string; oldPath: string; newPath: string; thumbnails: string[] }>;
+    error?: string;
   }>;
   exportReport: (videos: Video[], dirPaths: string[]) => Promise<'saved' | 'cancelled' | 'error'>;
   chooseReportScope: () => Promise<'all' | 'filtered' | null>;

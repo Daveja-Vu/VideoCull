@@ -310,6 +310,89 @@ function createQueueCursor(items) {
   };
 }
 
+/** @type {string[]} */
+let latestPriorityIds = [];
+/** @type {Set<{ setPriority: (ids: string[]) => void }>} */
+const activePriorityQueues = new Set();
+
+/**
+ * Dynamically prioritizes a list of video/photo IDs (e.g. currently visible viewport cards)
+ * across any active metadata or thumbnail processing runs without restarting them.
+ * @param {string[]} ids
+ */
+function prioritizeActiveWork(ids) {
+  if (!Array.isArray(ids)) return;
+  const deduped = [];
+  const seen = new Set();
+  for (const id of ids) {
+    if (typeof id !== 'string' || !id || seen.has(id)) continue;
+    seen.add(id);
+    deduped.push(id);
+    if (deduped.length >= 250) break;
+  }
+  latestPriorityIds = deduped;
+  for (const pq of activePriorityQueues) {
+    pq.setPriority(deduped);
+  }
+}
+
+/**
+ * Live-reprioritizable worker queue: workers pull unclaimed prioritized IDs first,
+ * then fall back to the background list order. Each item is handed out at most once.
+ * @template {{ id: string }} T
+ * @param {T[]} items
+ * @param {string[]} [initialPriorityIds]
+ */
+function createPriorityQueue(items, initialPriorityIds = []) {
+  const byId = new Map();
+  for (const item of items) {
+    if (item && typeof item.id === 'string' && !byId.has(item.id)) {
+      byId.set(item.id, item);
+    }
+  }
+  const claimed = new Set();
+  let priorityList = Array.isArray(initialPriorityIds) ? initialPriorityIds.slice() : [];
+  let priorityCursor = 0;
+  let bgCursor = 0;
+
+  const setPriority = (ids) => {
+    priorityList = Array.isArray(ids) ? ids.slice() : [];
+    priorityCursor = 0;
+  };
+
+  const takeNextWithMeta = () => {
+    while (priorityCursor < priorityList.length) {
+      const id = priorityList[priorityCursor++];
+      if (claimed.has(id)) continue;
+      const item = byId.get(id);
+      if (!item) continue;
+      claimed.add(id);
+      return { item, fromPriority: true };
+    }
+    while (bgCursor < items.length) {
+      const item = items[bgCursor++];
+      if (!item || claimed.has(item.id)) continue;
+      claimed.add(item.id);
+      return { item, fromPriority: false };
+    }
+    return null;
+  };
+
+  const takeNext = () => {
+    const entry = takeNextWithMeta();
+    return entry ? entry.item : null;
+  };
+
+  return {
+    takeNext,
+    takeNextWithMeta,
+    setPriority,
+    get remaining() {
+      return Math.max(0, byId.size - claimed.size);
+    },
+  };
+}
+
 /**
  * Fast seeking (-ss before -i). Same arguments, in the same order, that the previous
  * fluent-ffmpeg command builder produced.
@@ -480,9 +563,34 @@ async function buildThumbnailsInDir(video, videoThumbDir, config, token, options
     // Directory doesn't exist yet
   }
 
-  if (options.forceRegenerate) {
-    // A forced rebuild also refreshes the probed metadata (and so the frame timestamps); an
-    // unreadable file keeps what it had and still gets its thumbnails attempted.
+  const needsMetadataProbe = options.forceRegenerate
+    || (options.probeMetadataIfMissing && (!video.metadataCheckedAt || (video.metadataVersion ?? 0) < METADATA_SCHEMA_VERSION));
+
+  const isPhoto = isPhotoFile(video.path);
+  let singleReadPhotoThumbPath = null;
+
+  // Single-read photo fast path: reads JPEG/PNG/WebP/BMP/GIF once from disk (or SMB)
+  // to extract metadata AND generate the thumbnail in one I/O round-trip.
+  if (isPhoto) {
+    const firstOutputPath = path.join(videoThumbDir, 'thumb_01.jpg');
+    const fast = await photoFast.probeAndGeneratePhotoThumbnailFast(video.path, firstOutputPath);
+    if (fast.header) {
+      metadataProbeSucceeded = true;
+      duration = 0;
+      creationTime = fast.header.creationTime ?? creationTime;
+      videoCodec = fast.header.format ?? videoCodec;
+      containerFormat = fast.header.format ?? containerFormat;
+      width = fast.header.width ?? width;
+      height = fast.header.height ?? height;
+    }
+    if (fast.thumbGenerated && await isNonemptyFile(firstOutputPath)) {
+      singleReadPhotoThumbPath = firstOutputPath;
+    }
+  }
+
+  if (needsMetadataProbe && !metadataProbeSucceeded) {
+    // Probe metadata inline before extracting frames so viewport-prioritized items get both
+    // metadata and thumbnails in one pass without waiting for a separate full-folder metadata sweep.
     const meta = await mediaProbeOrNull(video.path, token);
     if (meta) {
       metadataProbeSucceeded = true;
@@ -495,19 +603,23 @@ async function buildThumbnailsInDir(video, videoThumbDir, config, token, options
   const thumbnails = [];
   const budget = createExtractionBudget();
 
-  // Extract frames sequentially within each video. Overall parallelism is handled
-  // by processVideos(), so maxConcurrent now maps to active FFmpeg commands.
-  for (let i = 0; i < timestamps.length; i++) {
-    const timestamp = timestamps[i];
-    if (token.cancelled) throw new Error('Cancelled');
-    const outputPath = path.join(videoThumbDir, `thumb_${String(i + 1).padStart(2, '0')}.jpg`);
-    try {
-      const frame = await runProcessingActivity(token, () => extractFrame(video.path, timestamp, outputPath, config, token, budget));
-      if (await isNonemptyFile(outputPath)) {
-        thumbnails.push({ index: i, path: outputPath, seekSecs: frame.seekSecs });
+  if (singleReadPhotoThumbPath) {
+    thumbnails.push({ index: 0, path: singleReadPhotoThumbPath, seekSecs: 0 });
+  } else {
+    // Extract frames sequentially within each video. Overall parallelism is handled
+    // by processVideos(), so maxConcurrent now maps to active FFmpeg commands.
+    for (let i = 0; i < timestamps.length; i++) {
+      const timestamp = timestamps[i];
+      if (token.cancelled) throw new Error('Cancelled');
+      const outputPath = path.join(videoThumbDir, `thumb_${String(i + 1).padStart(2, '0')}.jpg`);
+      try {
+        const frame = await runProcessingActivity(token, () => extractFrame(video.path, timestamp, outputPath, config, token, budget));
+        if (await isNonemptyFile(outputPath)) {
+          thumbnails.push({ index: i, path: outputPath, seekSecs: frame.seekSecs });
+        }
+      } catch {
+        // Frame extraction failed — continue with remaining frames
       }
-    } catch {
-      // Frame extraction failed — continue with remaining frames
     }
   }
   
@@ -590,76 +702,91 @@ async function processVideos(videos, thumbDir, config, onProgress, onVideoReady,
   const concurrentLimit = getConcurrentLimit(config);
   const cooldownMs = getGpuCooldownMs(config);
   const cooldownBatchSize = getGpuCooldownBatchSize(config, concurrentLimit);
+  const priorityQueue = createPriorityQueue(videos, latestPriorityIds);
+  activePriorityQueues.add(priorityQueue);
 
-  for (let batchStart = 0; batchStart < videos.length && !token.cancelled; batchStart += cooldownBatchSize || videos.length) {
-    const batchEnd = cooldownBatchSize
-      ? Math.min(batchStart + cooldownBatchSize, videos.length)
-      : videos.length;
-    const queue = videos.slice(batchStart, batchEnd);
-    const takeNextVideo = createQueueCursor(queue);
-    const workers = [];
-    const workerCount = Math.min(concurrentLimit, queue.length);
+  try {
+    while (priorityQueue.remaining > 0 && !token.cancelled) {
+      let batchClaimed = 0;
+      const batchCap = cooldownBatchSize || total;
+      const takeNextInBatch = () => {
+        if (batchClaimed >= batchCap) return null;
+        const next = priorityQueue.takeNextWithMeta();
+        if (next) batchClaimed += 1;
+        return next;
+      };
+      const workers = [];
+      const workerCount = Math.min(concurrentLimit, priorityQueue.remaining);
 
-    for (let i = 0; i < workerCount; i++) {
-      workers.push(
-        (async () => {
-          while (!token.cancelled) {
-            try {
-              await waitForProcessing(token);
-            } catch (err) {
-              if (token.cancelled) break;
-              throw err;
-            }
-            const video = takeNextVideo();
-            if (!video) break;
-            if (files.isSkipped(video.path)) {
-              current++;
-              if (onProgress) onProgress({ current, total });
-              continue;
-            }
-            const endFile = files.begin(video.path);
-            try {
-              const videoThumbRoot = typeof thumbDir === 'function' ? thumbDir(video) : thumbDir;
-              const result = await generateThumbnailsForVideo(video, videoThumbRoot, config, token, options);
-              current++;
-              if (onProgress) onProgress({ current, total });
-              if (onVideoReady) {
-                await onVideoReady(
-                  video.id,
-                  result.thumbnails,
-                  result.durationSecs,
-                  result.creationTime,
-                  result.videoCodec,
-                  result.audioCodec,
-                  result.videoBitrate,
-                  result.audioBitrate,
-                  result.totalBitrate,
-                  result.containerFormat,
-                  result.width,
-                  result.height,
-                  result.fps,
-                  result.metadataProbeSucceeded,
-                  { thumbSeekSecs: result.thumbSeekSecs, thumbGeneration: result.thumbGeneration, replacedDir: result.replacedDir }
-                );
+      for (let i = 0; i < workerCount; i++) {
+        workers.push(
+          (async () => {
+            while (!token.cancelled) {
+              try {
+                await waitForProcessing(token);
+              } catch (err) {
+                if (token.cancelled) break;
+                throw err;
               }
-            } catch (err) {
-              if (err.message === 'Cancelled') break;
-              current++;
-              if (onProgress) onProgress({ current, total });
-            } finally {
-              endFile();
+              const nextEntry = takeNextInBatch();
+              if (!nextEntry) break;
+              const { item: video, fromPriority } = nextEntry;
+              if (files.isSkipped(video.path)) {
+                current++;
+                if (onProgress) onProgress({ current, total });
+                continue;
+              }
+              const endFile = files.begin(video.path);
+              try {
+                const videoThumbRoot = typeof thumbDir === 'function' ? thumbDir(video) : thumbDir;
+                const result = await generateThumbnailsForVideo(video, videoThumbRoot, config, token, options);
+                current++;
+                if (onProgress) onProgress({ current, total });
+                if (onVideoReady) {
+                  await onVideoReady(
+                    video.id,
+                    result.thumbnails,
+                    result.durationSecs,
+                    result.creationTime,
+                    result.videoCodec,
+                    result.audioCodec,
+                    result.videoBitrate,
+                    result.audioBitrate,
+                    result.totalBitrate,
+                    result.containerFormat,
+                    result.width,
+                    result.height,
+                    result.fps,
+                    result.metadataProbeSucceeded,
+                    {
+                      thumbSeekSecs: result.thumbSeekSecs,
+                      thumbGeneration: result.thumbGeneration,
+                      replacedDir: result.replacedDir,
+                      wasPrioritized: fromPriority,
+                    }
+                  );
+                }
+              } catch (err) {
+                if (err.message === 'Cancelled') break;
+                current++;
+                if (onProgress) onProgress({ current, total });
+              } finally {
+                endFile();
+              }
             }
-          }
-        })()
-      );
-    }
+          })()
+        );
+      }
 
-    await Promise.all(workers);
-    if (cooldownMs > 0 && batchEnd < videos.length && !token.cancelled) {
-      await sleep(cooldownMs);
-      if (token.cancelled) break;
-      await waitForProcessing(token);
+      await Promise.all(workers);
+      if (cooldownMs > 0 && priorityQueue.remaining > 0 && !token.cancelled) {
+        await sleep(cooldownMs);
+        if (token.cancelled) break;
+        await waitForProcessing(token);
+      }
     }
+  } finally {
+    activePriorityQueues.delete(priorityQueue);
   }
 }
 
@@ -670,51 +797,55 @@ async function processMetadata(videos, config, onProgress, onVideoReady, onVideo
   const total = videos.length;
   let current = 0;
   const concurrentLimit = getConcurrentLimit(config);
-  const queue = [...videos];
-  const takeNextVideo = createQueueCursor(queue);
+  const priorityQueue = createPriorityQueue(videos, latestPriorityIds);
+  activePriorityQueues.add(priorityQueue);
   const workers = [];
-  const workerCount = Math.min(concurrentLimit, queue.length);
+  const workerCount = Math.min(concurrentLimit, videos.length);
 
-  for (let i = 0; i < workerCount; i++) {
-    workers.push((async () => {
-      while (!token.cancelled) {
-        try {
-          await waitForProcessing(token);
-        } catch (err) {
-          if (token.cancelled) break;
-          throw err;
-        }
-        const video = takeNextVideo();
-        if (!video) break;
-        if (files.isSkipped(video.path)) {
-          current++;
-          if (onProgress) onProgress({ current, total });
-          continue;
-        }
-        const endFile = files.begin(video.path);
-        try {
-          const result = await runProcessingActivity(token, () => readMetadataForVideo(video, token));
-          if (token.cancelled) break;
-          current++;
-          if (onProgress) onProgress({ current, total });
-          if (onVideoReady) {
-            await onVideoReady(video.id, result);
+  try {
+    for (let i = 0; i < workerCount; i++) {
+      workers.push((async () => {
+        while (!token.cancelled) {
+          try {
+            await waitForProcessing(token);
+          } catch (err) {
+            if (token.cancelled) break;
+            throw err;
           }
-        } catch (err) {
-          if (token.cancelled || err.message === 'Cancelled') break;
-          current++;
-          if (onProgress) onProgress({ current, total });
-          if (onVideoFailed) {
-            await onVideoFailed(video.id, err);
+          const video = priorityQueue.takeNext();
+          if (!video) break;
+          if (files.isSkipped(video.path)) {
+            current++;
+            if (onProgress) onProgress({ current, total });
+            continue;
           }
-        } finally {
-          endFile();
+          const endFile = files.begin(video.path);
+          try {
+            const result = await runProcessingActivity(token, () => readMetadataForVideo(video, token));
+            if (token.cancelled) break;
+            current++;
+            if (onProgress) onProgress({ current, total });
+            if (onVideoReady) {
+              await onVideoReady(video.id, result);
+            }
+          } catch (err) {
+            if (token.cancelled || err.message === 'Cancelled') break;
+            current++;
+            if (onProgress) onProgress({ current, total });
+            if (onVideoFailed) {
+              await onVideoFailed(video.id, err);
+            }
+          } finally {
+            endFile();
+          }
         }
-      }
-    })());
+      })());
+    }
+
+    await Promise.all(workers);
+  } finally {
+    activePriorityQueues.delete(priorityQueue);
   }
-
-  await Promise.all(workers);
 }
 
 function cancelThumbnails() {
@@ -743,6 +874,7 @@ function cancelProcessing() {
 module.exports = {
   processVideos,
   processMetadata,
+  prioritizeActiveWork,
   cancelProcessing,
   cancelThumbnails,
   cancelMetadata,
@@ -770,6 +902,7 @@ module.exports = {
     getGpuCooldownMs,
     getGpuCooldownBatchSize,
     createQueueCursor,
+    createPriorityQueue,
     getReusableThumbnailPaths,
     isNonemptyFile,
     getThumbToken: () => thumbToken,

@@ -66,7 +66,7 @@ export function describeActiveProcessing(state: {
   duplicateStage?: string | null;
   isVerifying?: boolean;
 }): string | null {
-  if (state.isGenerating && state.genPhase === 'metadata') return 'Reading video info';
+  if (state.isGenerating && state.genPhase === 'metadata') return 'Reading media info';
   if (state.isGenerating) return 'Generating thumbnails';
   if (isPartialClipsRunning(state.isFindingDuplicates, state.duplicateStage)) return 'Finding partial clips';
   if (state.isFindingDuplicates) return 'Finding duplicates';

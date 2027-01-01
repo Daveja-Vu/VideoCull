@@ -2615,6 +2615,130 @@ const useStore = create<VideoStore>((set, get) => ({
 
     return { ok: true, renamedCount: summaryList.length, renamed: summaryList };
   },
+  renameFolder: async (folderPath: string, newFolderName: string) => {
+    if (!window.electronAPI?.renameFolder) {
+      return { ok: false, migratedCount: 0, error: 'Folder rename is unavailable in this environment.' };
+    }
+    const stateBefore = get();
+    const normFolder = normalizeFolder(folderPath);
+    const affected = stateBefore.videos.filter((v) => {
+      const vp = normalizeFolder(v.path);
+      return vp.startsWith(`${normFolder}\\`);
+    });
+    const res = await window.electronAPI.renameFolder(
+      folderPath,
+      newFolderName,
+      affected.map((v) => ({
+        id: v.id,
+        path: v.path,
+        sizeBytes: v.sizeBytes,
+        thumbnails: v.thumbnails,
+      })),
+    );
+    if (!res.ok || !res.newFolderPath || !res.newFolderName) {
+      return { ok: false, migratedCount: 0, error: res.error || 'Could not rename folder.' };
+    }
+    if (res.newFolderPath === folderPath) {
+      return { ok: true, oldFolderPath: folderPath, newFolderPath: folderPath, newFolderName: res.newFolderName, migratedCount: 0 };
+    }
+
+    const stateNow = get();
+    const migratedByOldId = new Map<string, { newId: string; newPath: string; thumbnails: string[] }>();
+    const idMap = new Map<string, string>();
+    const pathMap = new Map<string, string>();
+    for (const m of res.migratedItems ?? []) {
+      migratedByOldId.set(m.oldId, { newId: m.newId, newPath: m.newPath, thumbnails: m.thumbnails });
+      idMap.set(m.oldId, m.newId);
+      pathMap.set(m.oldPath, m.newPath);
+    }
+
+    const remapId = (id: string) => idMap.get(id) ?? id;
+    const nextVideos = stateNow.videos.map((v) => {
+      const m = migratedByOldId.get(v.id);
+      if (!m) return v;
+      return {
+        ...v,
+        id: m.newId,
+        path: m.newPath,
+        thumbnails: m.thumbnails.length > 0 ? m.thumbnails : [],
+        thumbSeekSecs: m.thumbnails.length > 0 ? v.thumbSeekSecs : undefined,
+        thumbGeneration: m.thumbnails.length > 0 ? v.thumbGeneration : undefined,
+      };
+    });
+    const nextStateForFilter = { ...stateNow, videos: nextVideos };
+    const nextReviewScopeIds = stateNow.reviewScopeIds ? stateNow.reviewScopeIds.map(remapId) : null;
+    const nextGridSelection = new Set<string>();
+    for (const id of stateNow.gridSelectionIds) nextGridSelection.add(remapId(id));
+    const nextShootGroups = stateNow.shootGroups.map((group) => ({
+      ...group,
+      photoIds: group.photoIds.map(remapId),
+    }));
+    const nextShootUngroupedIds = stateNow.shootUngroupedIds.map(remapId);
+    const nextActiveReviewPath = stateNow.activeReviewVideoPath
+      ? (pathMap.get(stateNow.activeReviewVideoPath) ?? stateNow.activeReviewVideoPath)
+      : null;
+
+    // Remap folderFilter if it points to the renamed folder or a child of it
+    let nextFolderFilter = stateNow.folderFilter;
+    if (nextFolderFilter) {
+      const filterNorm = normalizeFolder(nextFolderFilter.path);
+      if (filterNorm === normFolder) {
+        nextFolderFilter = { ...nextFolderFilter, path: res.newFolderPath };
+      } else if (filterNorm.startsWith(`${normFolder}\\`)) {
+        nextFolderFilter = {
+          ...nextFolderFilter,
+          path: `${res.newFolderPath}${nextFolderFilter.path.slice(folderPath.length)}`,
+        };
+      }
+    }
+
+    set({
+      videos: nextVideos,
+      videosById: indexVideosById(nextVideos),
+      filteredVideos: computeFiltered({ ...nextStateForFilter, folderFilter: nextFolderFilter }),
+      stats: computeStats(nextVideos),
+      sidebarAggregates: computeSidebarAggregates(nextVideos),
+      reviewScopeIds: nextReviewScopeIds,
+      gridSelectionIds: nextGridSelection,
+      shootGroups: nextShootGroups,
+      shootUngroupedIds: nextShootUngroupedIds,
+      activeReviewVideoPath: nextActiveReviewPath,
+      folderFilter: nextFolderFilter,
+    });
+
+    // Persist updated cache for affected root(s); only regenerate thumbnails for items whose thumb dir didn't exist yet
+    const migratedNewIds = new Set(idMap.values());
+    const byRoot = new Map<string, Video[]>();
+    for (const v of nextVideos) {
+      if (!migratedNewIds.has(v.id)) continue;
+      const rootDir = findRootForVideo(v, stateNow.directories, stateNow.directory);
+      if (!rootDir) continue;
+      const list = byRoot.get(rootDir) ?? [];
+      list.push(v);
+      byRoot.set(rootDir, list);
+    }
+    for (const [rootDir, migratedInRoot] of byRoot) {
+      if (window.electronAPI?.saveCache) {
+        const rootVideos = nextVideos.filter((v) => findRootForVideo(v, stateNow.directories, stateNow.directory) === rootDir);
+        const needThumbs = migratedInRoot.filter((v) => !v.thumbnails || v.thumbnails.length === 0);
+        void window.electronAPI.saveCache(rootDir, rootVideos)
+          .then(() => {
+            if (needThumbs.length > 0) {
+              return window.electronAPI?.generateThumbnails?.(needThumbs, rootDir, { force: true });
+            }
+          })
+          .catch(() => {});
+      }
+    }
+
+    return {
+      ok: true,
+      oldFolderPath: folderPath,
+      newFolderPath: res.newFolderPath,
+      newFolderName: res.newFolderName,
+      migratedCount: migratedByOldId.size,
+    };
+  },
   setIsGroupingShoots: (isGroupingShoots: boolean) => set({ isGroupingShoots }),
   setShootGroupingProgress: (shootGroupingProgress: ShootGroupingProgress | null) => set({ shootGroupingProgress }),
   setShootModelAvailable: (shootModelAvailable: boolean) => set({ shootModelAvailable }),
@@ -3048,7 +3172,7 @@ const useStore = create<VideoStore>((set, get) => ({
     return true;
   },
 
-  moveKeptVideosToFolder: async (targetFolder: string) => {
+  moveKeptVideosToFolder: async (targetFolder: string, options?: { preserveSubfolders?: boolean }) => {
     const stateBefore = get();
     const trimmedTarget = targetFolder.trim();
     if (!trimmedTarget || !window.electronAPI?.moveVideosToFolder) return false;
@@ -3062,6 +3186,7 @@ const useStore = create<VideoStore>((set, get) => ({
       results = await window.electronAPI.moveVideosToFolder(
         keptVideos.map((v) => v.path),
         trimmedTarget,
+        options,
       );
     } catch (err) {
       get().pushToast({
@@ -3160,7 +3285,7 @@ const useStore = create<VideoStore>((set, get) => ({
     return true;
   },
 
-  copyKeptVideosToFolder: async (targetFolder: string) => {
+  copyKeptVideosToFolder: async (targetFolder: string, options?: { preserveSubfolders?: boolean }) => {
     const stateBefore = get();
     const trimmedTarget = targetFolder.trim();
     if (!trimmedTarget || !window.electronAPI?.copyVideosToFolder) return false;
@@ -3174,6 +3299,7 @@ const useStore = create<VideoStore>((set, get) => ({
       results = await window.electronAPI.copyVideosToFolder(
         keptVideos.map((v) => v.path),
         trimmedTarget,
+        options,
       );
     } catch (err) {
       get().pushToast({
