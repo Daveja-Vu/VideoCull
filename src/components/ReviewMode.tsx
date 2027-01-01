@@ -509,11 +509,26 @@ export default function ReviewMode({ keyboardBlocked = false }: { keyboardBlocke
     completeDevInteractionOnNextPaint('review.enter');
   }, [video?.id]);
 
+  // Prioritize thumbnails/metadata for the active Review item and the next 5 items ahead
+  useEffect(() => {
+    if (!window.electronAPI?.prioritizeWork || reviewVideos.length === 0) return;
+    const ids: string[] = [];
+    for (const offset of [0, 1, 2, 3, 4, 5, -1]) {
+      const item = reviewVideos[reviewIndex + offset];
+      if (item?.id) ids.push(item.id);
+    }
+    if (ids.length > 0) window.electronAPI.prioritizeWork(ids);
+  }, [reviewIndex, reviewVideos]);
+
   useEffect(() => {
     const onResize = () => setViewportSize(getViewportSize());
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
+
+  useEffect(() => {
+    setActiveReviewVideoPath(video?.path ?? null);
+  }, [setActiveReviewVideoPath, video?.path]);
 
   useEffect(() => {
     return () => setActiveReviewVideoPath(null);

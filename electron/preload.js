@@ -47,6 +47,7 @@ const electronAPI = {
     ipcRenderer.invoke('process-metadata', videos, dirPath, options),
   generateThumbnails: (videos, dirPath, options) =>
     ipcRenderer.invoke('generate-thumbnails', videos, dirPath, options),
+  prioritizeWork: (videoIds) => ipcRenderer.send('prioritize-work', videoIds),
   cancelGeneration: () => ipcRenderer.invoke('cancel-generation'),
   getProcessingPauseState: () => ipcRenderer.invoke('get-processing-pause-state'),
   setProcessingPaused: (paused) => ipcRenderer.invoke('set-processing-paused', paused),
@@ -113,11 +114,12 @@ const electronAPI = {
   // Actions
   batchDelete: (filePaths) => ipcRenderer.invoke('batch-delete', filePaths),
   permanentlyDelete: (filePaths) => ipcRenderer.invoke('permanently-delete', filePaths),
-  moveVideosToFolder: (filePaths, targetFolder) => ipcRenderer.invoke('move-videos-to-folder', filePaths, targetFolder),
-  copyVideosToFolder: (filePaths, targetFolder) => ipcRenderer.invoke('copy-videos-to-folder', filePaths, targetFolder),
+  moveVideosToFolder: (filePaths, targetFolder, options) => ipcRenderer.invoke('move-videos-to-folder', filePaths, targetFolder, options),
+  copyVideosToFolder: (filePaths, targetFolder, options) => ipcRenderer.invoke('copy-videos-to-folder', filePaths, targetFolder, options),
   restoreMovedVideos: (moves) => ipcRenderer.invoke('restore-moved-videos', moves),
   renameVideoFile: (filePath, newName) => ipcRenderer.invoke('rename-video-file', filePath, newName),
   batchRenameFiles: (items) => ipcRenderer.invoke('batch-rename-files', items),
+  renameFolder: (folderPath, newName, affectedItems) => ipcRenderer.invoke('rename-folder', folderPath, newName, affectedItems),
   exportReport: (videos, dirPaths) => ipcRenderer.invoke('export-report', videos, dirPaths),
   chooseReportScope: () => ipcRenderer.invoke('choose-report-scope'),
   setMenuState: (state) => ipcRenderer.send('set-menu-state', state),

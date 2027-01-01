@@ -11,9 +11,9 @@ const { createPlaybackActivity } = require('./playback-activity');
 const { createFileOpsDelete } = require('./file-ops-delete');
 const { startFileDrag } = require('./file-drag');
 const {
-  processVideos, processMetadata, cancelProcessing, cancelThumbnails, cancelMetadata, getConcurrentLimit,
+  processVideos, processMetadata, prioritizeActiveWork, cancelProcessing, cancelThumbnails, cancelMetadata, getConcurrentLimit,
   skipThumbnailFiles, skipMetadataFiles, isThumbnailFileActive, isMetadataFileActive,
-  expectedThumbnailCount, resolveSingleThumbnailCutoff, thumbnailSetIncomplete,
+  expectedThumbnailCount, resolveSingleThumbnailCutoff, thumbnailSetIncomplete, METADATA_SCHEMA_VERSION,
 } = require('./processor');
 const cache = require('./cache');
 const { migrateCacheMoves, pathExists } = require('./cache-migration');
@@ -2594,6 +2594,12 @@ ipcMain.handle('process-metadata', (_event, videos, dirPath, options = {}) => pr
 // finished: its cleanup of unfinished rebuild folders would otherwise delete frames still being committed.
 const thumbnailRuns = createKeyedOperationQueue();
 
+ipcMain.on('prioritize-work', (_event, videoIds) => {
+  if (Array.isArray(videoIds)) {
+    prioritizeActiveWork(videoIds);
+  }
+});
+
 ipcMain.handle('generate-thumbnails', (_event, videos, dirPath, options = {}) => processingRuns.trackWork(() => powerManager.trackWork(() => {
   processingRuns.cancelKinds('thumbnails');
   return thumbnailRuns.run('thumbnails', () => generateThumbnailsRun(videos, dirPath, options));
@@ -2771,10 +2777,12 @@ async function generateThumbnailsRun(videos, dirPath, options) {
     skipFiles: skipThumbnailFiles,
     isFileActive: isThumbnailFileActive,
   });
+  const probeMetadataIfMissing = Boolean(options?.probeMetadataIfMissing);
   try {
     await processVideos(needThumbs, (video) => thumbRootByFolder.get(getVideoFolderPath(video)), config, (progress) => {
       lastProgress = progress;
     }, (videoId, thumbnails, durationSecs, creationTime, videoCodec, audioCodec, videoBitrate, audioBitrate, totalBitrate, containerFormat, width, height, fps, metadataProbeSucceeded, frameInfo) => {
+      const checkedAt = metadataProbeSucceeded ? Date.now() : undefined;
       const video = videoById.get(videoId);
       if (video) {
         const folderPath = getVideoFolderPath(video);
@@ -2798,7 +2806,12 @@ async function generateThumbnailsRun(videos, dirPath, options) {
           height,
           fps,
           compatible: detectCompatibility(containerFormat, videoCodec, video.path),
-          ...(metadataProbeSucceeded ? { metadataFailedAt: null, metadataFailureReason: null } : {}),
+          ...(metadataProbeSucceeded ? {
+            metadataCheckedAt: checkedAt,
+            metadataVersion: METADATA_SCHEMA_VERSION,
+            metadataFailedAt: null,
+            metadataFailureReason: null,
+          } : {}),
         });
         pendingThumbnailWrites.set(folderPath, folderUpdates);
         if (folderUpdates.size >= THUMBNAIL_DB_BATCH_SIZE) void flushThumbnailFolderWrites(folderPath);
@@ -2819,9 +2832,19 @@ async function generateThumbnailsRun(videos, dirPath, options) {
         width,
         height,
         fps,
-        ...(metadataProbeSucceeded ? { metadataFailedAt: null, metadataFailureReason: null } : {}),
+        ...(metadataProbeSucceeded ? {
+          metadataCheckedAt: checkedAt,
+          metadataVersion: METADATA_SCHEMA_VERSION,
+          metadataFailedAt: null,
+          metadataFailureReason: null,
+        } : {}),
       });
-    }, { forceRegenerate });
+      if (frameInfo?.wasPrioritized && canSendToRenderer()) {
+        const batch = readyBatch;
+        readyBatch = [];
+        sendToRenderer('thumb-ready-batch', batch);
+      }
+    }, { forceRegenerate, probeMetadataIfMissing });
   } finally {
     clearInterval(batchInterval);
     activeBatchIntervals.delete(batchInterval);
@@ -3394,7 +3417,34 @@ async function moveFileAcrossDevices(sourcePath, destPath) {
   }
 }
 
-ipcMain.handle('move-videos-to-folder', async (_event, filePaths, targetFolder) => {
+/**
+ * Resolves destination path for Move/Copy, optionally preserving relative subfolder structure
+ * under the file's loaded root directory.
+ * @param {string} filePath
+ * @param {string} resolvedTargetFolder
+ * @param {boolean} preserveSubfolders
+ * @returns {string}
+ */
+function resolveTransferDestPath(filePath, resolvedTargetFolder, preserveSubfolders) {
+  if (!preserveSubfolders) {
+    return path.join(resolvedTargetFolder, path.basename(filePath));
+  }
+  const fileDir = path.dirname(path.resolve(filePath));
+  let bestRel = '';
+  for (const root of libraryRegistry.loadedRoots()) {
+    const resolvedRoot = path.resolve(root);
+    const rel = path.relative(resolvedRoot, fileDir);
+    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+      if (!bestRel || rel.length < bestRel.length) bestRel = rel;
+    }
+  }
+  return bestRel
+    ? path.join(resolvedTargetFolder, bestRel, path.basename(filePath))
+    : path.join(resolvedTargetFolder, path.basename(filePath));
+}
+
+ipcMain.handle('move-videos-to-folder', async (_event, filePaths, targetFolder, options = {}) => {
+  const preserveSubfolders = Boolean(options?.preserveSubfolders);
   const results = [];
   if (!targetFolder || typeof targetFolder !== 'string' || !targetFolder.trim()) {
     return (Array.isArray(filePaths) ? filePaths : []).map((filePath) => ({
@@ -3440,7 +3490,10 @@ ipcMain.handle('move-videos-to-folder', async (_event, filePaths, targetFolder) 
       continue;
     }
 
-    const destPath = path.join(resolvedTargetFolder, path.basename(filePath));
+    const destPath = resolveTransferDestPath(filePath, resolvedTargetFolder, preserveSubfolders);
+    if (preserveSubfolders) {
+      await fs.mkdir(path.dirname(destPath), { recursive: true });
+    }
     if (path.resolve(destPath) === path.resolve(realPath)) {
       results.push({
         path: filePath,
@@ -3508,7 +3561,8 @@ ipcMain.handle('move-videos-to-folder', async (_event, filePaths, targetFolder) 
   return results;
 });
 
-ipcMain.handle('copy-videos-to-folder', async (_event, filePaths, targetFolder) => {
+ipcMain.handle('copy-videos-to-folder', async (_event, filePaths, targetFolder, options = {}) => {
+  const preserveSubfolders = Boolean(options?.preserveSubfolders);
   const results = [];
   if (!targetFolder || typeof targetFolder !== 'string' || !targetFolder.trim()) {
     return (Array.isArray(filePaths) ? filePaths : []).map((filePath) => ({
@@ -3554,7 +3608,10 @@ ipcMain.handle('copy-videos-to-folder', async (_event, filePaths, targetFolder) 
       continue;
     }
 
-    const destPath = path.join(resolvedTargetFolder, path.basename(filePath));
+    const destPath = resolveTransferDestPath(filePath, resolvedTargetFolder, preserveSubfolders);
+    if (preserveSubfolders) {
+      await fs.mkdir(path.dirname(destPath), { recursive: true });
+    }
     if (path.resolve(destPath) === path.resolve(realPath)) {
       results.push({
         path: filePath,
@@ -3803,6 +3860,107 @@ ipcMain.handle('batch-rename-files', async (_event, items) => {
     })),
     conflicts: [],
   };
+});
+
+ipcMain.handle('rename-folder', async (_event, folderPath, newFolderNameInput, affectedItems = []) => {
+  const loadedRoots = Array.from(libraryRegistry.loadedRoots());
+  if (!folderPath || typeof folderPath !== 'string' || !await isPathWithinAnyDir(folderPath, loadedRoots)) {
+    return { ok: false, error: 'Folder is outside the loaded directory scope.' };
+  }
+  if (loadedRoots.some((root) => pathKey(root) === pathKey(folderPath))) {
+    return { ok: false, error: 'Cannot rename a loaded root folder directly.' };
+  }
+
+  const rawName = typeof newFolderNameInput === 'string' ? newFolderNameInput.trim() : '';
+  if (!rawName || rawName === '.' || rawName === '..' || /[<>:"/\\|?*\x00-\x1F]/.test(rawName)) {
+    return { ok: false, error: 'Invalid folder name. Avoid slashes or reserved characters.' };
+  }
+
+  const parentDir = path.dirname(folderPath);
+  const newFolderPath = path.join(parentDir, rawName);
+  if (path.resolve(newFolderPath) === path.resolve(folderPath)) {
+    return { ok: true, oldFolderPath: folderPath, newFolderPath: folderPath, newFolderName: path.basename(folderPath), migratedItems: [] };
+  }
+
+  const isCaseOnlyRename = pathKey(newFolderPath) === pathKey(folderPath);
+  if (!isCaseOnlyRename && require('fs').existsSync(newFolderPath)) {
+    return { ok: false, error: `A folder named "${rawName}" already exists here.` };
+  }
+
+  try {
+    if (isCaseOnlyRename) {
+      const tempPath = path.join(parentDir, `.__vc_fren_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+      await fs.rename(folderPath, tempPath);
+      await fs.rename(tempPath, newFolderPath);
+    } else {
+      await fs.rename(folderPath, newFolderPath);
+    }
+
+    const cacheOptions = await getCacheOptions();
+    const migratedItems = [];
+    const itemsList = Array.isArray(affectedItems) ? affectedItems : [];
+    const oldPrefix = folderPath.endsWith(path.sep) ? folderPath : `${folderPath}${path.sep}`;
+
+    for (const item of itemsList) {
+      if (!item?.path || typeof item.path !== 'string') continue;
+      if (!item.path.toLowerCase().startsWith(oldPrefix.toLowerCase())) continue;
+      const rel = item.path.slice(folderPath.length);
+      const newPath = `${newFolderPath}${rel}`;
+      const newId = makeVideoId(newPath, Number(item.sizeBytes) || 0);
+      const newItemFolder = path.dirname(newPath);
+
+      // Migrate local cached thumbnail directory (SSD rename, zero SMB traffic!)
+      let migratedThumbs = [];
+      if (Array.isArray(item.thumbnails) && item.thumbnails.length > 0 && typeof item.thumbnails[0] === 'string') {
+        const oldThumbDir = path.dirname(item.thumbnails[0]);
+        const { thumbRootDir } = getCachePaths(newItemFolder, cacheOptions);
+        const newThumbDir = path.join(thumbRootDir, newId);
+        try {
+          if (require('fs').existsSync(oldThumbDir)) {
+            await fs.mkdir(thumbRootDir, { recursive: true });
+            if (path.resolve(oldThumbDir) !== path.resolve(newThumbDir)) {
+              if (require('fs').existsSync(newThumbDir)) {
+                await fs.rm(newThumbDir, { recursive: true, force: true }).catch(() => {});
+              }
+              await fs.rename(oldThumbDir, newThumbDir);
+            }
+            migratedThumbs = item.thumbnails.map((t) => path.join(newThumbDir, path.basename(t)));
+          }
+        } catch (thumbErr) {
+          log.warn(`[rename-folder] Could not migrate thumb dir ${oldThumbDir} -> ${newThumbDir}:`, thumbErr);
+          migratedThumbs = [];
+        }
+      }
+
+      const prevIdentity = libraryRegistry.identityFor(item.path) ?? null;
+      libraryRegistry.forget(item.path);
+      libraryRegistry.forget(newPath);
+      libraryRegistry.recordScanned([{
+        id: newId,
+        path: newPath,
+        fileIdentity: prevIdentity,
+      }], new Map());
+
+      migratedItems.push({
+        oldId: item.id,
+        newId,
+        oldPath: item.path,
+        newPath,
+        thumbnails: migratedThumbs,
+      });
+    }
+
+    return {
+      ok: true,
+      oldFolderPath: folderPath,
+      newFolderPath,
+      newFolderName: rawName,
+      migratedItems,
+    };
+  } catch (err) {
+    log.error('[rename-folder] Failed:', err);
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
 });
 
 ipcMain.handle('get-auto-concurrency', async (_event, settingsOverride) => {

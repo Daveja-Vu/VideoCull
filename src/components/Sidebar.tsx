@@ -18,6 +18,7 @@ import { runAppCommand } from '../appCommands';
 import { formatSize, formatRecentPath, isPhotoPath, MEGAPIXEL_BUCKETS, modKeyName, RESOLUTION_BUCKETS } from '../utils';
 import AppMenu, { type AppMenuItem } from './AppMenu';
 import ContextMenu from './ContextMenu';
+import ModalDialog from './ModalDialog';
 import { PRODUCT } from '../product';
 import videoCullLogo from '../assets/videocull-logo.png';
 import {
@@ -1045,6 +1046,12 @@ export default function Sidebar({
   const copyKeptVideosToFolder = useStore((s) => s.copyKeptVideosToFolder);
   const addKeptPhotosToShoot = useStore((s) => s.addKeptPhotosToShoot);
   const [isTransferringKept, setIsTransferringKept] = useState<'move' | 'copy' | null>(null);
+  const [pendingKeepTransfer, setPendingKeepTransfer] = useState<{
+    mode: 'move' | 'copy';
+    targetFolder: string;
+    subfolderCount: number;
+    preserveSubfolders: boolean;
+  } | null>(null);
   const [showKeptShootPicker, setShowKeptShootPicker] = useState(false);
   const [keptShootTarget, setKeptShootTarget] = useState<string>('__new__');
   const [keptNewShootName, setKeptNewShootName] = useState('');
@@ -1143,20 +1150,48 @@ export default function Sidebar({
   ];
   const reviewedPercent = stats.total > 0 ? Math.round(((stats.total - stats.pending) / stats.total) * 100) : 0;
   const showReview = filteredVideoCount > 0 && !duplicateGroupsMode;
-  const handleKeepTransfer = async (mode: 'move' | 'copy') => {
-    if (isTransferringKept || isScanning || isDeleting || stats.keep === 0) return;
-    const targetFolder = await window.electronAPI?.selectDirectory();
-    if (!targetFolder) return;
+  const executeKeepTransfer = async (mode: 'move' | 'copy', targetFolder: string, preserveSubfolders: boolean) => {
     setIsTransferringKept(mode);
     try {
       if (mode === 'move') {
-        await moveKeptVideosToFolder(targetFolder);
+        await moveKeptVideosToFolder(targetFolder, { preserveSubfolders });
       } else {
-        await copyKeptVideosToFolder(targetFolder);
+        await copyKeptVideosToFolder(targetFolder, { preserveSubfolders });
       }
     } finally {
       setIsTransferringKept(null);
     }
+  };
+
+  const handleKeepTransfer = async (mode: 'move' | 'copy') => {
+    if (isTransferringKept || isScanning || isDeleting || stats.keep === 0) return;
+    const targetFolder = await window.electronAPI?.selectDirectory();
+    if (!targetFolder) return;
+
+    const state = useStore.getState();
+    const roots = (state.directories.length > 0 ? state.directories : (state.directory ? [state.directory] : []))
+      .map((r) => r.replace(/[\\/]+$/, '').toLowerCase());
+    const subfolders = new Set<string>();
+    for (const v of state.videos) {
+      if (v.status !== 'keep') continue;
+      const lastSep = Math.max(v.path.lastIndexOf('/'), v.path.lastIndexOf('\\'));
+      const parent = (lastSep > 0 ? v.path.slice(0, lastSep) : '').replace(/[\\/]+$/, '').toLowerCase();
+      if (parent && !roots.includes(parent)) {
+        subfolders.add(parent);
+      }
+    }
+
+    if (subfolders.size > 0) {
+      setPendingKeepTransfer({
+        mode,
+        targetFolder,
+        subfolderCount: subfolders.size,
+        preserveSubfolders: true,
+      });
+      return;
+    }
+
+    await executeKeepTransfer(mode, targetFolder, false);
   };
 
   const keptPhotoCount = useStore((s) => s.videos.reduce((count, v) => (v.status === 'keep' && isPhotoPath(v.path) ? count + 1 : count), 0));
@@ -1897,6 +1932,71 @@ export default function Sidebar({
           ) : deleteCard}
         </div>
       </div>
+
+      <ModalDialog
+        open={pendingKeepTransfer !== null}
+        onClose={() => { if (!isTransferringKept) setPendingKeepTransfer(null); }}
+        ariaLabelledBy="keep-transfer-modal-title"
+        className="dialog-window send-queue-modal"
+      >
+        <div className="dialog-header">
+          <h2 id="keep-transfer-modal-title">
+            {pendingKeepTransfer?.mode === 'move' ? 'Move' : 'Copy'} {stats.keep} Kept {stats.keep === 1 ? 'Item' : 'Items'}
+          </h2>
+          <button
+            type="button"
+            className="dialog-close-btn"
+            onClick={() => { if (!isTransferringKept) setPendingKeepTransfer(null); }}
+            aria-label="Close"
+          >
+            <X size={16} />
+          </button>
+        </div>
+        <div className="send-queue-body">
+          <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', wordBreak: 'break-all' }}>
+            Destination: <strong style={{ color: 'var(--text-primary)' }}>{pendingKeepTransfer?.targetFolder}</strong>
+          </div>
+          <label className="proc-bulk-checkbox" style={{ marginTop: 6 }}>
+            <input
+              type="checkbox"
+              checked={Boolean(pendingKeepTransfer?.preserveSubfolders)}
+              disabled={Boolean(isTransferringKept)}
+              onChange={(e) => setPendingKeepTransfer((prev) => prev ? { ...prev, preserveSubfolders: e.target.checked } : null)}
+            />
+            <span>
+              Preserve subfolder structure ({pendingKeepTransfer?.subfolderCount ?? 0} {(pendingKeepTransfer?.subfolderCount ?? 0) === 1 ? 'subfolder' : 'subfolders'})
+            </span>
+          </label>
+          <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+            {pendingKeepTransfer?.preserveSubfolders
+              ? 'Creates matching subfolder names inside the destination folder.'
+              : 'Places all kept files directly into the destination folder.'}
+          </div>
+          <div className="send-queue-footer">
+            <button
+              type="button"
+              className="btn btn-ghost"
+              disabled={Boolean(isTransferringKept)}
+              onClick={() => setPendingKeepTransfer(null)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={Boolean(isTransferringKept)}
+              onClick={() => {
+                if (!pendingKeepTransfer) return;
+                const { mode, targetFolder, preserveSubfolders } = pendingKeepTransfer;
+                setPendingKeepTransfer(null);
+                void executeKeepTransfer(mode, targetFolder, preserveSubfolders);
+              }}
+            >
+              {pendingKeepTransfer?.mode === 'move' ? 'Move' : 'Copy'} {stats.keep} {stats.keep === 1 ? 'Item' : 'Items'}
+            </button>
+          </div>
+        </div>
+      </ModalDialog>
     </aside>
   );
 }

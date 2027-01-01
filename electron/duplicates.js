@@ -1387,7 +1387,7 @@ function summariseGroupPairs(pairs, videos, settings) {
       ? 'Identical files'
       : matchType === 'mixed'
         ? `Identical files and ${sameContent}`
-        : `S${sameContent.slice(1)}`,
+        : `${sameContent[0].toUpperCase()}${sameContent.slice(1)}`,
   };
 }
 

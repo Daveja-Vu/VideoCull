@@ -130,6 +130,7 @@ export function buildReviewVideoMenu(actions: {
 export function buildFolderHeaderMenu(actions: {
   onReviewFolder: Action;
   onFilterToFolder: Action;
+  onRenameFolder?: Action;
   onRevealFolder: Action;
   onCopyFolderPath: Action;
   onMarkKeep: Action;
@@ -138,18 +139,24 @@ export function buildFolderHeaderMenu(actions: {
   onResetEverything: Action;
   onRegenerateThumbnails: Action;
 }): ContextMenuItem[] {
-  return [
+  const items: ContextMenuItem[] = [
     { key: 'review', label: 'Review this folder', onSelect: actions.onReviewFolder },
     { key: 'filter', label: 'Filter to this folder', onSelect: actions.onFilterToFolder },
+  ];
+  if (actions.onRenameFolder) {
+    items.push({ key: 'rename-folder', label: 'Rename folder…', onSelect: actions.onRenameFolder });
+  }
+  items.push(
     { key: 'reveal', label: `Reveal folder in ${fileManagerName()}`, onSelect: actions.onRevealFolder },
     { key: 'copy', label: 'Copy folder path', onSelect: actions.onCopyFolderPath, tone: 'secondary' },
     separator('sep-main'),
     { key: 'keep', label: 'Mark all in folder as Keep', onSelect: actions.onMarkKeep },
     { key: 'delete', label: 'Mark all in folder as Delete', onSelect: actions.onMarkDelete, tone: 'danger' },
-    { key: 'reset', label: 'Reset status of all videos in folder', title: 'Sets the status to Pending', onSelect: actions.onResetPending, tone: 'secondary' },
-    { key: 'reset-everything', label: 'Reset everything for all videos in folder', title: RESET_EVERYTHING_HINT, onSelect: actions.onResetEverything, tone: 'danger' },
+    { key: 'reset', label: 'Reset status of all items in folder', title: 'Sets the status to Pending', onSelect: actions.onResetPending, tone: 'secondary' },
+    { key: 'reset-everything', label: 'Reset everything for all items in folder', title: RESET_EVERYTHING_HINT, onSelect: actions.onResetEverything, tone: 'danger' },
     { key: 'thumbs', label: 'Regenerate thumbnails and metadata for folder', onSelect: actions.onRegenerateThumbnails },
-  ];
+  );
+  return items;
 }
 
 export function buildRecentFolderMenu(args: {

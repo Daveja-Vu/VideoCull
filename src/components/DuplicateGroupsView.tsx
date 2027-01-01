@@ -550,23 +550,35 @@ const DuplicateGroupHeaderPanel = memo(function DuplicateGroupHeaderPanel({
           >
             {groupView.group.similarity.toFixed(1)}%
           </strong>
-          <em className="duplicate-group-fact">{groupView.groupSize} videos</em>
+          <em className="duplicate-group-fact">
+            {groupView.groupSize}{' '}
+            {groupView.videos.length > 0 && groupView.videos.every((v) => isPhotoPath(v.path))
+              ? (groupView.groupSize === 1 ? 'photo' : 'photos')
+              : groupView.videos.some((v) => isPhotoPath(v.path))
+                ? (groupView.groupSize === 1 ? 'item' : 'items')
+                : (groupView.groupSize === 1 ? 'video' : 'videos')}
+          </em>
           <em className="duplicate-group-fact">{formatSize(groupView.totalSize)}</em>
           {warnings.map((warning) => (
             <span key={warning} className="duplicate-match-badge low-confidence">{warning}</span>
           ))}
           {/* Only the description gives way when the header is narrow; the full text is in the tooltip. */}
-          <span className="duplicate-group-notes" title={[groupView.group.reason, ...notes].join(' · ')}>
-            <em>{groupView.group.reason}</em>
-            {notes.map((note) => <em key={note}>{note}</em>)}
-          </span>
+          {(() => {
+            const cleanReason = groupView.group.reason?.replace(/^Satching photo content/, 'Matching photo content') ?? '';
+            return (
+              <span className="duplicate-group-notes" title={[cleanReason, ...notes].join(' · ')}>
+                <em>{cleanReason}</em>
+                {notes.map((note) => <em key={note}>{note}</em>)}
+              </span>
+            );
+          })()}
         </div>
         <div className="duplicate-group-actions">
           {groupView.videos.length >= 2 && (
             <button
               className="duplicate-group-action-btn"
               onClick={handleCompareGroup}
-              title="Compare videos in this group side by side"
+              title="Compare items in this group side by side"
             >
               <Columns2 size={13} />
               Compare
@@ -575,7 +587,7 @@ const DuplicateGroupHeaderPanel = memo(function DuplicateGroupHeaderPanel({
           <button
             className="duplicate-group-action-btn select"
             onClick={() => onSelectSuggestedDeletions(groupView)}
-            title="Select the suggested non-keeper videos in this group"
+            title="Select the suggested non-keeper items in this group"
           >
             <Trash2 size={13} />
             Select for deletion
@@ -1394,19 +1406,33 @@ function DuplicateGroupsView({
     videosById,
   ]);
 
+  const visibleMediaNoun = useMemo(() => {
+    let hasPhoto = false;
+    let hasVideo = false;
+    for (const gv of visibleGroupViews) {
+      for (const v of gv.videos) {
+        if (isPhotoPath(v.path)) hasPhoto = true;
+        else hasVideo = true;
+        if (hasPhoto && hasVideo) return visibleVideoCount === 1 ? 'item' : 'items';
+      }
+    }
+    if (hasPhoto) return visibleVideoCount === 1 ? 'photo' : 'photos';
+    return visibleVideoCount === 1 ? 'video' : 'videos';
+  }, [visibleGroupViews, visibleVideoCount]);
+
   const renderToolbar = () => (
     <div className="duplicate-toolbar">
       <div>
         <h2>Duplicates</h2>
         <span>
-          {visibleGroupViews.length} / {activeGroups.length} groups / {visibleVideoCount} videos
+          {visibleGroupViews.length} / {activeGroups.length} groups / {visibleVideoCount} {visibleMediaNoun}
         </span>
       </div>
       <div className="duplicate-toolbar-actions">
         <button
           className="duplicate-action-btn secondary"
           onClick={selectSuggestedDuplicates}
-          title="Select the suggested non-keeper videos in the visible groups. Files are not deleted until you confirm batch deletion."
+          title="Select the suggested non-keeper items in the visible groups. Files are not deleted until you confirm batch deletion."
         >
           Select suggested deletions
         </button>
@@ -1422,7 +1448,7 @@ function DuplicateGroupsView({
           className="duplicate-action-btn secondary"
           onClick={dismissSelectedPair}
           disabled={!selectedPair}
-          title={selectedPair ? 'Mark the selected pair as not a match' : 'Select exactly two videos in the same group'}
+          title={selectedPair ? 'Mark the selected pair as not a match' : 'Select exactly two items in the same group'}
         >
           <Ban size={14} />
           Not a match

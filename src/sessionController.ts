@@ -459,53 +459,39 @@ export function createSessionController(callbacks: SessionControllerCallbacks) {
 
     async function processLoadedVideos(groups: Array<{ dirPath: string; videos: Video[] }>) {
       const groupVideos = groups.flatMap((group) => group.videos);
+      const orderByDisplayOrder = (items: Video[]): Video[] => {
+        const displayList = useStore.getState().filteredVideos;
+        if (!displayList.length || items.length <= 1) return items;
+        const rankById = new Map<string, number>();
+        for (let i = 0; i < displayList.length; i += 1) {
+          rankById.set(displayList[i]!.id, i);
+        }
+        return items.slice().sort((a, b) => {
+          const ra = rankById.get(a.id);
+          const rb = rankById.get(b.id);
+          if (ra !== undefined && rb !== undefined) return ra - rb;
+          if (ra !== undefined) return -1;
+          if (rb !== undefined) return 1;
+          return 0;
+        });
+      };
+
       const needsThumbnails = (v: Video) => (
         !hasRecentMetadataFailure(v) &&
         (!v.thumbnails || thumbnailSetIncomplete(v.thumbnails.length, expectedThumbCount(v)))
       );
-      const metadataTasks = groupVideos.filter(needsMetadataRefresh);
-      if (metadataTasks.length > 0) {
-        if (scanId !== scanIdCounter) return;
-        let completedTasks = 0;
-        genProgressBase = 0;
-        genProgressTotal = metadataTasks.length;
-        genProgressPhase = 'metadata';
-        useStore.getState().setIsGenerating(true);
-        useStore.getState().setGenProgress({ current: 0, total: metadataTasks.length, phase: 'metadata' });
-        for (const group of groups) {
-          if (scanId !== scanIdCounter) return;
-          const needMetadata = group.videos.filter(needsMetadataRefresh);
-          if (needMetadata.length === 0) continue;
-          genProgressBase = completedTasks;
-          await window.electronAPI.processMetadata(needMetadata.map(toMediaProbeInput), group.dirPath);
-          completedTasks += needMetadata.length;
-          if (scanId === scanIdCounter) {
-            useStore.getState().setGenProgress({ current: completedTasks, total: metadataTasks.length, phase: 'metadata' });
-          }
-        }
-      }
-      if (scanId !== scanIdCounter) return;
+
       const scannedVideoIds = new Set(groupVideos.map((video) => video.id));
-      const videosAfterMetadata = useStore.getState().videos;
-      const unreadableCount = videosAfterMetadata.filter((video) => scannedVideoIds.has(video.id) && hasRecentMetadataFailure(video)).length;
-      if (unreadableCount > 0 && scanId === scanIdCounter) {
-        useStore.getState().pushToast({
-          title: 'Some videos could not be read',
-          detail: `No new previews for ${unreadableCount} ${unreadableCount === 1 ? 'video' : 'videos'}. To try again, use Regenerate Thumbnails and Metadata.`,
-          kind: 'warning',
-          dedupeKey: `scan-unreadable:${dirPaths.join('|')}`,
-          durationMs: 8000,
-        });
-      }
-      const thumbnailTasks = videosAfterMetadata.filter((video) => (
-        scannedVideoIds.has(video.id) && needsThumbnails(video)
-      ));
-      if (metadataTasks.length > 0 && thumbnailTasks.length === 0 && scanId === scanIdCounter) {
-        useStore.getState().setIsGenerating(false);
-      }
+
+      // Unified viewport-prioritized pass: any item that needs thumbnails gets BOTH metadata
+      // probing and thumbnail generation in a single pass per item, so scrolling anywhere in
+      // a 10,000+ file SMB folder immediately populates visible cards in 1-2 seconds instead
+      // of waiting behind a full-folder metadata-only wall.
+      const thumbnailTasks = orderByDisplayOrder(groupVideos.filter(needsThumbnails));
+      const thumbnailTaskIds = new Set(thumbnailTasks.map((v) => v.id));
+
       if (thumbnailTasks.length > 0) {
         if (scanId !== scanIdCounter) return;
-        const thumbnailTaskIds = new Set(thumbnailTasks.map((v) => v.id));
         const rebuiltCount = thumbnailTasks.filter((v) => (v.thumbnails?.length ?? 0) > 0).length;
         const createdCount = thumbnailTasks.length - rebuiltCount;
         let completedTasks = 0;
@@ -514,18 +500,17 @@ export function createSessionController(callbacks: SessionControllerCallbacks) {
         genProgressPhase = 'thumbnails';
         useStore.getState().setIsGenerating(true);
         useStore.getState().setGenProgress({ current: 0, total: thumbnailTasks.length, phase: 'thumbnails' });
-        const groupsAfterMetadata = groupVideosByLoadedRoot(thumbnailTasks, dirPaths, dirPaths[0] ?? null);
-        for (const [root, videosForRoot] of groupsAfterMetadata) {
+        const groupsForThumbs = groupVideosByLoadedRoot(thumbnailTasks, dirPaths, dirPaths[0] ?? null);
+        for (const [root, videosForRoot] of groupsForThumbs) {
           if (scanId !== scanIdCounter) return;
           genProgressBase = completedTasks;
-          await window.electronAPI.generateThumbnails(videosForRoot, root);
+          await window.electronAPI.generateThumbnails(videosForRoot, root, { probeMetadataIfMissing: true });
           completedTasks += videosForRoot.length;
           if (scanId === scanIdCounter) {
             useStore.getState().setGenProgress({ current: completedTasks, total: thumbnailTasks.length, phase: 'thumbnails' });
           }
         }
         if (scanId === scanIdCounter) {
-          useStore.getState().setIsGenerating(false);
           const currentVideos = useStore.getState().videos;
           const stillIncomplete = currentVideos.filter((v) => (
             thumbnailTaskIds.has(v.id) &&
@@ -534,7 +519,7 @@ export function createSessionController(callbacks: SessionControllerCallbacks) {
           useStore.getState().pushToast(stillIncomplete > 0
             ? {
               title: 'Some thumbnails failed',
-              detail: `${stillIncomplete} ${stillIncomplete === 1 ? 'video still has' : 'videos still have'} fewer than ${thumbsPerVideo} frames.`,
+              detail: `${stillIncomplete} ${stillIncomplete === 1 ? 'item still has' : 'items still have'} fewer than ${thumbsPerVideo} frames.`,
               kind: 'warning',
               dedupeKey: `thumbs-incomplete:${dirPaths.join('|')}`,
             }
@@ -544,6 +529,49 @@ export function createSessionController(callbacks: SessionControllerCallbacks) {
               kind: 'success',
               dedupeKey: `thumbs-updated:${dirPaths.join('|')}`,
             });
+        }
+      }
+
+      if (scanId !== scanIdCounter) return;
+      // Only items that ALREADY had valid thumbnails on disk (and still need a metadata refresh)
+      // run through the standalone metadata pass.
+      const videosAfterThumbs = useStore.getState().videos;
+      const metadataOnlyTasks = orderByDisplayOrder(
+        videosAfterThumbs.filter((video) => (
+          scannedVideoIds.has(video.id) && !thumbnailTaskIds.has(video.id) && needsMetadataRefresh(video)
+        ))
+      );
+      if (metadataOnlyTasks.length > 0) {
+        let completedTasks = 0;
+        genProgressBase = 0;
+        genProgressTotal = metadataOnlyTasks.length;
+        genProgressPhase = 'metadata';
+        useStore.getState().setIsGenerating(true);
+        useStore.getState().setGenProgress({ current: 0, total: metadataOnlyTasks.length, phase: 'metadata' });
+        const metaByRoot = groupVideosByLoadedRoot(metadataOnlyTasks, dirPaths, dirPaths[0] ?? null);
+        for (const [root, videosForRoot] of metaByRoot) {
+          if (scanId !== scanIdCounter) return;
+          genProgressBase = completedTasks;
+          await window.electronAPI.processMetadata(videosForRoot.map(toMediaProbeInput), root);
+          completedTasks += videosForRoot.length;
+          if (scanId === scanIdCounter) {
+            useStore.getState().setGenProgress({ current: completedTasks, total: metadataOnlyTasks.length, phase: 'metadata' });
+          }
+        }
+      }
+
+      if (scanId === scanIdCounter) {
+        useStore.getState().setIsGenerating(false);
+        const videosAfterAll = useStore.getState().videos;
+        const unreadableCount = videosAfterAll.filter((video) => scannedVideoIds.has(video.id) && hasRecentMetadataFailure(video)).length;
+        if (unreadableCount > 0) {
+          useStore.getState().pushToast({
+            title: 'Some items could not be read',
+            detail: `No new previews for ${unreadableCount} ${unreadableCount === 1 ? 'item' : 'items'}. To try again, use Regenerate Thumbnails and Metadata.`,
+            kind: 'warning',
+            dedupeKey: `scan-unreadable:${dirPaths.join('|')}`,
+            durationMs: 8000,
+          });
         }
       }
     }

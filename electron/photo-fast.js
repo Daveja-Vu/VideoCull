@@ -375,9 +375,73 @@ async function generatePhotoThumbnailFast(filePath, outputPath, options = {}) {
   }
 }
 
+const MAX_SINGLE_READ_PHOTO_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Single-read fast path for web-native photos: reads the file once into memory,
+ * extracts dimensions + EXIF metadata from that buffer, and (when EXIF orientation === 1)
+ * decodes/resizes the thumbnail with nativeImage.createFromBuffer — cutting 3 SMB opens down to 1.
+ * Returns `{ header, thumbGenerated }` so callers can still reuse `header` even if FFmpeg is needed
+ * for rotated JPEGs or unsupported formats.
+ */
+async function probeAndGeneratePhotoThumbnailFast(filePath, outputPath, options = {}) {
+  const ext = path.extname(String(filePath || '')).toLowerCase();
+  if (!NATIVE_IMAGE_THUMB_EXTS.has(ext)) {
+    return { header: null, thumbGenerated: false };
+  }
+
+  let buf;
+  try {
+    const stat = await fs.stat(filePath);
+    if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_SINGLE_READ_PHOTO_BYTES) {
+      return { header: null, thumbGenerated: false };
+    }
+    buf = await fs.readFile(filePath);
+  } catch {
+    return { header: null, thumbGenerated: false };
+  }
+
+  const header = parsePhotoHeader(buf, ext);
+  if ((ext === '.jpg' || ext === '.jpeg') && (!header || header.orientation !== 1)) {
+    return { header, thumbGenerated: false };
+  }
+
+  const nativeImage = options.nativeImage ?? getElectronNativeImage();
+  if (!nativeImage || typeof nativeImage.createFromBuffer !== 'function') {
+    return { header, thumbGenerated: false };
+  }
+
+  try {
+    const img = nativeImage.createFromBuffer(buf);
+    if (!img || img.isEmpty()) return { header, thumbGenerated: false };
+    const size = img.getSize();
+    if (!size || size.width <= 0 || size.height <= 0) return { header, thumbGenerated: false };
+
+    const maxWidth = options.maxWidth ?? PHOTO_THUMB_MAX_WIDTH;
+    const outputImage = size.width > maxWidth
+      ? img.resize({ width: maxWidth, quality: 'good' })
+      : img;
+    const jpegBuffer = outputImage.toJPEG(options.quality ?? PHOTO_THUMB_JPEG_QUALITY);
+    if (!jpegBuffer || jpegBuffer.length === 0) return { header, thumbGenerated: false };
+
+    await fs.writeFile(outputPath, jpegBuffer);
+    const resolvedHeader = header || {
+      width: size.width,
+      height: size.height,
+      orientation: 1,
+      creationTime: null,
+      format: ext.replace(/^\./, '').toUpperCase().replace('JPG', 'JPEG'),
+    };
+    return { header: resolvedHeader, thumbGenerated: true };
+  } catch {
+    return { header, thumbGenerated: false };
+  }
+}
+
 module.exports = {
   probePhotoFast,
   generatePhotoThumbnailFast,
+  probeAndGeneratePhotoThumbnailFast,
   __test: {
     parsePhotoHeader,
     parseJpegHeader,
