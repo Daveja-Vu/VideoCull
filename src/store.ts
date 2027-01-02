@@ -1082,6 +1082,7 @@ const useStore = create<VideoStore>((set, get) => ({
   toasts: [],
 
   unreachableFolders: new Set(),
+  openSessions: [],
 
   // ── Actions ──
   setDirectory: async (dir: string | null) => {
@@ -1095,8 +1096,13 @@ const useStore = create<VideoStore>((set, get) => ({
     sessionChangeCount += 1;
     const settings = { ...get().settings, lastSession: null };
     saveSettingsQuietly(settings);
+    const closingDirs = get().directories;
+    const nextOpenSessions = closingDirs.length > 0
+      ? get().openSessions.filter((s) => !sameSessionFolders(s.folders, closingDirs))
+      : get().openSessions;
     set({
       settings,
+      openSessions: nextOpenSessions,
       directory: null,
       directories: [],
       videos: [],
@@ -1121,11 +1127,8 @@ const useStore = create<VideoStore>((set, get) => ({
       partialClipsMode: false,
       duplicateProgress: null,
       shootGroupsMode: false,
-  processingQueueMode: false,
-  processingQueue: null,
-  processingProfiles: [],
-  processingSettings: null,
-  sendToQueueVideos: null,
+      processingQueueMode: false,
+      sendToQueueVideos: null,
       shootGroups: [],
       shootUngroupedIds: [],
       shootGroupingProgress: null,
@@ -1159,11 +1162,22 @@ const useStore = create<VideoStore>((set, get) => ({
     // Folders that could not be opened stay in the saved session, so a drive that comes back is not lost.
     const settings = withSession(get().settings, { ...session, folders: uniqueDirectories(session.folders) });
     saveSettingsQuietly(settings);
+    const openedEntry: SavedSession = { folders: nextDirs, includeSubfolders: session.includeSubfolders };
+    const prevOpenSessions = get().openSessions;
+    const existingOpenIdx = prevOpenSessions.findIndex(
+      (s) => sameSessionFolders(s.folders, nextDirs) || sameSessionFolders(s.folders, session.folders),
+    );
+    const nextOpenSessions = nextDirs.length === 0
+      ? prevOpenSessions
+      : existingOpenIdx >= 0
+        ? prevOpenSessions.map((s, idx) => (idx === existingOpenIdx ? openedEntry : s))
+        : [...prevOpenSessions, openedEntry];
     set({
       directory: nextDirs[0] ?? null,
       directories: nextDirs,
       includeSubfolders: session.includeSubfolders,
       settings,
+      openSessions: nextOpenSessions,
       searchQuery: '',
       folderFilter: null,
       resolutionFilter: [],
@@ -1181,11 +1195,8 @@ const useStore = create<VideoStore>((set, get) => ({
       partialClipsMode: false,
       duplicateProgress: null,
       shootGroupsMode: false,
-  processingQueueMode: false,
-  processingQueue: null,
-  processingProfiles: [],
-  processingSettings: null,
-  sendToQueueVideos: null,
+      processingQueueMode: false,
+      sendToQueueVideos: null,
       shootGroups: [],
       shootUngroupedIds: [],
       shootGroupingProgress: null,
@@ -1228,6 +1239,13 @@ const useStore = create<VideoStore>((set, get) => ({
     return true;
   },
 
+  removeOpenSession: (folders: string[]) => {
+    if (folders.length === 0) return;
+    set((state) => ({
+      openSessions: state.openSessions.filter((s) => !sameSessionFolders(s.folders, folders)),
+    }));
+  },
+
   markFolderReachability: (reachable: string[], missing: string[]) => {
     const current = get().unreachableFolders;
     const next = new Set(current);
@@ -1240,11 +1258,19 @@ const useStore = create<VideoStore>((set, get) => ({
   addDirectory: (dir: string) => {
     const state = get();
     const nextDirs = uniqueDirectories([...state.directories, dir]);
-    const settings = withSession(state.settings, { folders: nextDirs, includeSubfolders: state.includeSubfolders }, state.directories);
+    const nextEntry: SavedSession = { folders: nextDirs, includeSubfolders: state.includeSubfolders };
+    const settings = withSession(state.settings, nextEntry, state.directories);
+    const nextOpenSessions = state.openSessions
+      .filter((s) => !sameSessionFolders(s.folders, nextDirs) || sameSessionFolders(s.folders, state.directories))
+      .map((s) => (sameSessionFolders(s.folders, state.directories) ? nextEntry : s));
+    if (!nextOpenSessions.some((s) => sameSessionFolders(s.folders, nextDirs))) {
+      nextOpenSessions.push(nextEntry);
+    }
     set({
       directory: nextDirs[0] ?? null,
       directories: nextDirs,
       settings,
+      openSessions: nextOpenSessions,
       folderFilter: null,
       reviewIndex: 0,
     });
@@ -1265,11 +1291,18 @@ const useStore = create<VideoStore>((set, get) => ({
     const state = get();
     const nextDirs = state.directories.filter((root) => root !== dir);
     if (nextDirs.length === state.directories.length || nextDirs.length === 0) return;
-    const settings = withSession(state.settings, { folders: nextDirs, includeSubfolders: state.includeSubfolders }, state.directories);
+    const nextEntry: SavedSession = { folders: nextDirs, includeSubfolders: state.includeSubfolders };
+    const settings = withSession(state.settings, nextEntry, state.directories);
+    const nextOpenSessions = state.openSessions
+      .filter((s) => !sameSessionFolders(s.folders, nextDirs) || sameSessionFolders(s.folders, state.directories))
+      .map((s) => (sameSessionFolders(s.folders, state.directories) ? nextEntry : s));
+    if (!nextOpenSessions.some((s) => sameSessionFolders(s.folders, nextDirs))) {
+      nextOpenSessions.push(nextEntry);
+    }
     if (unloaded) {
       // The folder list changes before the videos leave, so the grid can tell they left with their
       // folder and keep the videos in view where they are.
-      set({ directory: nextDirs[0], directories: nextDirs, settings });
+      set({ directory: nextDirs[0], directories: nextDirs, settings, openSessions: nextOpenSessions });
       get().removeDeletedVideos(state.videos.filter((video) => isPathInsideRoot(video.path, dir)).map((video) => video.path));
       if (state.folderFilter && isPathInsideRoot(state.folderFilter.path, dir)) get().setFolderFilter(null);
       saveSettingsQuietly(settings);
@@ -1279,6 +1312,7 @@ const useStore = create<VideoStore>((set, get) => ({
       directory: nextDirs[0],
       directories: nextDirs,
       settings,
+      openSessions: nextOpenSessions,
       folderFilter: null,
       reviewMode: false,
       reviewIndex: 0,
@@ -1312,13 +1346,16 @@ const useStore = create<VideoStore>((set, get) => ({
   },
 
   setIncludeSubfolders: (val: boolean) => {
-    const { directories, settings } = get();
+    const { directories, settings, openSessions } = get();
     if (directories.length === 0) {
       set({ includeSubfolders: val });
       return;
     }
     const nextSettings = withSession(settings, { folders: directories, includeSubfolders: val });
-    set({ includeSubfolders: val, settings: nextSettings });
+    const nextOpenSessions = openSessions.map((s) => (
+      sameSessionFolders(s.folders, directories) ? { ...s, includeSubfolders: val } : s
+    ));
+    set({ includeSubfolders: val, settings: nextSettings, openSessions: nextOpenSessions });
     saveSettingsQuietly(nextSettings);
   },
 

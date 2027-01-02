@@ -947,6 +947,7 @@ export function createSessionController(callbacks: SessionControllerCallbacks) {
     scanIdCounter += 1;
     duplicateRunIdCounter += 1;
     const state = useStore.getState();
+    const closingDirs = state.directories;
     state.clearQueuedActions();
     callbacks.onClearQueueConfirm();
     state.setDeleteStagingOpen(false);
@@ -955,6 +956,34 @@ export function createSessionController(callbacks: SessionControllerCallbacks) {
     state.setIsGenerating(false);
     state.setScanProgress({ found: 0, currentFile: '' });
     state.setGenProgress({ current: 0, total: 0 });
+    state.removeOpenSession(closingDirs);
+    const remainingOpen = useStore.getState().openSessions;
+    const nextOpen = remainingOpen.length > 0 ? remainingOpen[remainingOpen.length - 1] : null;
+    if (nextOpen) {
+      const nextLabel = nextOpen.folders.length > 1
+        ? `${nextOpen.folders[0]?.split(/[\\/]/).filter(Boolean).pop() ?? nextOpen.folders[0]} + ${nextOpen.folders.length - 1} more`
+        : (nextOpen.folders[0]?.split(/[\\/]/).filter(Boolean).pop() ?? nextOpen.folders[0] ?? 'previous session');
+      void (async () => {
+        try {
+          await window.electronAPI?.cancelGeneration();
+          await window.electronAPI?.cancelDuplicateDetection();
+          const switched = await useStore.getState().reopenSession(nextOpen);
+          if (!switched) {
+            useStore.getState().removeOpenSession(nextOpen.folders);
+            await useStore.getState().setDirectory(null);
+            await window.electronAPI?.resetLoadedDirectories();
+          }
+        } catch (err) {
+          console.warn('[app] Failed to switch to remaining open session:', err);
+        }
+      })();
+      state.pushToast({
+        title: 'Session closed',
+        detail: `Switched to ${nextLabel}.`,
+        kind: 'info',
+      });
+      return;
+    }
     void (async () => {
       try {
         await useStore.getState().setDirectory(null);

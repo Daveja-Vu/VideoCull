@@ -4,6 +4,18 @@ All notable changes to VideoCull will be documented here.
 
 ## [Unreleased]
 
+## [2.8.1-photo.6.1] - 2027-01-02
+
+### Added & Improved — Multi-Session & Processing Queue Workflow
+- **Skip Already-Queued Videos in Send to Queue:**
+  - `SendToQueueModal` now detects full-video jobs already in the Processing Queue (`queued`, `running`, `paused`, or `completed` and not discarded) and defaults **Skip already in queue (N)** to checked, so clicking **Encode** from the sidebar after marking additional videos as Keep only queues the newly added videos (uncheck to intentionally re-queue with another profile).
+  - Updated the sidebar **Encode** button tooltip to show how many kept videos are new vs. already queued.
+- **Open Sessions Switcher in Folder Pulldown:**
+  - Opening another folder now keeps the previous session in an **Open Sessions** list at the top of the folder pulldown (with a subtle count pill when 2+ sessions are open) so you can switch back and forth in one click without using History.
+  - **Add Folder to Session** and **Remove from Session** continue to update the active session in place; **Close Session** removes the current session from the open list and switches to the next open session if one remains.
+- **Global Processing Queue Across Folder Switches:**
+  - Switching folders no longer clears the renderer's cached `processingQueue`, `processingProfiles`, or `processingSettings`, keeping the Queue badge and live queue state visible while multitasking across separate folders.
+
 ## [2.8.1-photo.6] - 2026-12-31
 
 ### Added — Viewport-Prioritized Thumbnails, Collapsible Folders & Folder Rename

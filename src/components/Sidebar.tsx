@@ -19,6 +19,7 @@ import { formatSize, formatRecentPath, isPhotoPath, MEGAPIXEL_BUCKETS, modKeyNam
 import AppMenu, { type AppMenuItem } from './AppMenu';
 import ContextMenu from './ContextMenu';
 import ModalDialog from './ModalDialog';
+import { getQueuedSourcePaths, normalizeQueuePath } from './SendToQueueModal';
 import { PRODUCT } from '../product';
 import videoCullLogo from '../assets/videocull-logo.png';
 import {
@@ -1006,6 +1007,7 @@ export default function Sidebar({
   const directory = useStore((s) => s.directory);
   const themeKeybind = useStore((s) => s.settings.keyToggleTheme);
   const directories = useStore((s) => s.directories);
+  const openSessions = useStore((s) => s.openSessions);
   const includeSubfolders = useStore((s) => s.includeSubfolders);
   const setIncludeSubfolders = useStore((s) => s.setIncludeSubfolders);
   const mediaMode = useStore((s) => s.mediaMode);
@@ -1038,6 +1040,20 @@ export default function Sidebar({
   const isGroupingShoots = useStore((s) => s.isGroupingShoots);
   const photoCount = useStore((s) => s.videos.reduce((count, v) => count + (isPhotoPath(v.path) ? 1 : 0), 0));
   const keptVideoCount = useStore((s) => s.videos.reduce((count, v) => count + (v.status === 'keep' && !isPhotoPath(v.path) ? 1 : 0), 0));
+  const queuedSourcePaths = useMemo(
+    () => getQueuedSourcePaths(processingQueue?.jobs),
+    [processingQueue?.jobs],
+  );
+  const newKeptVideoCount = useStore((s) => {
+    if (queuedSourcePaths.size === 0) {
+      return s.videos.reduce((count, v) => count + (v.status === 'keep' && !isPhotoPath(v.path) ? 1 : 0), 0);
+    }
+    return s.videos.reduce(
+      (count, v) => count + (v.status === 'keep' && !isPhotoPath(v.path) && !queuedSourcePaths.has(normalizeQueuePath(v.path)) ? 1 : 0),
+      0,
+    );
+  });
+  const alreadyQueuedKeptCount = keptVideoCount - newKeptVideoCount;
   const queueRemainingCount = processingQueue?.summary.remainingCount ?? 0;
   const queueTotalCount = processingQueue?.summary.totalCount ?? 0;
 
@@ -1104,7 +1120,30 @@ export default function Sidebar({
   const sessionName = directories.length > 1
     ? `${folderName(directories[0])} + ${directories.length - 1} more`
     : directory ? folderName(directory) : 'No folder open';
+  const openSessionItems: AppMenuItem[] = openSessions.length > 1
+    ? [
+        { type: 'heading', key: 'open-sessions-heading', label: 'Open Sessions' },
+        ...openSessions.map((session) => {
+          const isActive = sameSessionFolders(session.folders, directories);
+          const label = session.folders.length > 1
+            ? `${folderName(session.folders[0])} + ${session.folders.length - 1} more`
+            : folderName(session.folders[0] ?? '');
+          return {
+            key: `open-session:${sessionKey(session.folders)}`,
+            label,
+            title: session.folders.join('\n'),
+            checked: isActive,
+            icon: isActive ? undefined : Folder,
+            onSelect: () => {
+              if (!isActive) void useStore.getState().reopenSession(session);
+            },
+          } satisfies AppMenuItem;
+        }),
+        { type: 'separator', key: 'sep-open-sessions' },
+      ]
+    : [];
   const switcherItems: AppMenuItem[] = [
+    ...openSessionItems,
     { key: 'open', label: 'Open Another Folder...', icon: FolderOpen, detail: `${modKeyName()}+O`, onSelect: () => void handleSelectDir() },
     {
       key: 'add',
@@ -1264,8 +1303,14 @@ export default function Sidebar({
                 openSendToQueueModal(keptVideos);
               }}
               disabled={isTransferringKept !== null || isScanning || isDeleting}
-              title={`Send ${keptVideoCount} kept ${keptVideoCount === 1 ? 'video' : 'videos'} to the Processing Queue`}
-              aria-label={`Encode ${keptVideoCount} kept videos`}
+              title={alreadyQueuedKeptCount > 0
+                ? (newKeptVideoCount > 0
+                  ? `Send ${newKeptVideoCount} new kept ${newKeptVideoCount === 1 ? 'video' : 'videos'} to the Processing Queue (${alreadyQueuedKeptCount} already in queue)`
+                  : `All ${keptVideoCount} kept ${keptVideoCount === 1 ? 'video is' : 'videos are'} already in the Processing Queue`)
+                : `Send ${keptVideoCount} kept ${keptVideoCount === 1 ? 'video' : 'videos'} to the Processing Queue`}
+              aria-label={alreadyQueuedKeptCount > 0 && newKeptVideoCount > 0
+                ? `Encode ${newKeptVideoCount} new kept videos`
+                : `Encode ${keptVideoCount} kept videos`}
             >
               <ListVideo size={12} aria-hidden="true" />
               Encode
@@ -1731,6 +1776,11 @@ export default function Sidebar({
         >
           <Folder size={15} aria-hidden="true" />
           <span className="session-switcher-name">{sessionName}</span>
+          {openSessions.length > 1 && (
+            <span className="session-switcher-count" title={`${openSessions.length} open sessions`}>
+              {openSessions.length}
+            </span>
+          )}
           <ChevronDown size={14} aria-hidden="true" className={switcherAt ? 'chevron-open' : ''} />
         </button>
         <div className="session-option-row">

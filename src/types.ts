@@ -835,6 +835,8 @@ export interface VideoStore {
 
   /** `folderKey`s of recent-session folders found unreachable at startup or when opened. */
   unreachableFolders: ReadonlySet<string>;
+  /** Sessions currently open in this app run for quick switching via the folder pulldown. */
+  openSessions: SavedSession[];
 
   // Photo shoot grouping
   shootGroupsMode: boolean;
@@ -861,6 +863,8 @@ export interface VideoStore {
   openSession: (session: SavedSession, available?: string[]) => Promise<void>;
   /** Opens a saved session's reachable folders and reports the rest; false when none can be opened. */
   reopenSession: (session: SavedSession) => Promise<boolean>;
+  /** Removes a session from the open-sessions switcher list. */
+  removeOpenSession: (folders: string[]) => void;
   /** Unloads one of several loaded folders; its videos are dropped in place when nothing is running. */
   removeDirectory: (dir: string) => Promise<void>;
   /** Records which folders could and could not be reached, for the recent-session lists. */

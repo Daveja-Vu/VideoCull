@@ -1,13 +1,42 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Film, FolderOpen, AlertTriangle, Play, Settings as SettingsIcon, X, FlaskConical } from 'lucide-react';
+import { Film, FolderOpen, AlertTriangle, Info, Play, Settings as SettingsIcon, X, FlaskConical } from 'lucide-react';
 import useStore from '../store';
-import type { ProcessingDestinationMode } from '../types';
+import type { ProcessingDestinationMode, ProcessingJob } from '../types';
 import { isPhotoPath, formatSize } from '../utils';
 import ModalDialog from './ModalDialog';
 import './SendToQueueModal.css';
 
 interface SendToQueueModalProps {
   onOpenProcessingSettings: () => void;
+}
+
+export function normalizeQueuePath(p: string): string {
+  return p.replace(/\\/g, '/');
+}
+
+/**
+ * Returns normalized source paths of full-video jobs that are currently active
+ * (queued, running, paused) or completed without having been discarded.
+ * Clip jobs, 10s sample jobs, failed/cancelled jobs, and discarded outputs are excluded.
+ */
+export function getQueuedSourcePaths(jobs: ProcessingJob[] | null | undefined): Set<string> {
+  const paths = new Set<string>();
+  if (!Array.isArray(jobs)) return paths;
+  for (const job of jobs) {
+    if (!job?.sourcePath) continue;
+    const isClipOrSample = job.clipEndSecs != null
+      || (Array.isArray(job.combinedClips) && job.combinedClips.length > 0)
+      || job.sampleDurationSec != null;
+    if (isClipOrSample) continue;
+    const isActiveOrKept = job.status === 'queued'
+      || job.status === 'running'
+      || job.status === 'paused'
+      || (job.status === 'completed' && job.resolution !== 'discarded_encoded');
+    if (isActiveOrKept) {
+      paths.add(normalizeQueuePath(job.sourcePath));
+    }
+  }
+  return paths;
 }
 
 function isModernCodec(codec: string | null | undefined): boolean {
@@ -21,6 +50,7 @@ export default function SendToQueueModal({ onOpenProcessingSettings }: SendToQue
   const closeModal = useStore((s) => s.closeSendToQueueModal);
   const profiles = useStore((s) => s.processingProfiles);
   const settings = useStore((s) => s.processingSettings);
+  const processingQueue = useStore((s) => s.processingQueue);
   const refreshProcessingState = useStore((s) => s.refreshProcessingState);
   const setProcessingQueue = useStore((s) => s.setProcessingQueue);
   const setProcessingQueueMode = useStore((s) => s.setProcessingQueueMode);
@@ -31,6 +61,7 @@ export default function SendToQueueModal({ onOpenProcessingSettings }: SendToQue
   const [profileId, setProfileId] = useState<string>('');
   const [destinationMode, setDestinationMode] = useState<ProcessingDestinationMode>('side_by_side');
   const [outputDir, setOutputDir] = useState<string>('');
+  const [skipAlreadyQueued, setSkipAlreadyQueued] = useState<boolean>(true);
   const [skipModernCodec, setSkipModernCodec] = useState<boolean>(false);
   const [autoStart, setAutoStart] = useState<boolean>(false);
   const [submitting, setSubmitting] = useState<boolean>(false);
@@ -49,23 +80,41 @@ export default function SendToQueueModal({ onOpenProcessingSettings }: SendToQue
     setDestinationMode(settings.destinationMode);
     setOutputDir(settings.outputDir || '');
     setAutoStart(settings.autoStartQueue);
+    setSkipAlreadyQueued(true);
     setSkipModernCodec(false);
   }, [isOpen, settings, profiles]);
 
-  const { videoItems, skippedPhotoCount, modernCodecCount } = useMemo(() => {
+  const queuedSourcePaths = useMemo(
+    () => getQueuedSourcePaths(processingQueue?.jobs),
+    [processingQueue?.jobs],
+  );
+
+  const { videoItems, skippedPhotoCount, alreadyQueuedCount } = useMemo(() => {
     const all = sendToQueueVideos || [];
     const videosOnly = all.filter((v) => !isPhotoPath(v.path));
-    const modern = videosOnly.filter((v) => isModernCodec(v.videoCodec)).length;
+    const alreadyQueued = videosOnly.filter((v) => queuedSourcePaths.has(normalizeQueuePath(v.path))).length;
     return {
       videoItems: videosOnly,
       skippedPhotoCount: all.length - videosOnly.length,
-      modernCodecCount: modern,
+      alreadyQueuedCount: alreadyQueued,
     };
-  }, [sendToQueueVideos]);
+  }, [sendToQueueVideos, queuedSourcePaths]);
+
+  const afterQueueFilter = useMemo(
+    () => (skipAlreadyQueued
+      ? videoItems.filter((v) => !queuedSourcePaths.has(normalizeQueuePath(v.path)))
+      : videoItems),
+    [videoItems, skipAlreadyQueued, queuedSourcePaths],
+  );
+
+  const modernCodecCount = useMemo(
+    () => afterQueueFilter.filter((v) => isModernCodec(v.videoCodec)).length,
+    [afterQueueFilter],
+  );
 
   const effectiveVideos = useMemo(
-    () => (skipModernCodec ? videoItems.filter((v) => !isModernCodec(v.videoCodec)) : videoItems),
-    [videoItems, skipModernCodec],
+    () => (skipModernCodec ? afterQueueFilter.filter((v) => !isModernCodec(v.videoCodec)) : afterQueueFilter),
+    [afterQueueFilter, skipModernCodec],
   );
 
   const totalInputBytes = useMemo(
@@ -195,6 +244,27 @@ export default function SendToQueueModal({ onOpenProcessingSettings }: SendToQue
             </span>
           )}
         </div>
+
+        {alreadyQueuedCount > 0 && (
+          <div className="send-queue-notice">
+            <Info size={15} />
+            <div className="send-queue-notice-body">
+              <span>
+                {alreadyQueuedCount === videoItems.length
+                  ? `All ${alreadyQueuedCount} ${alreadyQueuedCount === 1 ? 'video is' : 'videos are'} already in the queue (queued, running, or completed).`
+                  : `${alreadyQueuedCount} of ${videoItems.length} videos are already in the queue (queued, running, or completed).`}
+              </span>
+              <label className="send-queue-checkbox">
+                <input
+                  type="checkbox"
+                  checked={skipAlreadyQueued}
+                  onChange={(e) => setSkipAlreadyQueued(e.target.checked)}
+                />
+                <span>Skip already in queue ({alreadyQueuedCount})</span>
+              </label>
+            </div>
+          </div>
+        )}
 
         {modernCodecCount > 0 && (
           <div className="send-queue-notice">
